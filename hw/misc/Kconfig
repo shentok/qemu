@@ -219,6 +219,9 @@ config AUX
 config UNIMP
     bool
 
+config FSL_DDR
+    bool
+
 config LED
     bool
 

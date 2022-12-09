@@ -152,6 +152,7 @@ config E500
     bool
     imply AT24C
     imply VIRTIO_PCI
+    select FSL_DDR
     select ETSEC
     select GPIO_MPC8XXX
     select GPIO_POWEROFF
