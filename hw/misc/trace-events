@@ -478,3 +478,13 @@ tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 
 # fsl_ddr.c
 fsl_ddr_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 fsl_ddr_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+
+# fsl_lbc.c
+fsl_elbc_read(uint32_t index, uint32_t val, uint8_t size) "[0x%" PRIx32 "] -> 0x%08x (size: 0x%" PRIu8 ")"
+fsl_elbc_write(uint32_t index, uint32_t val, uint8_t size) "[0x%" PRIx32 "] <- 0x%08x (size: 0x%" PRIu8 ")"
+fsl_elbc_br_read(uint32_t index, uint32_t val, uint32_t base, const char *ps, const char *msel) "br[%d] -> 0x%08x (base address: 0x%08x, width: %s, if: %s)"
+fsl_elbc_br_write(uint32_t index, uint32_t val, uint32_t base, const char *ps, const char *msel) "br[%d] <- 0x%08x (base address: 0x%08x, width: %s, if: %s)"
+fsl_elbc_or_read(uint32_t index, uint32_t val, uint32_t mask) "or[%d] -> 0x%08x (base address mask: 0x%08x)"
+fsl_elbc_or_write(uint32_t index, uint32_t val, uint32_t mask) "or[%d] <- 0x%08x (base address mask: 0x%08x)"
+fsl_elbc_lbcr_read(uint32_t val) "lbcr -> 0x%08x"
+fsl_elbc_lbcr_write(uint32_t val) "lbcr <- 0x%08x"

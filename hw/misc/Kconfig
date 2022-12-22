@@ -222,6 +222,10 @@ config UNIMP
 config FSL_DDR
     bool
 
+config FSL_LBC
+    bool
+    select DEVICE_TREE
+
 config LED
     bool
 

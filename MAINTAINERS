@@ -1607,6 +1607,7 @@ F: include/hw/pci-host/ppce500.h
 F: pc-bios/u-boot.e500
 F: hw/intc/openpic_kvm.c
 F: include/hw/ppc/openpic_kvm.h
+F: hw/misc/fsl_lbc.c
 F: hw/misc/fsl_ddr.c
 F: docs/system/ppc/ppce500.rst
 F: tests/functional/ppc64/test_e500.py
