@@ -52,6 +52,18 @@ static const TypeInfo ppce500_ccsr_types[] = {
         .instance_size = sizeof(PPCE500CCSRState),
         .instance_init = ppce500_ccsr_init,
     },
+    {
+        .name          = "fsl,p1020-immr",
+        .parent        = TYPE_CCSR,
+    },
+    {
+        .name          = "fsl,p1022-immr",
+        .parent        = TYPE_CCSR,
+    },
+    {
+        .name          = "fsl,mpc8544-immr",
+        .parent        = TYPE_CCSR,
+    },
 };
 
 DEFINE_TYPES(ppce500_ccsr_types)
