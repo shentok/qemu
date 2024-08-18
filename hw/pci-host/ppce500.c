@@ -16,9 +16,11 @@
 
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-dt-interface.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "hw/pci/pci_device.h"
+#include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_host.h"
 #include "hw/pci-host/ppce500.h"
 #include "qom/object.h"
@@ -94,6 +96,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(PPCE500PCIState, PPC_E500_PCI_HOST_BRIDGE)
 struct PPCE500PCIState {
     PCIHostState parent_obj;
 
+    /* The host bridge function of the controller */
+    PCIDevice *function;
+    MemoryRegion *ccsr;
+    MemoryRegion csrbar;
     struct pci_outbound pob[PPCE500_PCI_NR_POBS];
     struct pci_inbound pib[PPCE500_PCI_NR_PIBS];
     uint32_t gasket_time;
@@ -111,15 +117,6 @@ struct PPCE500PCIState {
 };
 
 #define TYPE_PPC_E500_PCI_BRIDGE "e500-host-bridge"
-OBJECT_DECLARE_SIMPLE_TYPE(PPCE500PCIBridgeState, PPC_E500_PCI_BRIDGE)
-
-struct PPCE500PCIBridgeState {
-    /*< private >*/
-    PCIDevice parent;
-    /*< public >*/
-
-    MemoryRegion bar0;
-};
 
 
 static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
@@ -413,16 +410,89 @@ static const VMStateDescription vmstate_ppce500_pci = {
 };
 
 
-static void e500_pcihost_bridge_realize(PCIDevice *d, Error **errp)
+/*
+ * BAR0 of the host bridge function maps the CCSR into PCI memory space
+ * (PCICSRBAR), where bus masters reach e.g. the message registers of the
+ * interrupt controller.
+ * It is a 32 bit memory BAR, which software places right below 4 GiB.
+ * QEMU's PCI core refuses to map 32 bit BARs that reach the top of the
+ * address space, so map the window here whenever the BAR or the memory
+ * enable of the function change.
+ */
+static void e500_pcihost_init_csrbar(PPCE500PCIState *s)
 {
-    PPCE500PCIBridgeState *b = PPC_E500_PCI_BRIDGE(d);
-    SysBusDevice *ccsr = SYS_BUS_DEVICE(
-        object_resolve_path_component(qdev_get_machine(), "e500-ccsr"));
-    MemoryRegion *ccsr_space = sysbus_mmio_get_region(ccsr, 0);
+    uint64_t size = memory_region_size(s->ccsr);
 
-    memory_region_init_alias(&b->bar0, OBJECT(ccsr), "e500-pci-bar0",
-                             ccsr_space, 0, int128_get64(ccsr_space->size));
-    pci_register_bar(d, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &b->bar0);
+    memory_region_init_alias(&s->csrbar, OBJECT(s), "e500-pci-csrbar",
+                             s->ccsr, 0, size);
+    pci_set_long(s->function->wmask + PCI_BASE_ADDRESS_0, ~(size - 1));
+    pci_set_long(s->function->config + PCI_BASE_ADDRESS_0, 0);
+}
+
+static void e500_pcihost_update_csrbar(PPCE500PCIState *s)
+{
+    PCIDevice *d = s->function;
+    uint32_t bar;
+    bool enabled;
+
+    if (!d || !s->ccsr) {
+        return;
+    }
+
+    bar = pci_get_long(d->config + PCI_BASE_ADDRESS_0) &
+          PCI_BASE_ADDRESS_MEM_MASK;
+    enabled = (pci_get_word(d->config + PCI_COMMAND) & PCI_COMMAND_MEMORY) &&
+              bar;
+
+    if (memory_region_is_mapped(&s->csrbar)) {
+        if (enabled && s->csrbar.addr == bar) {
+            return;
+        }
+        memory_region_del_subregion(&s->busmem, &s->csrbar);
+    }
+    if (enabled) {
+        memory_region_add_subregion_overlap(&s->busmem, bar, &s->csrbar, 1);
+    }
+}
+
+/* Config space writes to the function of the controller */
+static void e500_pci_function_config_write(PCIDevice *d, uint32_t addr,
+                                           uint32_t val, int len)
+{
+    PPCE500PCIState *s = PPC_E500_PCI_HOST_BRIDGE(pci_get_bus(d)->qbus.parent);
+
+    if (ranges_overlap(addr, len, PCI_COMMAND, 2) ||
+        ranges_overlap(addr, len, PCI_BASE_ADDRESS_0, 4)) {
+        e500_pcihost_update_csrbar(s);
+    }
+}
+
+static void e500_pcihost_reset_hold(Object *obj, ResetType type)
+{
+    /* The function, a child, has been reset already */
+    e500_pcihost_update_csrbar(PPC_E500_PCI_HOST_BRIDGE(obj));
+}
+
+static void e500_pcihost_handle_device_tree_node_pre(DeviceState *dev, int node,
+                                                     QDevFdtContext *context)
+{
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    int num_ranges = qemu_fdt_get_num_ranges(context->fdt, node);
+
+    /* The windows the node describes are those of the ATMU */
+    for (int i = 0; i < num_ranges; i++) {
+        sysbus_init_mmio(sbd, NULL);
+    }
+}
+
+/* The controller sits in the CCSR, which it maps through BAR0 */
+static void e500_pcihost_handle_device_tree_node_post(DeviceState *dev, int node,
+                                                      QDevFdtContext *context)
+{
+    PPCE500PCIState *s = PPC_E500_PCI_HOST_BRIDGE(dev);
+
+    s->ccsr = s->container.container;
+    e500_pcihost_init_csrbar(s);
 }
 
 static AddressSpace *e500_pcihost_set_iommu(PCIBus *bus, void *opaque,
@@ -473,7 +543,15 @@ static void e500_pcihost_realize(DeviceState *dev, Error **errp)
     address_space_init(&s->bm_as, &s->bm, "pci-bm");
     pci_setup_iommu(b, &ppce500_iommu_ops, s);
 
-    pci_create_simple(b, 0, TYPE_PPC_E500_PCI_BRIDGE);
+    s->function = pci_new(PCI_DEVFN(0, 0), TYPE_PPC_E500_PCI_BRIDGE);
+    if (!pci_realize_and_unref(s->function, b, errp)) {
+        return;
+    }
+
+    /* Without a device tree, the machine tells where the CCSR is */
+    if (s->ccsr) {
+        e500_pcihost_init_csrbar(s);
+    }
 
     memory_region_init(&s->container, OBJECT(h), "pci-container", PCIE500_ALL_SIZE);
     memory_region_init_io(&h->conf_mem, OBJECT(h), &pci_host_conf_be_ops, h,
@@ -489,15 +567,22 @@ static void e500_pcihost_realize(DeviceState *dev, Error **errp)
     pci_bus_set_route_irq_fn(b, e500_route_intx_pin_to_irq);
 }
 
+static void e500_host_bridge_config_write(PCIDevice *d, uint32_t addr,
+                                          uint32_t val, int len)
+{
+    pci_default_write_config(d, addr, val, len);
+    e500_pci_function_config_write(d, addr, val, len);
+}
+
 static void e500_host_bridge_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
 
-    k->realize = e500_pcihost_bridge_realize;
     k->vendor_id = PCI_VENDOR_ID_FREESCALE;
     k->device_id = PCI_DEVICE_ID_MPC8533E;
     k->class_id = PCI_CLASS_PROCESSOR_POWERPC;
+    k->config_write = e500_host_bridge_config_write;
     dc->desc = "Host bridge";
     /*
      * PCI-facing part of the host bridge, not usable without the
@@ -506,25 +591,32 @@ static void e500_host_bridge_class_init(ObjectClass *klass, const void *data)
     dc->user_creatable = false;
 }
 
-static const Property pcihost_properties[] = {
+static const Property e500_pci_properties[] = {
     DEFINE_PROP_UINT32("first_slot", PPCE500PCIState, first_slot, 0x11),
     DEFINE_PROP_UINT32("first_pin_irq", PPCE500PCIState, first_pin_irq, 0x1),
+    DEFINE_PROP_LINK("ccsr", PPCE500PCIState, ccsr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static void e500_pcihost_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
+    rc->phases.hold = e500_pcihost_reset_hold;
+    dt->handle_device_tree_node_pre = e500_pcihost_handle_device_tree_node_pre;
+    dt->handle_device_tree_node_post = e500_pcihost_handle_device_tree_node_post;
     dc->realize = e500_pcihost_realize;
-    device_class_set_props(dc, pcihost_properties);
     dc->vmsd = &vmstate_ppce500_pci;
+    device_class_set_props(dc, e500_pci_properties);
 }
 
 static const TypeInfo e500_pci_types[] = {
     {
         .name          = TYPE_PPC_E500_PCI_BRIDGE,
         .parent        = TYPE_PCI_DEVICE,
-        .instance_size = sizeof(PPCE500PCIBridgeState),
+        .instance_size = sizeof(PCIDevice),
         .class_init    = e500_host_bridge_class_init,
         .interfaces    = (const InterfaceInfo[]) {
             { INTERFACE_CONVENTIONAL_PCI_DEVICE },
@@ -536,6 +628,18 @@ static const TypeInfo e500_pci_types[] = {
         .parent        = TYPE_PCI_HOST_BRIDGE,
         .instance_size = sizeof(PPCE500PCIState),
         .class_init    = e500_pcihost_class_init,
+        .interfaces    = (InterfaceInfo[]) {
+            { TYPE_DEVICE_DT_IF },
+            { },
+        },
+    },
+    {
+        .name          = "fsl,mpc8540-pci",
+        .parent        = TYPE_PPC_E500_PCI_HOST_BRIDGE,
+    },
+    {
+        .name          = "fsl,mpc8548-pcie",
+        .parent        = TYPE_PPC_E500_PCI_HOST_BRIDGE,
     },
 };
 
