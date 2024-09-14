@@ -1014,6 +1014,17 @@ void ppce500_init(MachineState *machine)
     /* Register Memory */
     memory_region_add_subregion(address_space_mem, 0, machine->ram);
 
+    /*
+     * The ePAPR spin table releases the secondary cores.  Firmware of a
+     * board described by a device tree provides its own, so QEMU only
+     * provides it when it plays firmware for a directly booted kernel.
+     * The built-in devices always come with it, as U-Boot for this machine
+     * relies on it.
+     */
+    if (machine->kernel_filename || !ppce500_populate_from_dtb(machine)) {
+        sysbus_create_simple("e500-spin", pmc->spin_base, NULL);
+    }
+
     filename = qemu_find_file(QEMU_FILE_TYPE_DTB, machine->dtb);
     if (filename && ppce500_populate_from_dtb(machine)) {
         fdt = load_device_tree(filename, &dt_size);
@@ -1215,9 +1226,6 @@ void ppce500_init(MachineState *machine)
                                         pflash_cfi01_get_memory(PFLASH_CFI01(dev)));
         }
     }
-
-    /* Register spinning region */
-    sysbus_create_simple("e500-spin", pmc->spin_base, NULL);
 
     if (!ppce500_boots_from_flash(machine)) {
         /*
