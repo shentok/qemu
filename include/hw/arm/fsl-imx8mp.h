@@ -28,6 +28,7 @@
 #include "hw/sd/sdhci.h"
 #include "hw/ssi/imx_spi.h"
 #include "hw/timer/imx_gpt.h"
+#include "hw/timer/imx_sysctr.h"
 #include "hw/usb/hcd-dwc3.h"
 #include "hw/watchdog/wdt_imx2.h"
 #include "hw/core/sysbus.h"
@@ -67,6 +68,7 @@ struct FslImx8mpState {
     FslImx8mDdrPerfState  ddr_perf;
     FslImx8mDdrPhyState  ddr_phy;
     IMX7SNVSState      snvs;
+    IMXSysCtrState     sysctr;
     IMXSPIState        spi[FSL_IMX8MP_NUM_ECSPIS];
     IMXI2CState        i2c[FSL_IMX8MP_NUM_I2CS];
     IMXSerialState     uart[FSL_IMX8MP_NUM_UARTS];
@@ -259,6 +261,9 @@ enum FslImx8mpIrqs {
 
     FSL_IMX8MP_USB1_IRQ     = 40,
     FSL_IMX8MP_USB2_IRQ     = 41,
+
+    FSL_IMX8MP_SYSCTR1_IRQ  = 47,
+    FSL_IMX8MP_SYSCTR2_IRQ  = 48,
 
     FSL_IMX8MP_GPT1_IRQ      = 55,
     FSL_IMX8MP_GPT2_IRQ      = 54,
