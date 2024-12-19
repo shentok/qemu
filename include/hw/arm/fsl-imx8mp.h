@@ -79,7 +79,9 @@ struct FslImx8mpState {
     FlexcanState       flexcan[FSL_IMX8MP_NUM_CANS];
     OrIRQState         gpt5_gpt6_irq;
     MemoryRegion       ocram;
+    MemoryRegion       boot_rom;
 
+    char              *boot_rom_path;
     uint32_t           phy_num;
     bool               phy_connected;
 

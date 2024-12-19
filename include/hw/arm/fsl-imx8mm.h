@@ -71,6 +71,7 @@ struct FslImx8mmState {
     MemoryRegion       ocram;
     MemoryRegion       tcm_dtcm;
     MemoryRegion       tcm_itcm;
+    MemoryRegion       boot_rom;
     IMXFECState        enet;
     SDHCIState         usdhc[FSL_IMX8MM_NUM_USDHCS];
     IMX2WdtState       wdt[FSL_IMX8MM_NUM_WDTS];
@@ -79,6 +80,7 @@ struct FslImx8mmState {
     FslImx8mPciePhyState   pcie_phy;
     OrIRQState         gpt5_gpt6_irq;
 
+    char              *boot_rom_path;
     uint32_t           phy_num;
     bool               phy_connected;
 };
