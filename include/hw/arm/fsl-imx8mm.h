@@ -78,7 +78,9 @@ struct FslImx8mmState {
     OrIRQState         gpt5_gpt6_irq;
     MemoryRegion       tcm_dtcm;
     MemoryRegion       tcm_itcm;
+    MemoryRegion       boot_rom;
 
+    char              *boot_rom_path;
     uint32_t           phy_num;
     bool               phy_connected;
 };
