@@ -14,12 +14,14 @@
 #include "hw/arm/fsl-imx8mp.h"
 #include "hw/misc/unimp.h"
 #include "hw/core/boards.h"
+#include "hw/core/loader.h"
 #include "system/kvm.h"
 #include "system/system.h"
 #include "target/arm/cpu.h"
 #include "target/arm/cpu-qom.h"
 #include "target/arm/kvm_arm.h"
 #include "qapi/error.h"
+#include "qemu/datadir.h"
 #include "qobject/qlist.h"
 
 static const struct {
@@ -740,10 +742,38 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                                 fsl_imx8mp_memmap[FSL_IMX8MP_OCRAM].addr,
                                 &s->ocram);
 
+    /* ROM memory */
+    if (!memory_region_init_rom(&s->boot_rom, OBJECT(dev),
+                                fsl_imx8mp_memmap[FSL_IMX8MP_BOOT_ROM].name,
+                                fsl_imx8mp_memmap[FSL_IMX8MP_BOOT_ROM].size,
+                                errp)) {
+        return;
+    }
+    memory_region_add_subregion(get_system_memory(),
+                                fsl_imx8mp_memmap[FSL_IMX8MP_BOOT_ROM].addr,
+                                &s->boot_rom);
+
+    if (s->boot_rom_path) {
+        g_autofree char *filename = NULL;
+
+        filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, s->boot_rom_path);
+        if (!filename) {
+            error_setg(errp, "Could not find bootrom image '%s'",
+                       s->boot_rom_path);
+            return;
+        }
+
+        if (load_image_mr(filename, &s->boot_rom) < 0) {
+            error_setg(errp, "Failed to load bootrom image '%s'",
+                       s->boot_rom_path);
+        }
+    }
+
     /* Unimplemented devices */
     for (i = 0; i < ARRAY_SIZE(fsl_imx8mp_memmap); i++) {
         switch (i) {
         case FSL_IMX8MP_ANA_PLL:
+        case FSL_IMX8MP_BOOT_ROM:
         case FSL_IMX8MP_CCM:
         case FSL_IMX8MP_DDR_CTL:
         case FSL_IMX8MP_DDR_PERF_MON:
@@ -790,6 +820,7 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
 }
 
 static const Property fsl_imx8mp_properties[] = {
+    DEFINE_PROP_STRING("boot-rom-path", FslImx8mpState, boot_rom_path),
     DEFINE_PROP_UINT32("fec1-phy-num", FslImx8mpState, phy_num, 0),
     DEFINE_PROP_BOOL("fec1-phy-connected", FslImx8mpState, phy_connected, true),
     DEFINE_PROP_LINK("canbus0", FslImx8mpState, canbus[0], TYPE_CAN_BUS,

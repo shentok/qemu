@@ -85,6 +85,10 @@ static void imx8mp_evk_init(MachineState *machine)
     };
 
     object_initialize_child(OBJECT(machine), "soc", &s->soc, TYPE_FSL_IMX8MP);
+    if (machine->firmware) {
+        object_property_set_str(OBJECT(&s->soc), "boot-rom-path",
+                                machine->firmware, &error_fatal);
+    }
     object_property_set_uint(OBJECT(&s->soc), "fec1-phy-num", 1, &error_fatal);
     for (int i = 0; i < FSL_IMX8MP_NUM_CANS; i++) {
         g_autofree char *bus_name = g_strdup_printf("canbus%d", i);

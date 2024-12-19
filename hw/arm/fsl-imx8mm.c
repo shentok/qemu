@@ -17,12 +17,14 @@
 #include "hw/arm/fsl-imx8mm.h"
 #include "hw/misc/unimp.h"
 #include "hw/core/boards.h"
+#include "hw/core/loader.h"
 #include "system/kvm.h"
 #include "system/system.h"
 #include "target/arm/cpu.h"
 #include "target/arm/cpu-qom.h"
 #include "target/arm/kvm_arm.h"
 #include "qapi/error.h"
+#include "qemu/datadir.h"
 #include "qobject/qlist.h"
 
 static const struct {
@@ -699,10 +701,38 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->pcie_phy), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_PCIE_PHY1].addr);
 
+    /* ROM memory */
+    if (!memory_region_init_rom(&s->boot_rom, OBJECT(dev),
+                                fsl_imx8mm_memmap[FSL_IMX8MM_BOOT_ROM].name,
+                                fsl_imx8mm_memmap[FSL_IMX8MM_BOOT_ROM].size,
+                                errp)) {
+        return;
+    }
+    memory_region_add_subregion(get_system_memory(),
+                                fsl_imx8mm_memmap[FSL_IMX8MM_BOOT_ROM].addr,
+                                &s->boot_rom);
+
+    if (s->boot_rom_path) {
+        g_autofree char *filename = NULL;
+
+        filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, s->boot_rom_path);
+        if (!filename) {
+            error_setg(errp, "Could not find bootrom image '%s'",
+                       s->boot_rom_path);
+            return;
+        }
+
+        if (load_image_mr(filename, &s->boot_rom) < 0) {
+            error_setg(errp, "Failed to load bootrom image '%s'",
+                       s->boot_rom_path);
+        }
+    }
+
     /* Unimplemented devices */
     for (i = 0; i < ARRAY_SIZE(fsl_imx8mm_memmap); i++) {
         switch (i) {
         case FSL_IMX8MM_ANA_PLL:
+        case FSL_IMX8MM_BOOT_ROM:
         case FSL_IMX8MM_CCM:
         case FSL_IMX8MM_GIC_DIST:
         case FSL_IMX8MM_GIC_REDIST:
@@ -747,6 +777,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 }
 
 static const Property fsl_imx8mm_properties[] = {
+    DEFINE_PROP_STRING("boot-rom-path", FslImx8mmState, boot_rom_path),
     DEFINE_PROP_UINT32("fec1-phy-num", FslImx8mmState, phy_num, 0),
     DEFINE_PROP_BOOL("fec1-phy-connected", FslImx8mmState, phy_connected, true),
 };
