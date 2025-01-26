@@ -7,6 +7,7 @@ dtbs = [
   'petalogix-s3adsp1800.dtb',
   'qemu-mpc8544ds.dtb',
   'qemu-ppce500.dtb',
+  'tabor2.dtb',
 ]
 
 dtc = find_program('dtc', required: false)
