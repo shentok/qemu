@@ -28,7 +28,13 @@
 #include "hw/core/sysbus.h"
 #include "net/net.h"
 #include "hw/core/ptimer.h"
+#include "migration/vmstate.h"
 #include "qom/object.h"
+
+typedef struct EtsecPhyState {
+    uint16_t phy_status;
+    uint16_t phy_control;
+} EtsecPhyState;
 
 /* Buffer Descriptors */
 
@@ -120,9 +126,15 @@ struct eTSEC {
     qemu_irq     rx_irq;
     qemu_irq     err_irq;
 
+    EtsecPhyState phy;
 
-    uint16_t phy_status;
-    uint16_t phy_control;
+    /*
+     * eTSEC2 moves the MII management interface out of the MAC into a
+     * separate MDIO controller.  When @mdio is set, MIIM accesses are
+     * forwarded to it, otherwise the integrated MIIM in @phy is used.
+     */
+    DeviceState  *mdio;
+    uint8_t       phy_address;
 
     /* Polling */
     struct ptimer_state *ptimer;
@@ -134,6 +146,8 @@ struct eTSEC {
 #define TYPE_ETSEC_COMMON "eTSEC"
 OBJECT_DECLARE_SIMPLE_TYPE(eTSEC, ETSEC_COMMON)
 
+#define TYPE_ETSEC2_MDIO "fsl-etsec2-mdio"
+
 #define eTSEC_TRANSMIT 1
 #define eTSEC_RECEIVE  2
 
@@ -143,11 +157,18 @@ void etsec_walk_tx_ring(eTSEC *etsec, int ring_nbr);
 void etsec_walk_rx_ring(eTSEC *etsec, int ring_nbr);
 ssize_t etsec_rx_ring_write(eTSEC *etsec, const uint8_t *buf, size_t size);
 
-void etsec_write_miim(eTSEC          *etsec,
-                      eTSEC_Register *reg,
-                      uint32_t        reg_index,
-                      uint32_t        value);
+uint16_t fsl_etsec_phy_read(EtsecPhyState *s, uint8_t addr);
+void fsl_etsec_phy_write(EtsecPhyState *s, uint8_t addr, uint16_t value);
+void fsl_etsec_phy_reset(EtsecPhyState *s);
+void fsl_etsec_phy_set_link_status(EtsecPhyState *s, bool link_down);
 
-void etsec_miim_link_status(eTSEC *etsec, NetClientState *nc);
+extern const VMStateDescription vmstate_etsec_phy;
+
+uint16_t fsl_etsec2_mdio_phy_read(DeviceState *mdio, uint8_t phy,
+                                  uint8_t addr);
+void fsl_etsec2_mdio_phy_write(DeviceState *mdio, uint8_t phy, uint8_t addr,
+                               uint16_t value);
+void fsl_etsec2_mdio_set_link_status(DeviceState *mdio, uint8_t phy,
+                                     bool link_down);
 
 #endif /* ETSEC_H */

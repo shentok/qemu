@@ -29,12 +29,13 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
-#include "hw/net/mii.h"
 #include "hw/core/ptimer.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-dt-interface.h"
 #include "etsec.h"
 #include "registers.h"
 #include "qapi/error.h"
+#include <libfdt.h>
 #include "../trace.h"
 
 /* #define HEX_DUMP */
@@ -146,6 +147,73 @@ static void write_rbasex(eTSEC          *etsec,
 
     /* Copy this value in the ring's RxBD pointer */
     etsec->regs[RBPTR0 + (reg_index - RBASE0)].value = value & ~0x7;
+}
+
+static void etsec_write_miim(eTSEC          *etsec,
+                             eTSEC_Register *reg,
+                             uint32_t        reg_index,
+                             uint32_t        value)
+{
+
+    switch (reg_index) {
+
+    case MIIMCOM:
+        /* Read and scan cycle */
+
+        if ((!(reg->value & MIIMCOM_READ)) && (value & MIIMCOM_READ)) {
+            /* Read */
+            uint8_t phy = (etsec->regs[MIIMADD].value >> 8) & 0x1F;
+            uint8_t addr = etsec->regs[MIIMADD].value & 0x1F;
+
+            if (etsec->mdio) {
+                etsec->regs[MIIMSTAT].value =
+                    fsl_etsec2_mdio_phy_read(etsec->mdio, phy, addr);
+            } else {
+                etsec->regs[MIIMSTAT].value =
+                    fsl_etsec_phy_read(&etsec->phy, addr);
+            }
+
+            trace_fsl_etsec_phy_read(phy, addr, etsec->regs[MIIMSTAT].value);
+        }
+        reg->value = value;
+        break;
+
+    case MIIMCON:
+        reg->value = value & 0xffff;
+        {
+            uint8_t phy = (etsec->regs[MIIMADD].value >> 8) & 0x1F;
+            uint8_t addr = etsec->regs[MIIMADD].value & 0x1F;
+            uint16_t mii_value = etsec->regs[MIIMCON].value & 0xffff;
+
+            trace_fsl_etsec_phy_write(phy, addr, mii_value);
+
+            if (etsec->mdio) {
+                fsl_etsec2_mdio_phy_write(etsec->mdio, phy, addr, mii_value);
+            } else {
+                fsl_etsec_phy_write(&etsec->phy, addr, mii_value);
+            }
+        }
+        break;
+
+    default:
+        /* Default handling */
+        switch (reg->access) {
+
+        case ACC_RW:
+        case ACC_WO:
+            reg->value = value;
+            break;
+
+        case ACC_W1C:
+            reg->value &= ~value;
+            break;
+
+        case ACC_RO:
+        default:
+            /* Read Only or Unknown register */
+            break;
+        }
+    }
 }
 
 static void write_dmactrl(eTSEC          *etsec,
@@ -319,12 +387,7 @@ static void etsec_reset(DeviceState *d)
     etsec->rx_buffer     = NULL;
     etsec->rx_buffer_len = 0;
 
-    etsec->phy_status =
-        MII_BMSR_EXTCAP   | MII_BMSR_LINK_ST  | MII_BMSR_AUTONEG  |
-        MII_BMSR_AN_COMP  | MII_BMSR_MFPS     | MII_BMSR_EXTSTAT  |
-        MII_BMSR_100T2_HD | MII_BMSR_100T2_FD |
-        MII_BMSR_10T_HD   | MII_BMSR_10T_FD   |
-        MII_BMSR_100TX_HD | MII_BMSR_100TX_FD | MII_BMSR_100T4;
+    fsl_etsec_phy_reset(&etsec->phy);
 
     etsec_update_irq(etsec);
 }
@@ -356,7 +419,12 @@ static void etsec_set_link_status(NetClientState *nc)
 {
     eTSEC *etsec = qemu_get_nic_opaque(nc);
 
-    etsec_miim_link_status(etsec, nc);
+    if (etsec->mdio) {
+        fsl_etsec2_mdio_set_link_status(etsec->mdio, etsec->phy_address,
+                                        nc->link_down);
+    } else {
+        fsl_etsec_phy_set_link_status(&etsec->phy, nc->link_down);
+    }
 }
 
 static NetClientInfo net_etsec_info = {
@@ -395,20 +463,74 @@ static void etsec_instance_init(Object *obj)
     sysbus_init_irq(sbd, &etsec->tx_irq);
     sysbus_init_irq(sbd, &etsec->rx_irq);
     sysbus_init_irq(sbd, &etsec->err_irq);
+
+    /*
+     * The device tree walker sets this link after the device is realized,
+     * since the MDIO controller may only appear later in the tree.
+     */
+    object_property_add_link(obj, "mdio", TYPE_ETSEC2_MDIO,
+                             (Object **)&etsec->mdio,
+                             object_property_allow_set_link, 0);
 }
 
 static const Property etsec_properties[] = {
     DEFINE_NIC_PROPERTIES(eTSEC, conf),
 };
 
+/*
+ * eTSEC2 keeps the PHYs on a separate MDIO controller.  The device tree
+ * names the PHY of a MAC through phy-handle; its parent node is the MDIO
+ * controller and its reg property the MIIM address.  The controller is
+ * already instantiated when this runs, so link the MAC to it.
+ */
+static void etsec_handle_device_tree_node_post(DeviceState *dev, int node,
+                                               QDevFdtContext *context)
+{
+    eTSEC *etsec = ETSEC_COMMON(dev);
+    DeviceState *mdio;
+    const void *prop;
+    uint32_t phy_address;
+    int phy_node, mdio_node, len;
+
+    phy_node = qdev_fdt_get_phandle_node(context->fdt, node, "phy-handle", 0);
+    if (phy_node < 0) {
+        return;
+    }
+
+    mdio_node = fdt_parent_offset(context->fdt, phy_node);
+    if (mdio_node < 0) {
+        return;
+    }
+
+    mdio = qdev_fdt_find_device(context, mdio_node);
+    if (!mdio || !object_dynamic_cast(OBJECT(mdio), TYPE_ETSEC2_MDIO)) {
+        return;
+    }
+
+    prop = fdt_getprop(context->fdt, phy_node, "reg", &len);
+    if (!prop || len < sizeof(fdt32_t)) {
+        return;
+    }
+
+    phy_address = fdt32_to_cpu(*(const fdt32_t *)prop);
+    if (phy_address > 31) {
+        return;
+    }
+
+    object_property_set_link(OBJECT(dev), "mdio", OBJECT(mdio), &error_abort);
+    etsec->phy_address = phy_address;
+}
+
 static void etsec_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
 
     dc->realize = etsec_realize;
     dc->desc = "Freescale Enhanced Three-Speed Ethernet Controller";
     device_class_set_legacy_reset(dc, etsec_reset);
     device_class_set_props(dc, etsec_properties);
+    dt->handle_device_tree_node_post = etsec_handle_device_tree_node_post;
     set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
 }
 
@@ -419,6 +541,10 @@ static const TypeInfo etsec_types[] = {
         .instance_size = sizeof(eTSEC),
         .class_init    = etsec_class_init,
         .instance_init = etsec_instance_init,
+        .interfaces    = (InterfaceInfo[]) {
+            { TYPE_DEVICE_DT_IF },
+            { },
+        },
     },
     {
         .name          = "fsl,etsec2",
