@@ -749,6 +749,18 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
             break;
         }
     }
+
+    {
+        DeviceState *undocumented = qdev_new(TYPE_UNIMPLEMENTED_DEVICE);
+
+        object_property_add_child(OBJECT(s), "undocumented-mem",
+                                  OBJECT(undocumented));
+        qdev_prop_set_string(undocumented, "name", "undocumented");
+        qdev_prop_set_uint64(undocumented, "size", 4 * GiB);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(undocumented), &error_fatal);
+
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(undocumented), 0, 0, -10000);
+    }
 }
 
 static const Property fsl_imx8mp_properties[] = {
