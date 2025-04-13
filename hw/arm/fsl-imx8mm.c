@@ -153,7 +153,7 @@ static const struct {
     [FSL_IMX8MM_TCM_DTCM] = { 0x00800000, 128 * KiB, "tcm_dtcm" },
     [FSL_IMX8MM_TCM_ITCM] = { 0x007e0000, 128 * KiB, "tcm_itcm" },
     [FSL_IMX8MM_OCRAM_S] = { 0x00180000, 32 * KiB, "ocram_s" },
-    [FSL_IMX8MM_CAAM_MEM] = { 0x00100000, 32 * KiB, "caam_mem" },
+    [FSL_IMX8MM_CAAM_RAM] = { 0x00100000, 32 * KiB, "caam_ram" },
     [FSL_IMX8MM_BOOT_ROM_PROTECTED] = { 0x0003f000, 4 * KiB, "boot_rom_protected" },
     [FSL_IMX8MM_BOOT_ROM] = { 0x00000000, 252 * KiB, "boot_rom" },
 };
@@ -771,6 +771,17 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->pcie_phy), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_PCIE_PHY1].addr);
 
+    /* CAAM memory */
+    if (!memory_region_init_ram(&s->caam_ram, OBJECT(dev),
+                                fsl_imx8mm_memmap[FSL_IMX8MM_CAAM_RAM].name,
+                                fsl_imx8mm_memmap[FSL_IMX8MM_CAAM_RAM].size,
+                                errp)) {
+        return;
+    }
+    memory_region_add_subregion(get_system_memory(),
+                                fsl_imx8mm_memmap[FSL_IMX8MM_CAAM_RAM].addr,
+                                &s->caam_ram);
+
     /* ROM memory */
     if (!memory_region_init_rom(&s->boot_rom, OBJECT(dev),
                                 fsl_imx8mm_memmap[FSL_IMX8MM_BOOT_ROM].name,
@@ -803,6 +814,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         switch (i) {
         case FSL_IMX8MM_ANA_PLL:
         case FSL_IMX8MM_BOOT_ROM:
+        case FSL_IMX8MM_CAAM_RAM:
         case FSL_IMX8MM_CCM:
         case FSL_IMX8MM_GIC_DIST:
         case FSL_IMX8MM_GIC_REDIST:

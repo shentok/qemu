@@ -188,7 +188,7 @@ static const struct {
     [FSL_IMX8MP_TCM_DTCM] = { 0x00800000, 128 * KiB, "tcm_dtcm" },
     [FSL_IMX8MP_TCM_ITCM] = { 0x007e0000, 128 * KiB, "tcm_itcm" },
     [FSL_IMX8MP_OCRAM_S] = { 0x00180000, 36 * KiB, "ocram_s" },
-    [FSL_IMX8MP_CAAM_MEM] = { 0x00100000, 32 * KiB, "caam_mem" },
+    [FSL_IMX8MP_CAAM_RAM] = { 0x00100000, 32 * KiB, "caam_ram" },
     [FSL_IMX8MP_BOOT_ROM_PROTECTED] = { 0x0003f000, 4 * KiB, "boot_rom_protected" },
     [FSL_IMX8MP_BOOT_ROM] = { 0x00000000, 252 * KiB, "boot_rom" },
 };
@@ -793,6 +793,17 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                            qdev_get_gpio_in(gicdev, flexcan_table[i].irq));
     }
 
+    /* CAAM memory */
+    if (!memory_region_init_ram(&s->caam_ram, OBJECT(dev),
+                                fsl_imx8mp_memmap[FSL_IMX8MP_CAAM_RAM].name,
+                                fsl_imx8mp_memmap[FSL_IMX8MP_CAAM_RAM].size,
+                                errp)) {
+        return;
+    }
+    memory_region_add_subregion(get_system_memory(),
+                                fsl_imx8mp_memmap[FSL_IMX8MP_CAAM_RAM].addr,
+                                &s->caam_ram);
+
     /* On-Chip Secure RAM */
     if (!memory_region_init_ram(&s->ocram_s, OBJECT(dev),
                                 fsl_imx8mp_memmap[FSL_IMX8MP_OCRAM_S].name,
@@ -846,6 +857,7 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
         switch (i) {
         case FSL_IMX8MP_ANA_PLL:
         case FSL_IMX8MP_BOOT_ROM:
+        case FSL_IMX8MP_CAAM_RAM:
         case FSL_IMX8MP_CCM:
         case FSL_IMX8MP_DDR_CTL:
         case FSL_IMX8MP_DDR_PERF_MON:
