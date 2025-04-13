@@ -974,6 +974,7 @@ S: Maintained
 F: hw/arm/imx8mp-evk.c
 F: hw/arm/fsl-imx8mp.c
 F: hw/intc/imx8m_gpc.c
+F: hw/misc/fsl_caam.c
 F: hw/misc/imx8m_*.c
 F: hw/misc/imx8mp_*.c
 F: hw/nvram/imx_ocotp.c
@@ -982,6 +983,7 @@ F: hw/rtc/rs5c372.c
 F: hw/timer/imx_sysctr.c
 F: include/hw/arm/fsl-imx8mp.h
 F: include/hw/intc/imx8m_gpc.h
+F: include/hw/misc/fsl_caam.h
 F: include/hw/misc/imx8m_*.h
 F: include/hw/misc/imx8mp_*.h
 F: include/hw/nvram/imx_ocotp.h

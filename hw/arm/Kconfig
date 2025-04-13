@@ -629,6 +629,7 @@ config FSL_IMX8MP
     imply PCI_DEVICES
     select ARM_GIC
     select CAN_FLEXCAN
+    select FSL_CAAM
     select FSL_IMX7_SNVS
     select FSL_IMX8M_DDR
     select FSL_IMX8M_DDR_PERF

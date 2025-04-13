@@ -16,6 +16,7 @@
 #include "hw/i2c/imx_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
 #include "hw/intc/imx8m_gpc.h"
+#include "hw/misc/fsl_caam.h"
 #include "hw/misc/imx7_snvs.h"
 #include "hw/misc/imx8m_ddr.h"
 #include "hw/misc/imx8m_ddr_perf.h"
@@ -63,6 +64,7 @@ struct FslImx8mmState {
     GICv3State         gic;
     IMXGPTState        gpt[FSL_IMX8MM_NUM_GPTS];
     IMXGPIOState       gpio[FSL_IMX8MM_NUM_GPIOS];
+    FslImxCaamState    caam_ctrl;
     IMX8MPCCMState     ccm;
     IMX8MAnalogState   analog;
     FslImx8mDdrState   ddr;
@@ -107,7 +109,7 @@ enum FslImx8mmMemoryRegions {
     FSL_IMX8MM_APBH_DMA,
     FSL_IMX8MM_BOOT_ROM,
     FSL_IMX8MM_BOOT_ROM_PROTECTED,
-    FSL_IMX8MM_CAAM,
+    FSL_IMX8MM_CAAM_CTRL,
     FSL_IMX8MM_CAAM_RAM,
     FSL_IMX8MM_CCM,
     FSL_IMX8MM_CSU,
@@ -252,6 +254,11 @@ enum FslImx8mmIrqs {
     FSL_IMX8MM_WDOG1_IRQ    = 78,
     FSL_IMX8MM_WDOG2_IRQ    = 79,
     FSL_IMX8MM_WDOG3_IRQ    = 10,
+
+    FSL_IMX8MM_CAAM_CTRL_IRQ = 91,
+    FSL_IMX8MM_CAAM_JR1_IRQ  = 105,
+    FSL_IMX8MM_CAAM_JR2_IRQ  = 106,
+    FSL_IMX8MM_CAAM_JR3_IRQ  = 114,
 
     FSL_IMX8MM_ENET1_MAC_IRQ      = 118,
     FSL_IMX8MM_ENET1_MAC_1588_IRQ = 121,
