@@ -205,6 +205,7 @@ static void fsl_imx8mp_init(Object *obj)
     object_initialize_child(obj, "snvs", &s->snvs, TYPE_IMX7_SNVS);
 
     object_initialize_child(obj, "ddr", &s->ddr, TYPE_IMX8MP_DDR);
+    object_initialize_child(obj, "ddr-phy", &s->ddr_phy, TYPE_IMX8MP_DDR_PHY);
 
     for (i = 0; i < FSL_IMX8MP_NUM_UARTS; i++) {
         g_autofree char *name = g_strdup_printf("uart%d", i + 1);
@@ -425,6 +426,12 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                     fsl_imx8mp_memmap[FSL_IMX8MP_DDR_CTL].addr);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->ddr), 1,
                     fsl_imx8mp_memmap[FSL_IMX8MP_DDR_PERF_MON].addr);
+
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->ddr_phy), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->ddr_phy), 0,
+                    fsl_imx8mp_memmap[FSL_IMX8MP_DDR_PHY].addr);
 
     /* UARTs */
     for (i = 0; i < FSL_IMX8MP_NUM_UARTS; i++) {
@@ -741,6 +748,7 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
         case FSL_IMX8MP_CCM:
         case FSL_IMX8MP_DDR_CTL:
         case FSL_IMX8MP_DDR_PERF_MON:
+        case FSL_IMX8MP_DDR_PHY:
         case FSL_IMX8MP_FLEXCAN1 ... FSL_IMX8MP_FLEXCAN2:
         case FSL_IMX8MP_GIC_DIST:
         case FSL_IMX8MP_GIC_REDIST:
