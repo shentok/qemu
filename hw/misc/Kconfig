@@ -140,6 +140,9 @@ config FSL_IMX8MP_CCM
 config FSL_IMX8M_DDR_PERF
     bool
 
+config FSL_IMX8M_DDR_PHY
+    bool
+
 config STM32_RCC
     bool
 
