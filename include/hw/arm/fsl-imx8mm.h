@@ -16,10 +16,11 @@
 #include "hw/i2c/imx_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
 #include "hw/misc/imx7_snvs.h"
+#include "hw/misc/imx8m_ddr.h"
 #include "hw/misc/imx8m_ddr_perf.h"
+#include "hw/misc/imx8m_ddr_phy.h"
 #include "hw/misc/imx8m_analog.h"
 #include "hw/misc/imx8mp_ccm.h"
-#include "hw/misc/imx8m_ddr.h"
 #include "hw/net/imx_fec.h"
 #include "hw/core/or-irq.h"
 #include "hw/pci-host/designware.h"
@@ -61,7 +62,8 @@ struct FslImx8mmState {
     IMX8MPCCMState     ccm;
     IMX8MAnalogState   analog;
     FslImx8mDdrState   ddr;
-    FslImx8mDdrPerfState ddr_perf;
+    FslImx8mDdrPerfState  ddr_perf;
+    FslImx8mDdrPhyState  ddr_phy;
     IMX7SNVSState      snvs;
     IMXSPIState        spi[FSL_IMX8MM_NUM_ECSPIS];
     IMXI2CState        i2c[FSL_IMX8MM_NUM_I2CS];
