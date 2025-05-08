@@ -84,6 +84,7 @@ struct FslImx8mpState {
     FslImx8mPciePhyState   pcie_phy;
     FlexcanState       flexcan[FSL_IMX8MP_NUM_CANS];
     OrIRQState         gpt5_gpt6_irq;
+    MemoryRegion       ocram_s;
     MemoryRegion       ocram;
     MemoryRegion       boot_rom;
 
