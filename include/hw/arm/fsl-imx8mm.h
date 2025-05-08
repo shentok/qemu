@@ -82,6 +82,7 @@ struct FslImx8mmState {
     DesignwarePCIEHost pcie;
     FslImx8mPciePhyState   pcie_phy;
     OrIRQState         gpt5_gpt6_irq;
+    MemoryRegion       ocram_s;
     MemoryRegion       tcm_dtcm;
     MemoryRegion       tcm_itcm;
     MemoryRegion       boot_rom;
