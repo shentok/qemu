@@ -169,6 +169,8 @@ static void fsl_imx8mm_init(Object *obj)
 
     object_initialize_child(obj, "analog", &s->analog, TYPE_IMX8MM_ANALOG);
 
+    object_initialize_child(obj, "gpcv2", &s->gpc, TYPE_IMX8MM_GPC);
+
     object_initialize_child(obj, "snvs", &s->snvs, TYPE_IMX7_SNVS);
 
     object_initialize_child(obj, "sysctr", &s->sysctr, TYPE_IMX_SYSCTR);
@@ -287,6 +289,10 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         if (!qdev_realize(DEVICE(&s->cpu[i]), NULL, errp)) {
             return;
         }
+
+        qdev_connect_gpio_out_named(DEVICE(&s->cpu[i]), "wfi", 0,
+                                    qdev_get_gpio_in_named(DEVICE(&s->gpc),
+                                                           IMX8M_GPC_WFI, i));
     }
 
     /* GIC */
@@ -360,6 +366,10 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                                qdev_get_gpio_in(cpudev, ARM_CPU_VIRQ));
             sysbus_connect_irq(gicsbd, i + 3 * ms->smp.cpus,
                                qdev_get_gpio_in(cpudev, ARM_CPU_VFIQ));
+            irq = qdev_get_gpio_in_named(DEVICE(&s->gpc),
+                                         IMX8M_GPC_REQUEST_WAKE_GIC, i);
+            qdev_connect_gpio_out_named(DEVICE(gicsbd), ARM_CPU_WAKE_REQUEST, i,
+                                        irq);
 
             if (kvm_enabled()) {
                 if (pmu) {
@@ -386,6 +396,11 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     }
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->analog), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_ANA_PLL].addr);
+
+    /* GPC */
+    sysbus_realize(SYS_BUS_DEVICE(&s->gpc), errp);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpc), 0,
+                    fsl_imx8mm_memmap[FSL_IMX8MM_GPC].addr);
 
     /* System Counter */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->sysctr), errp)) {
@@ -755,6 +770,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         case FSL_IMX8MM_CCM:
         case FSL_IMX8MM_GIC_DIST:
         case FSL_IMX8MM_GIC_REDIST:
+        case FSL_IMX8MM_GPC:
         case FSL_IMX8MM_GPIO1 ... FSL_IMX8MM_GPIO5:
         case FSL_IMX8MM_GPT1 ... FSL_IMX8MM_GPT6:
         case FSL_IMX8MM_ECSPI1 ... FSL_IMX8MM_ECSPI3:
