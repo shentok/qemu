@@ -346,6 +346,10 @@ void gicv3_init_irqs_and_mmio(GICv3State *s, qemu_irq_handler handler,
     for (i = 0; i < s->num_cpu; i++) {
         sysbus_init_irq(sbd, &s->cpu[i].parent_vnmi);
     }
+    for (i = 0; i < s->num_cpu; i++) {
+        qdev_init_gpio_out_named(DEVICE(sbd), &s->cpu[i].wake_request,
+                                 ARM_CPU_WAKE_REQUEST, 1);
+    }
 
     memory_region_init_io(&s->iomem_dist, OBJECT(s), ops, s,
                           "gicv3_dist", 0x10000);
@@ -537,6 +541,9 @@ static void arm_gicv3_common_reset_hold(Object *obj, ResetType type)
         cs->hpplpi.nmi = false;
         cs->hppvlpi.prio = 0xff;
         cs->hppvlpi.nmi = false;
+
+        /* Nothing is pending and the redistributor is asleep again */
+        gicv3_redist_update_wake_request(cs);
 
         /* State in the CPU interface must *not* be reset here, because it
          * is part of the CPU's reset domain, not the GIC device's.

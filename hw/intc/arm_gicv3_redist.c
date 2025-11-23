@@ -11,6 +11,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "hw/core/irq.h"
 #include "trace.h"
 #include "gicv3_internal.h"
 
@@ -530,6 +531,7 @@ static MemTxResult gicr_writel(GICv3CPUState *cs, hwaddr offset,
             value |= GICR_WAKER_ChildrenAsleep;
         }
         cs->gicr_waker = value;
+        gicv3_redist_update_wake_request(cs);
         return MEMTX_OK;
     case GICR_PROPBASER:
         cs->gicr_propbaser = deposit64(cs->gicr_propbaser, 0, 32, value);
