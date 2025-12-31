@@ -20,11 +20,14 @@
 #include "qemu/osdep.h"
 #include "hw/i2c/i2c.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-dt-interface.h"
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 #include "qemu/log.h"
 #include "qom/object.h"
 #include "trace.h"
+
+#include <libfdt.h>
 
 /* #define DEBUG_I2C */
 
@@ -36,7 +39,7 @@
 #define DPRINTF(fmt, ...) do {} while (0)
 #endif
 
-#define TYPE_MPC_I2C "mpc-i2c"
+#define TYPE_MPC_I2C "fsl-i2c"
 OBJECT_DECLARE_SIMPLE_TYPE(MPCI2CState, MPC_I2C)
 
 #define MPC_I2C_ADR   0x00
@@ -346,10 +349,29 @@ static void mpc_i2c_realize(DeviceState *dev, Error **errp)
     i2c->bus = i2c_init_bus(dev, "i2c");
 }
 
+static void mpc_i2c_handle_device_tree_node_post(DeviceState *dev, int node,
+                                                 QDevFdtContext *context)
+{
+    MPCI2CState *i2c = MPC_I2C(dev);
+    const char *name = fdt_get_name(context->fdt, node, NULL);
+
+    /*
+     * Several controllers may be present, so give each bus a unique name
+     * derived from its device tree node name (i.e. its unit address) to
+     * make it addressable from the command line (e.g. bus=i2c@3100).
+     */
+    if (name) {
+        g_free(i2c->bus->qbus.name);
+        i2c->bus->qbus.name = g_strdup(name);
+    }
+}
+
 static void mpc_i2c_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
 
+    dt->handle_device_tree_node_post = mpc_i2c_handle_device_tree_node_post;
     dc->vmsd  = &mpc_i2c_vmstate ;
     device_class_set_legacy_reset(dc, mpc_i2c_reset);
     dc->realize = mpc_i2c_realize;
@@ -362,6 +384,10 @@ static const TypeInfo mpc_i2c_types[] = {
         .parent        = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(MPCI2CState),
         .class_init    = mpc_i2c_class_init,
+        .interfaces    = (InterfaceInfo[]) {
+            { TYPE_DEVICE_DT_IF },
+            { },
+        },
     },
 };
 
