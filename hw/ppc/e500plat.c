@@ -59,6 +59,15 @@ HotplugHandler *e500plat_machine_get_hotpug_handler(MachineState *machine,
 {
     MachineClass *mc = MACHINE_GET_CLASS(machine);
 
+    /*
+     * The platform bus places dynamic devices into the built-in address
+     * map.  Devices from a supplied device tree are mapped where the tree
+     * says.
+     */
+    if (machine->dtb) {
+        return NULL;
+    }
+
     if (device_is_dynamic_sysbus(mc, dev)) {
         return HOTPLUG_HANDLER(machine);
     }
@@ -84,6 +93,7 @@ static void e500plat_machine_class_init(ObjectClass *oc, const void *data)
     pmc->mpic_version = OPENPIC_MODEL_FSL_MPIC_42;
     pmc->has_mpc8xxx_gpio = true;
     pmc->has_esdhc = true;
+    pmc->populate_from_dtb = true;
     pmc->platform_bus_base = 0xf00000000ULL;
     pmc->platform_bus_size = 128 * MiB;
     pmc->platform_bus_first_irq = 5;
