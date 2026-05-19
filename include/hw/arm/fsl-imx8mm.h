@@ -70,6 +70,8 @@ struct FslImx8mmState {
     DesignwarePCIEHost pcie;
     FslImx8mPciePhyState   pcie_phy;
     OrIRQState         gpt5_gpt6_irq;
+    MemoryRegion       tcm_dtcm;
+    MemoryRegion       tcm_itcm;
 
     uint32_t           phy_num;
     bool               phy_connected;
