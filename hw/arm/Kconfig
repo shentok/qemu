@@ -624,6 +624,7 @@ config FSL_IMX8MP
     select FSL_IMX8M_DDR_PERF
     select FSL_IMX8M_DDR_PHY
     select FSL_IMX8M_GPC
+    select FSL_IMX8M_SRC
     select FSL_IMX8M_ANALOG
     select FSL_IMX8MP_CCM
     select GPIO_IMX
@@ -658,6 +659,7 @@ config FSL_IMX8MM
     select FSL_IMX8M_DDR_PERF
     select FSL_IMX8M_DDR_PHY
     select FSL_IMX8M_GPC
+    select FSL_IMX8M_SRC
     select FSL_IMX8M_ANALOG
     select FSL_IMX8MP_CCM
     select GPIO_IMX

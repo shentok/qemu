@@ -20,6 +20,7 @@
 #include "hw/misc/imx8m_ddr.h"
 #include "hw/misc/imx8m_ddr_perf.h"
 #include "hw/misc/imx8m_ddr_phy.h"
+#include "hw/misc/imx8m_src.h"
 #include "hw/misc/imx8m_analog.h"
 #include "hw/misc/imx8mp_ccm.h"
 #include "hw/net/imx_fec.h"
@@ -68,6 +69,7 @@ struct FslImx8mmState {
     FslImx8mDdrPhyState  ddr_phy;
     IMX7SNVSState      snvs;
     FslImx8mGpcState   gpc;
+    FslImx8mSrcState   src;
     IMXSysCtrState     sysctr;
     IMXSPIState        spi[FSL_IMX8MM_NUM_ECSPIS];
     IMXI2CState        i2c[FSL_IMX8MM_NUM_I2CS];

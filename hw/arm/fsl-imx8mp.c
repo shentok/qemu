@@ -206,6 +206,8 @@ static void fsl_imx8mp_init(Object *obj)
 
     object_initialize_child(obj, "gpcv2", &s->gpc, TYPE_IMX8MP_GPC);
 
+    object_initialize_child(obj, "src", &s->src, TYPE_IMX8M_SRC);
+
     object_initialize_child(obj, "snvs", &s->snvs, TYPE_IMX7_SNVS);
 
     object_initialize_child(obj, "sysctr", &s->sysctr, TYPE_IMX_SYSCTR);
@@ -311,8 +313,8 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
 
         if (i) {
             /*
-             * Secondary CPUs start in powered-down state (and can be
-             * powered up via the SRC system reset controller)
+             * Secondary CPUs start in powered-down state.  The GPC
+             * powers them up and the SRC releases their reset.
              */
             object_property_set_bool(OBJECT(&s->cpu[i]), "start-powered-off",
                                      true, &error_abort);
@@ -433,6 +435,22 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
     sysbus_realize(SYS_BUS_DEVICE(&s->gpc), errp);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpc), 0,
                     fsl_imx8mp_memmap[FSL_IMX8MP_GPC].addr);
+
+    /* SRC */
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->src), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->src), 0,
+                    fsl_imx8mp_memmap[FSL_IMX8MP_SRC].addr);
+
+    for (i = 0; i < ms->smp.cpus; i++) {
+        qemu_irq powered_in;
+
+        powered_in = qdev_get_gpio_in_named(DEVICE(&s->src),
+                                            IMX8M_SRC_CPU_POWERED, i);
+        qdev_connect_gpio_out_named(DEVICE(&s->gpc), IMX8M_GPC_CPU_POWER, i,
+                                    powered_in);
+    }
 
     /* System Counter */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->sysctr), errp)) {
@@ -826,6 +844,7 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
         case FSL_IMX8MP_PCIE_PHY1:
         case FSL_IMX8MP_RAM:
         case FSL_IMX8MP_SNVS_HP:
+        case FSL_IMX8MP_SRC:
         case FSL_IMX8MP_SYSCNT_CMP:
         case FSL_IMX8MP_SYSCNT_CTRL:
         case FSL_IMX8MP_SYSCNT_RD:
