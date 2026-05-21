@@ -19,6 +19,7 @@
 #include "hw/misc/imx8m_ddr.h"
 #include "hw/misc/imx8m_ddr_perf.h"
 #include "hw/misc/imx8m_ddr_phy.h"
+#include "hw/misc/imx8m_src.h"
 #include "hw/misc/imx8m_analog.h"
 #include "hw/misc/imx8mp_ccm.h"
 #include "hw/net/flexcan.h"
@@ -71,6 +72,7 @@ struct FslImx8mpState {
     FslImx8mDdrPhyState  ddr_phy;
     IMX7SNVSState      snvs;
     FslImx8mGpcState  gpc;
+    FslImx8mSrcState  src;
     IMXSPIState        spi[FSL_IMX8MP_NUM_ECSPIS];
     IMXI2CState        i2c[FSL_IMX8MP_NUM_I2CS];
     IMXSerialState     uart[FSL_IMX8MP_NUM_UARTS];
