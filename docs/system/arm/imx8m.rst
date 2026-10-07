@@ -30,6 +30,7 @@ following devices:
  * Clock Tree
  * 1 System Counter
  * General Purpose Register (GPR)
+ * Messaging Unit
 
 Boot options
 ------------
