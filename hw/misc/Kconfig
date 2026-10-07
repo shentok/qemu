@@ -153,6 +153,9 @@ config FSL_IMX8M_SRC
 config FSL_IMX8MP_GPR
     bool
 
+config FSL_IMX8MP_MU
+    bool
+
 config STM32_RCC
     bool
 
