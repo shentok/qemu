@@ -29,6 +29,7 @@ following devices:
  * On-Chip OTP Controller (fuses)
  * Clock Tree
  * 1 System Counter
+ * General Purpose Register (GPR)
 
 Boot options
 ------------

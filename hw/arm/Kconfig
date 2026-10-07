@@ -629,6 +629,7 @@ config FSL_IMX8MP
     select FSL_IMX8M_SRC
     select FSL_IMX8M_ANALOG
     select FSL_IMX8MP_CCM
+    select FSL_IMX8MP_GPR
     select GPIO_IMX
     select IMX_FEC
     select IMX_GPT
