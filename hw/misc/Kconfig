@@ -150,6 +150,9 @@ config FSL_IMX8M_SRC
     bool
     depends on AARCH64
 
+config FSL_IMX8MP_GPR
+    bool
+
 config STM32_RCC
     bool
 
