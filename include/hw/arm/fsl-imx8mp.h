@@ -92,6 +92,8 @@ struct FslImx8mpState {
     MemoryRegion       ocram_s;
     MemoryRegion       ocram;
     MemoryRegion       boot_rom;
+    MemoryRegion       itcm;
+    MemoryRegion       dtcm;
 
     char              *boot_rom_path;
     uint32_t           phy_num;
