@@ -10,9 +10,12 @@
 
 #include "qemu/osdep.h"
 #include "hw/misc/imx8m_src.h"
+#include "hw/misc/imx8mp_gpr.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/registerfields.h"
+#include "hw/core/cpu.h"
 #include "target/arm/arm-powerctl.h"
+#include "target/arm/cpu.h"
 #include "target/arm/internals.h"
 #include "migration/vmstate.h"
 #include "qemu/bitops.h"
@@ -227,6 +230,66 @@ static void fsl_imx8m_src_cpu_powered(void *opaque, int irq, int level)
     fsl_imx8m_src_update_cpu(s, irq);
 }
 
+static uint32_t imx8m_src_cm7_vbase(FslImx8mSrcState *s)
+{
+    uint32_t gpr6 = s->gpr ? s->gpr->gpr[IOMUXC_GPR_GPR6] : 0;
+
+    return gpr6 & 0xffffff80;
+}
+
+static void imx8m_src_cm7_reset_run(CPUState *cpu, run_on_cpu_data data)
+{
+    FslImx8mSrcState *s = data.host_ptr;
+    ARMCPU *m7 = ARM_CPU(cpu);
+
+    m7->init_nsvtor = imx8m_src_cm7_vbase(s);
+    arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(m7));
+}
+
+static void imx8m_src_cm7_off(CPUState *cpu, run_on_cpu_data data)
+{
+    arm_set_cpu_off(arm_cpu_mp_affinity(ARM_CPU(cpu)));
+}
+
+static void imx8m_src_cm7_reset_request(FslImx8mSrcState *s)
+{
+    if (!s->cm7_cpu) {
+        return;
+    }
+    if (s->cm7_cpuwait) {
+        async_run_on_cpu(CPU(s->cm7_cpu), imx8m_src_cm7_off,
+                         RUN_ON_CPU_HOST_PTR(s));
+    } else {
+        async_run_on_cpu(CPU(s->cm7_cpu), imx8m_src_cm7_reset_run,
+                         RUN_ON_CPU_HOST_PTR(s));
+    }
+}
+
+/*
+ * React to a CPUWAIT level change.
+ * level=1: CPUWAIT cleared (run); level=0: CPUWAIT set (halt).
+ */
+static void imx8m_src_cm7_cpuwait_handler(void *opaque, int n, int level)
+{
+    FslImx8mSrcState *s = opaque;
+    CPUState *cpu;
+
+    s->cm7_cpuwait = !level;
+    if (!s->cm7_cpu) {
+        return;
+    }
+
+    cpu = CPU(s->cm7_cpu);
+    if (level) {
+        if (cpu->halted) {
+            async_run_on_cpu(cpu, imx8m_src_cm7_reset_run,
+                             RUN_ON_CPU_HOST_PTR(s));
+        }
+    } else {
+        async_run_on_cpu(cpu, imx8m_src_cm7_off, RUN_ON_CPU_HOST_PTR(s));
+    }
+}
+
 static void fsl_imx8m_src_write(void *opaque, hwaddr offset, uint64_t value,
                                  unsigned size)
 {
@@ -277,6 +340,33 @@ static void fsl_imx8m_src_write(void *opaque, hwaddr offset, uint64_t value,
             }
         }
         break;
+    case R_SRC_M7RCR: {
+        uint32_t new_value = value;
+        bool reset_pulse = new_value & SRC_M7RCR_SW_M7C_RST;
+
+        /*
+         * SW_M7C_RST (bit1) is self-clearing on real HW: writing 1 triggers
+         * an M7 core-reset pulse and the bit reads back 0.
+         */
+        new_value &= ~SRC_M7RCR_SW_M7C_RST;
+        s->regs[reg] = new_value;
+
+        if (reset_pulse) {
+            /* Self-clearing core-reset pulse -> reset (honoring CPUWAIT). */
+            imx8m_src_cm7_reset_request(s);
+        } else if (change_mask & SRC_M7RCR_SW_M7C_NON_SCLR_RST) {
+            /* NON_SCLR latch: 1 = hold in reset (off); 0 = release. */
+            if (new_value & SRC_M7RCR_SW_M7C_NON_SCLR_RST) {
+                if (s->cm7_cpu) {
+                    async_run_on_cpu(CPU(s->cm7_cpu), imx8m_src_cm7_off,
+                                     RUN_ON_CPU_HOST_PTR(s));
+                }
+            } else {
+                imx8m_src_cm7_reset_request(s);
+            }
+        }
+        break;
+    }
     default:
         if (reg < FSL_IMX8M_SRC_NUM_REGS) {
             s->regs[reg] = value;
@@ -313,6 +403,8 @@ static void imx8m_src_init(Object *obj)
 
     qdev_init_gpio_in_named(DEVICE(obj), fsl_imx8m_src_cpu_powered,
                             IMX8M_SRC_CPU_POWERED, ARRAY_SIZE(s->powered));
+    qdev_init_gpio_in_named(DEVICE(obj), imx8m_src_cm7_cpuwait_handler,
+                            "cm7-cpuwait", 1);
 }
 
 static void imx8m_src_realize(DeviceState *dev, Error **errp)
@@ -378,6 +470,12 @@ static const VMStateDescription imx8m_src_vmstate = {
 
 static const Property imx8m_src_properties[] = {
     DEFINE_PROP_UINT8("boot-mode", FslImx8mSrcState, boot_mode, 0),
+    DEFINE_PROP_UINT32("cm7-vector-base", FslImx8mSrcState, cm7_vector_base,
+                       0x80000000),
+    DEFINE_PROP_LINK("cm7-cpu", FslImx8mSrcState, cm7_cpu,
+                     TYPE_ARM_CPU, ARMCPU *),
+    DEFINE_PROP_LINK("gpr", FslImx8mSrcState, gpr,
+                     TYPE_IMX8MP_GPR, IMX8MPGPRState *),
 };
 
 static void imx8m_src_class_init(ObjectClass *klass, const void *data)
