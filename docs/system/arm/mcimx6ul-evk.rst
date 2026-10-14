@@ -44,7 +44,7 @@ U-Boot boot
 ~~~~~~~~~~~
 
 The machine does not model the i.MX6UL Boot ROM or its SPL loading sequence.
-Load U-Boot proper at its linked address::
+Load U-Boot proper at its linked address:
 
 .. code-block:: bash
 
@@ -64,7 +64,7 @@ Direct Linux boot
 ~~~~~~~~~~~~~~~~~
 
 QEMU can load the Buildroot kernel and device tree directly. The kernel then
-mounts the second SD card partition as its root file system::
+mounts the second SD card partition as its root file system:
 
 .. code-block:: bash
 
