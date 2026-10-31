@@ -630,6 +630,7 @@ config FSL_IMX8MP
     select CAN_FLEXCAN
     select FSL_IMX7_SNVS
     select FSL_IMX8M_DDR
+    select FSL_IMX8M_DDR_PERF
     select FSL_IMX8M_ANALOG
     select FSL_IMX8MP_CCM
     select GPIO_IMX
@@ -660,6 +661,7 @@ config FSL_IMX8MM
     select ARM_GIC
     select FSL_IMX7_SNVS
     select FSL_IMX8M_DDR
+    select FSL_IMX8M_DDR_PERF
     select FSL_IMX8M_ANALOG
     select FSL_IMX8MP_CCM
     select GPIO_IMX

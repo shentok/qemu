@@ -15,6 +15,7 @@
 #include "hw/i2c/imx_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
 #include "hw/misc/imx7_snvs.h"
+#include "hw/misc/imx8m_ddr_perf.h"
 #include "hw/misc/imx8m_analog.h"
 #include "hw/misc/imx8mp_ccm.h"
 #include "hw/misc/imx8m_ddr.h"
@@ -62,6 +63,7 @@ struct FslImx8mpState {
     IMX8MPCCMState     ccm;
     IMX8MAnalogState   analog;
     FslImx8mDdrState   ddr;
+    FslImx8mDdrPerfState ddr_perf;
     IMX7SNVSState      snvs;
     IMXSPIState        spi[FSL_IMX8MP_NUM_ECSPIS];
     IMXI2CState        i2c[FSL_IMX8MP_NUM_I2CS];
