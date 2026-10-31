@@ -137,6 +137,9 @@ config FSL_IMX8MP_CCM
     bool
     select IMX_CCM
 
+config FSL_IMX8M_DDR_PERF
+    bool
+
 config STM32_RCC
     bool
 

@@ -170,6 +170,7 @@ static void fsl_imx8mm_init(Object *obj)
     object_initialize_child(obj, "snvs", &s->snvs, TYPE_IMX7_SNVS);
 
     object_initialize_child(obj, "ddr", &s->ddr, TYPE_IMX8M_DDR);
+    object_initialize_child(obj, "ddr_perf", &s->ddr_perf, TYPE_IMX8M_DDR_PERF);
 
     for (i = 0; i < FSL_IMX8MM_NUM_UARTS; i++) {
         g_autofree char *name = g_strdup_printf("uart%d", i + 1);
@@ -385,6 +386,13 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     }
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->ddr), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_DDR_CTL].addr);
+
+    /* DDR Performance Monitor */
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->ddr_perf), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->ddr_perf), 0,
+                    fsl_imx8mm_memmap[FSL_IMX8MM_DDR_PERF_MON].addr);
 
     /* UARTs */
     for (i = 0; i < FSL_IMX8MM_NUM_UARTS; i++) {
