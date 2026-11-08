@@ -2820,6 +2820,28 @@ static bool kvm_rdmsr_core_thread_count(X86CPU *cpu,
     return true;
 }
 
+/*
+ * The Award BIOS of the CUV4X-LS writes Intel P6 cache-control MSRs
+ * (0x88-0x8b, 0x116, 0x119-0x11b, 0x11e) when it detects a Katmai
+ * Pentium III.  KVM injects #GP for MSRs it does not implement, and
+ * the BIOS' #GP handler returns to the faulting WRMSR, so the guest
+ * loops forever.  Ignore these MSRs like TCG does.
+ *
+ * This is only needed for the generic pentium3 model.  Using a
+ * pentium3-coppermine or pentium3-tualatin model avoids the issue.
+ */
+static bool kvm_rdmsr_ignore(X86CPU *cpu, uint32_t msr, uint64_t *val)
+{
+    *val = 0;
+
+    return true;
+}
+
+static bool kvm_wrmsr_ignore(X86CPU *cpu, uint32_t msr, uint64_t val)
+{
+    return true;
+}
+
 static bool kvm_rdmsr_rapl_power_unit(X86CPU *cpu,
                                       uint32_t msr,
                                       uint64_t *val)
@@ -3361,7 +3383,12 @@ static int kvm_vm_enable_notify_vmexit(KVMState *s)
 
 static int kvm_vm_enable_userspace_msr(KVMState *s)
 {
+    static const uint32_t p6_msrs[] = {
+        0x88, 0x89, 0x8a, 0x8b,
+        0x116, 0x119, 0x11a, 0x11b, 0x11e,
+    };
     int ret;
+    size_t i;
 
     ret = kvm_vm_enable_cap(s, KVM_CAP_X86_USER_SPACE_MSR, 0,
                             KVM_MSR_EXIT_REASON_FILTER);
@@ -3377,6 +3404,16 @@ static int kvm_vm_enable_userspace_msr(KVMState *s)
         error_report("Could not install MSR_CORE_THREAD_COUNT handler: %s",
                      strerror(-ret));
         exit(1);
+    }
+
+    for (i = 0; i < ARRAY_SIZE(p6_msrs); i++) {
+        ret = kvm_filter_msr(s, p6_msrs[i],
+                             kvm_rdmsr_ignore, kvm_wrmsr_ignore);
+        if (ret < 0) {
+            error_report("Could not install MSR 0x%x handler: %s",
+                         p6_msrs[i], strerror(-ret));
+            exit(1);
+        }
     }
 
     return 0;
