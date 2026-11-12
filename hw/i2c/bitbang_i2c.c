@@ -196,6 +196,7 @@ struct GPIOI2CState {
     bitbang_i2c_interface bitbang;
     int last_level;
     qemu_irq out;
+    qemu_irq sda_out;
 };
 
 static void bitbang_i2c_gpio_set(void *opaque, int irq, int level)
@@ -206,7 +207,18 @@ static void bitbang_i2c_gpio_set(void *opaque, int irq, int level)
     if (level != s->last_level) {
         s->last_level = level;
         qemu_set_irq(s->out, level);
+        qemu_set_irq(s->sda_out, level);
     }
+}
+
+static void bitbang_i2c_gpio_set_sda(void *opaque, int irq, int level)
+{
+    bitbang_i2c_gpio_set(opaque, BITBANG_I2C_SDA, level);
+}
+
+static void bitbang_i2c_gpio_set_scl(void *opaque, int irq, int level)
+{
+    bitbang_i2c_gpio_set(opaque, BITBANG_I2C_SCL, level);
 }
 
 static void gpio_i2c_init(Object *obj)
@@ -220,6 +232,14 @@ static void gpio_i2c_init(Object *obj)
 
     qdev_init_gpio_in(dev, bitbang_i2c_gpio_set, 2);
     qdev_init_gpio_out(dev, &s->out, 1);
+
+    /*
+     * The same lines by name, as the device tree binding names them
+     * (sda-gpios, scl-gpios).  The device drives the data line as well.
+     */
+    qdev_init_gpio_in_named(dev, bitbang_i2c_gpio_set_sda, "sda", 1);
+    qdev_init_gpio_in_named(dev, bitbang_i2c_gpio_set_scl, "scl", 1);
+    qdev_init_gpio_out_named(dev, &s->sda_out, "sda-out", 1);
 }
 
 static void gpio_i2c_class_init(ObjectClass *klass, const void *data)
@@ -238,9 +258,16 @@ static const TypeInfo gpio_i2c_info = {
     .class_init    = gpio_i2c_class_init,
 };
 
+/* The device tree binding of a bit-banged I2C bus */
+static const TypeInfo i2c_gpio_info = {
+    .name   = "i2c-gpio",
+    .parent = TYPE_GPIO_I2C,
+};
+
 static void bitbang_i2c_register_types(void)
 {
     type_register_static(&gpio_i2c_info);
+    type_register_static(&i2c_gpio_info);
 }
 
 type_init(bitbang_i2c_register_types)
