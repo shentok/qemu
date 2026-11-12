@@ -75,6 +75,7 @@
 #define MPC8XXX_GPIO_OFFSET        0x000FF000ULL
 #define MPC8544_I2C_REGS_OFFSET    0x3000ULL
 #define MPC8XXX_GPIO_IRQ           47
+#define MPC8XXX_GPIO_PIN0          0x80000000 /* pins count from the MSB */
 #define MPC8544_I2C_IRQ            43
 #define MPC85XX_ESDHC_IRQ          72
 #define RTC_REGS_OFFSET            0x68
@@ -1061,6 +1062,11 @@ void ppce500_init(MachineState *machine)
         DeviceState *poweroff_dev;
 
         dev = qdev_new("mpc8xxx_gpio");
+        /*
+         * The power-off line is active high, so it must idle low until
+         * the guest drives it.
+         */
+        qdev_prop_set_uint32(dev, "pull-up", ~MPC8XXX_GPIO_PIN0);
         s = SYS_BUS_DEVICE(dev);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_connect_irq(s, 0, qdev_get_gpio_in(mpicdev, MPC8XXX_GPIO_IRQ));
