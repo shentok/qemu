@@ -1088,6 +1088,15 @@ static void ide_sector_write_cb(void *opaque, int ret)
     }
 }
 
+/*
+ * Whether the PIO transfer in progress moves data from the host to the
+ * device, which SATA host controllers learn from the device.
+ */
+bool ide_transfer_is_data_out(IDEState *s)
+{
+    return s->end_transfer_func == ide_sector_write;
+}
+
 static void ide_sector_write(IDEState *s)
 {
     int64_t sector_num;

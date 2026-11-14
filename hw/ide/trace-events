@@ -130,3 +130,9 @@ handle_cmd_fis_dump(void *s, int port, const char *fis) "ahci(%p)[%d]: %s"
 # ahci-allwinner.c
 allwinner_ahci_mem_read(void *s, void *a, uint64_t addr, uint64_t val, unsigned size) "ahci(%p): read a=%p addr=0x%"PRIx64" val=0x%"PRIx64", size=%d"
 allwinner_ahci_mem_write(void *s, void *a, uint64_t addr, uint64_t val, unsigned size) "ahci(%p): write a=%p addr=0x%"PRIx64" val=0x%"PRIx64", size=%d"
+
+# fsl_sata.c
+fsl_sata_read(uint64_t addr, uint64_t val) "[0x%03" PRIx64 "] -> 0x%08" PRIx64
+fsl_sata_write(uint64_t addr, uint64_t val) "[0x%03" PRIx64 "] <- 0x%08" PRIx64
+fsl_sata_pio_transfer(uint32_t size, uint32_t prde_fis_len, bool write) "size %u prde_fis_len 0x%08x write %d"
+fsl_sata_exec_cmd(uint32_t tag, uint32_t desc_info, uint32_t prde_fis_len, uint8_t cmd, uint8_t feature, uint16_t lba_mid_high, uint8_t device) "tag %u desc_info 0x%08x prde_fis_len 0x%08x cmd 0x%02x feature 0x%02x lba_mid_high 0x%04x device 0x%02x"
