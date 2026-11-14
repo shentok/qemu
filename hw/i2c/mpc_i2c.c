@@ -155,10 +155,15 @@ static void  mpc_i2c_address_send(MPCI2CState *s)
     } else {
         s->address = s->dr;
         s->sr &= ~CSR_RXAK;
-        s->sr |=  CSR_MCF; /* Set after Byte Transfer is completed */
-        s->sr |=  CSR_MIF; /* Set after Byte Transfer is completed */
-        mpc_i2c_irq(s);
     }
+    /*
+     * The address phase always completes, even if the slave did not
+     * acknowledge it, so MCF/MIF must be raised in both cases. Otherwise
+     * the guest polls for MIF until it times out on every bus scan.
+     */
+    s->sr |=  CSR_MCF; /* Set after Byte Transfer is completed */
+    s->sr |=  CSR_MIF; /* Set after Byte Transfer is completed */
+    mpc_i2c_irq(s);
 }
 
 static void  mpc_i2c_data_send(MPCI2CState *s)
@@ -169,10 +174,10 @@ static void  mpc_i2c_data_send(MPCI2CState *s)
         i2c_end_transfer(s->bus);
     } else {
         s->sr &= ~CSR_RXAK;
-        s->sr |=  CSR_MCF; /* Set after Byte Transfer is completed */
-        s->sr |=  CSR_MIF; /* Set after Byte Transfer is completed */
-        mpc_i2c_irq(s);
     }
+    s->sr |=  CSR_MCF; /* Set after Byte Transfer is completed */
+    s->sr |=  CSR_MIF; /* Set after Byte Transfer is completed */
+    mpc_i2c_irq(s);
 }
 
 static void  mpc_i2c_data_recive(MPCI2CState *s)
@@ -181,13 +186,15 @@ static void  mpc_i2c_data_recive(MPCI2CState *s)
     /* get the next byte */
     ret = i2c_recv(s->bus);
     if (ret >= 0) {
-        s->sr |= CSR_MCF; /* Set after Byte Transfer is completed */
-        s->sr |= CSR_MIF; /* Set after Byte Transfer is completed */
-        mpc_i2c_irq(s);
+        s->sr &= ~CSR_RXAK;
     } else {
         DPRINTF("read failed for device");
+        s->sr |= CSR_RXAK;
         ret = 0xff;
     }
+    s->sr |= CSR_MCF; /* Set after Byte Transfer is completed */
+    s->sr |= CSR_MIF; /* Set after Byte Transfer is completed */
+    mpc_i2c_irq(s);
     s->dr = ret;
 }
 
