@@ -356,6 +356,32 @@ static void platform_bus_create_devtree(PPCE500MachineState *pms,
     g_free(node);
 }
 
+/*
+ * QEMU decides how fast the core, the bus and the timebase run, so the
+ * values in the device tree have to follow QEMU, not the other way round.
+ * A device tree written for the real board, or firmware that computed the
+ * clocks from the PLL registers, can carry values that do not match the
+ * emulated clocks; the kernel then runs guest time at the wrong speed and
+ * all kinds of service timeouts fire prematurely.  Overwrite the clock
+ * properties instead of only filling in the missing ones.
+ */
+static void ppce500_fixup_cpu_clocks(void *fdt, uint32_t clock_freq,
+                                     uint32_t tb_freq, uint32_t bus_freq)
+{
+    char path[256];
+    int node = -1;
+
+    while ((node = fdt_node_offset_by_prop_value(fdt, node, "device_type",
+                                                 "cpu", 4)) >= 0) {
+        if (fdt_get_path(fdt, node, path, sizeof(path)) < 0) {
+            continue;
+        }
+        qemu_fdt_setprop_cell(fdt, path, "timebase-frequency", tb_freq);
+        qemu_fdt_setprop_cell(fdt, path, "clock-frequency", clock_freq);
+        qemu_fdt_setprop_cell(fdt, path, "bus-frequency", bus_freq);
+    }
+}
+
 /* Whether the devices come from a supplied device tree */
 static bool ppce500_populate_from_dtb(MachineState *machine)
 {
@@ -454,6 +480,16 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
             qemu_fdt_setprop_string(fdt, "/chosen", "bootargs",
                                     machine->kernel_cmdline);
         }
+
+        if (kvm_enabled()) {
+            clock_freq = kvmppc_get_clockfreq();
+            tb_freq = kvmppc_get_tbfreq();
+        } else {
+            clock_freq = pmc->clock_freq;
+            tb_freq = pmc->tb_freq;
+        }
+        ppce500_fixup_cpu_clocks(fdt, clock_freq, tb_freq, pmc->bus_freq);
+
         goto done;
     }
 
