@@ -26,6 +26,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
+#include "qemu/log.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-dt-interface.h"
 #include "hw/core/qdev-properties.h"
@@ -38,6 +39,7 @@
 #include "qom/object.h"
 #include "trace.h"
 
+#include <libfdt.h>
 
 #define PCIE500_CFGADDR       0x0
 #define PCIE500_CFGDATA       0x4
@@ -560,6 +562,61 @@ static void e500_pcihost_handle_device_tree_node_post(DeviceState *dev, int node
     e500_pcihost_init_csrbar(s);
 }
 
+/*
+ * Device trees route INTA to INTD through the interrupt-map of the node
+ * below the controller.  The controller's own interrupt, which "interrupts"
+ * describes, reports its errors, which are not modelled.  Wire the lines
+ * once all devices exist, since the interrupt controller may be created
+ * after the controller.
+ */
+static bool e500_pcihost_wire_interrupts(DeviceState *dev, int node,
+                                         QDevFdtContext *context)
+{
+    PPCE500PCIState *s = PPC_E500_PCI_HOST_BRIDGE(dev);
+    const void *fdt = context->fdt;
+    const fdt32_t *map;
+    int root, len, entry, pic_node, pic_cells;
+    DeviceState *pic;
+
+    fdt_for_each_subnode(root, fdt, node) {
+        if (fdt_getprop(fdt, root, "interrupt-map", NULL)) {
+            break;
+        }
+    }
+    if (root < 0) {
+        qemu_log_mask(LOG_UNIMP, "%s: no interrupt-map, INTx not wired\n",
+                      fdt_get_name(fdt, node, NULL));
+        return true;
+    }
+
+    map = fdt_getprop(fdt, root, "interrupt-map", &len);
+    len /= sizeof(fdt32_t);
+    for (int i = 0; i + 5 <= len; i += entry) {
+        uint32_t pin = fdt32_to_cpu(map[i + 3]);
+        uint32_t irq;
+
+        pic_node = fdt_node_offset_by_phandle(fdt, fdt32_to_cpu(map[i + 4]));
+        pic_cells = qdev_fdt_get_cells(fdt, pic_node, "#interrupt-cells");
+        if (pic_cells < 1) {
+            break;
+        }
+        entry = 5 + pic_cells;
+        if (i + entry > len) {
+            break;
+        }
+
+        pic = qdev_fdt_find_device(context, pic_node);
+        irq = fdt32_to_cpu(map[i + 5]);
+        if (pic && pin >= 1 && pin <= PCI_NUM_PINS) {
+            sysbus_connect_irq(SYS_BUS_DEVICE(s), pin - 1,
+                               qdev_get_gpio_in(pic, irq));
+            s->irq_num[pin - 1] = irq;
+        }
+    }
+
+    return true;
+}
+
 static AddressSpace *e500_pcihost_set_iommu(PCIBus *bus, void *opaque,
                                             int devfn)
 {
@@ -645,6 +702,7 @@ static void e500_pcihost_class_init(ObjectClass *klass, const void *data)
     rc->phases.hold = e500_pcihost_reset_hold;
     dt->handle_device_tree_node_pre = e500_pcihost_handle_device_tree_node_pre;
     dt->handle_device_tree_node_post = e500_pcihost_handle_device_tree_node_post;
+    dt->wire_interrupts = e500_pcihost_wire_interrupts;
     dc->realize = e500_pcihost_realize;
     dc->vmsd = &vmstate_ppce500_pci;
     device_class_set_props(dc, e500_pci_properties);
