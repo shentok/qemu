@@ -364,21 +364,46 @@ static void platform_bus_create_devtree(PPCE500MachineState *pms,
  * emulated clocks; the kernel then runs guest time at the wrong speed and
  * all kinds of service timeouts fire prematurely.  Overwrite the clock
  * properties instead of only filling in the missing ones.
+ *
+ * Firmware also releases the secondary cores through an ePAPR spin table
+ * and points the device tree at it.  A directly booted kernel has to do
+ * that itself, so describe the spin table QEMU provides.
  */
-static void ppce500_fixup_cpu_clocks(void *fdt, uint32_t clock_freq,
-                                     uint32_t tb_freq, uint32_t bus_freq)
+static void ppce500_fixup_cpus(void *fdt, uint32_t clock_freq,
+                               uint32_t tb_freq, uint32_t bus_freq,
+                               hwaddr spin_base, unsigned int smp_cpus)
 {
     char path[256];
     int node = -1;
 
     while ((node = fdt_node_offset_by_prop_value(fdt, node, "device_type",
                                                  "cpu", 4)) >= 0) {
+        const fdt32_t *reg;
+        uint32_t cpu;
+
         if (fdt_get_path(fdt, node, path, sizeof(path)) < 0) {
             continue;
         }
         qemu_fdt_setprop_cell(fdt, path, "timebase-frequency", tb_freq);
         qemu_fdt_setprop_cell(fdt, path, "clock-frequency", clock_freq);
         qemu_fdt_setprop_cell(fdt, path, "bus-frequency", bus_freq);
+
+        reg = fdt_getprop(fdt, node, "reg", NULL);
+        if (!reg) {
+            continue;
+        }
+        cpu = fdt32_to_cpu(*reg);
+        if (cpu == 0) {
+            continue;
+        }
+        if (cpu >= smp_cpus) {
+            /* No such CPU in this machine, do not let the kernel try. */
+            qemu_fdt_setprop_string(fdt, path, "status", "disabled");
+            continue;
+        }
+        qemu_fdt_setprop_string(fdt, path, "enable-method", "spin-table");
+        qemu_fdt_setprop_u64(fdt, path, "cpu-release-addr",
+                             spin_base + cpu * 0x20);
     }
 }
 
@@ -488,7 +513,8 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
             clock_freq = pmc->clock_freq;
             tb_freq = pmc->tb_freq;
         }
-        ppce500_fixup_cpu_clocks(fdt, clock_freq, tb_freq, pmc->bus_freq);
+        ppce500_fixup_cpus(fdt, clock_freq, tb_freq, pmc->bus_freq,
+                           pmc->spin_base, smp_cpus);
 
         goto done;
     }
@@ -1070,6 +1096,17 @@ void ppce500_init(MachineState *machine)
     /* Register Memory */
     memory_region_add_subregion(address_space_mem, 0, machine->ram);
 
+    /*
+     * The ePAPR spin table releases the secondary cores.  Firmware of a
+     * board described by a device tree provides its own, so QEMU only
+     * provides it when it plays firmware for a directly booted kernel.
+     * The built-in devices always come with it, as U-Boot for this machine
+     * relies on it.
+     */
+    if (machine->kernel_filename || !ppce500_populate_from_dtb(machine)) {
+        sysbus_create_simple("e500-spin", pmc->spin_base, NULL);
+    }
+
     filename = qemu_find_file(QEMU_FILE_TYPE_DTB, machine->dtb);
     if (filename && ppce500_populate_from_dtb(machine)) {
         fdt = load_device_tree(filename, &dt_size);
@@ -1265,17 +1302,6 @@ void ppce500_init(MachineState *machine)
             memory_region_add_subregion(&pms->pbus_dev->mmio, 0,
                                         pflash_cfi01_get_memory(PFLASH_CFI01(dev)));
         }
-    }
-
-    /*
-     * The ePAPR spin table releases the secondary cores.  Firmware of a
-     * board described by a device tree provides its own, so QEMU only
-     * provides it when it plays firmware for a directly booted kernel.
-     * The built-in devices always come with it, as U-Boot for this machine
-     * relies on it.
-     */
-    if (machine->kernel_filename || !ppce500_populate_from_dtb(machine)) {
-        sysbus_create_simple("e500-spin", pmc->spin_base, NULL);
     }
 
     if (!ppce500_boots_from_flash(machine)) {
