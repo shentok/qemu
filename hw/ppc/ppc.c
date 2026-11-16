@@ -511,8 +511,51 @@ static int64_t tb_to_ns_round_up(uint32_t freq, uint64_t tb)
 
 uint64_t cpu_ppc_get_tb(ppc_tb_t *tb_env, uint64_t vmclk, int64_t tb_offset)
 {
+    /* A frozen time base does not advance until it is released again. */
+    if (tb_env->tb_frozen) {
+        return tb_env->tb_frozen_value;
+    }
+
     /* TB time in tb periods */
     return ns_to_tb(tb_env->tb_freq, vmclk) + tb_offset;
+}
+
+void ppc_timebase_freeze(uint32_t cpu_mask)
+{
+    CPUState *cs;
+
+    /*
+     * The e500 SoCs hold the time base of each core separately.  Firmware
+     * holds the time base of the secondary cores while releasing them,
+     * and keeps using the time base of the boot core.  Linux' SMP time
+     * base synchronisation holds all of them: it reads the time base on
+     * the boot CPU and lets the secondary CPU write that value back.
+     * Without the hold the sampled value is stale by the time the
+     * secondary writes it, which leaves both CPUs with permanently
+     * different time bases.
+     */
+    CPU_FOREACH(cs) {
+        CPUPPCState *env = cpu_env(cs);
+        ppc_tb_t *tb_env = env->tb_env;
+        bool freeze = cs->cpu_index < 32 && (cpu_mask & BIT(cs->cpu_index));
+        uint64_t now;
+
+        if (!tb_env || tb_env->tb_frozen == freeze) {
+            continue;
+        }
+
+        now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        if (freeze) {
+            tb_env->tb_frozen_value = cpu_ppc_get_tb(tb_env, now,
+                                                     tb_env->tb_offset);
+            tb_env->tb_frozen = true;
+        } else {
+            /* Continue counting from the value seen while frozen. */
+            tb_env->tb_frozen = false;
+            tb_env->tb_offset = tb_env->tb_frozen_value -
+                                ns_to_tb(tb_env->tb_freq, now);
+        }
+    }
 }
 
 int64_t cpu_ppc_load_tb_offset(CPUPPCState *env)
@@ -573,6 +616,10 @@ void cpu_ppc_store_tbl (CPUPPCState *env, uint32_t value)
 
     tb = cpu_ppc_get_tb(tb_env, clock, tb_env->tb_offset);
     tb &= 0xFFFFFFFF00000000ULL;
+    if (tb_env->tb_frozen) {
+        tb_env->tb_frozen_value = tb | (uint64_t)value;
+        return;
+    }
     cpu_ppc_store_tb(tb_env, clock, &tb_env->tb_offset, tb | (uint64_t)value);
 }
 
@@ -584,6 +631,10 @@ static inline void _cpu_ppc_store_tbu(CPUPPCState *env, uint32_t value)
 
     tb = cpu_ppc_get_tb(tb_env, clock, tb_env->tb_offset);
     tb &= 0x00000000FFFFFFFFULL;
+    if (tb_env->tb_frozen) {
+        tb_env->tb_frozen_value = ((uint64_t)value << 32) | tb;
+        return;
+    }
     cpu_ppc_store_tb(tb_env, clock, &tb_env->tb_offset,
                      ((uint64_t)value << 32) | tb);
 }

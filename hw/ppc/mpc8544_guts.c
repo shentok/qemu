@@ -23,6 +23,7 @@
 #include "target/ppc/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/ppc/ppc.h"
 #include "qom/object.h"
 
 #define MPC8544_GUTS_MMIO_SIZE        0x1000
@@ -47,6 +48,9 @@ REG32(GUTS_PORPLLSR, 0x00)
 #define MPC8544_GUTS_ADDR_PMUXCR      0x60
 #define MPC8544_GUTS_ADDR_PMUXCR2     0x64
 #define MPC8544_GUTS_ADDR_DEVDISR     0x70
+/* Time base 0/1 disable bits: holding them freezes the time base of core 0/1 */
+#define MPC8544_GUTS_DEVDISR_TB0      (1u << 14)
+#define MPC8544_GUTS_DEVDISR_TB1      (1u << 12)
 #define MPC8544_GUTS_ADDR_REG800      0x800
 #define MPC8544_GUTS_ADDR_POWMGTCSR   0x80
 #define MPC8544_GUTS_ADDR_MCPSUMR     0x90
@@ -183,6 +187,8 @@ static void mpc8544_guts_write(void *opaque, hwaddr addr,
         break;
     case MPC8544_GUTS_ADDR_DEVDISR:
         s->devdisr = value;
+        ppc_timebase_freeze((value & MPC8544_GUTS_DEVDISR_TB0 ? BIT(0) : 0) |
+                            (value & MPC8544_GUTS_DEVDISR_TB1 ? BIT(1) : 0));
         break;
     case MPC8544_GUTS_ADDR_REG800:
         s->reg800 = value;
