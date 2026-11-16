@@ -27,6 +27,8 @@ struct ppc_tb_t {
     int64_t  atb_offset;   /* Compensation                    */
     int64_t  vtb_offset;
     uint32_t tb_freq;      /* TB frequency                    */
+    bool     tb_frozen;    /* Time base held by DEVDISR       */
+    uint64_t tb_frozen_value; /* TB value while frozen        */
     /* Decrementer management */
     uint64_t decr_next;    /* Tick for next decr interrupt    */
     uint32_t decr_freq;    /* decrementer frequency           */
@@ -55,6 +57,8 @@ struct ppc_tb_t {
 #define PPC_TIMER_PPE                (1 << 5) /* Enable PPE support */
 
 uint64_t cpu_ppc_get_tb(ppc_tb_t *tb_env, uint64_t vmclk, int64_t tb_offset);
+/* Hold the time base of the CPUs in cpu_mask, release the others */
+void ppc_timebase_freeze(uint32_t cpu_mask);
 void cpu_ppc_tb_init(CPUPPCState *env, uint32_t freq);
 void cpu_ppc_tb_reset(CPUPPCState *env);
 void cpu_ppc_tb_free(CPUPPCState *env);
