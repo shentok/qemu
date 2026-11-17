@@ -407,6 +407,68 @@ static void ppce500_fixup_cpus(void *fdt, uint32_t clock_freq,
     }
 }
 
+/*
+ * The QEMU eTSEC model implements a single queue group, while the P1022
+ * device tree describes one queue-group child node per group and Linux
+ * enables the MAC through the last group's register block, which we do not
+ * model.  Keep only the first group so the guest drives the registers that
+ * actually exist.
+ *
+ * Firmware supplied trees may also carry an all-zero MAC address.  Linux
+ * refuses to open such an interface, which leaves the boot hanging in ifup,
+ * so derive a locally administered address from the group's unit address.
+ */
+static void ppce500_fixup_etsec(void *fdt)
+{
+    int node = -1;
+
+    while ((node = fdt_node_offset_by_compatible(fdt, node,
+                                                 "fsl,etsec2")) >= 0) {
+        const uint8_t *old;
+        const fdt32_t *reg;
+        uint8_t mac[6];
+        uint32_t group_base = 0;
+        bool have_group = false;
+        int child, next, len;
+
+        for (child = fdt_first_subnode(fdt, node); child >= 0; child = next) {
+            const char *name = fdt_get_name(fdt, child, NULL);
+
+            next = fdt_next_subnode(fdt, child);
+            if (!name || !g_str_has_prefix(name, "queue-group@")) {
+                continue;
+            }
+            if (have_group) {
+                fdt_del_node(fdt, child);
+                continue;
+            }
+            have_group = true;
+
+            reg = fdt_getprop(fdt, child, "reg", &len);
+            if (reg && len >= sizeof(fdt32_t)) {
+                group_base = fdt32_to_cpu(reg[0]);
+            }
+        }
+
+        if (!have_group) {
+            continue;
+        }
+
+        old = fdt_getprop(fdt, node, "local-mac-address", &len);
+        if (old && len == 6 && memcmp(old, "\0\0\0\0\0\0", 6)) {
+            continue;
+        }
+
+        mac[0] = 0x52;
+        mac[1] = 0x54;
+        mac[2] = 0x00;
+        mac[3] = group_base >> 16;
+        mac[4] = group_base >> 8;
+        mac[5] = group_base;
+        fdt_setprop(fdt, node, "local-mac-address", mac, sizeof(mac));
+    }
+}
+
 /* Whether the devices come from a supplied device tree */
 static bool ppce500_populate_from_dtb(MachineState *machine)
 {
@@ -515,6 +577,7 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
         }
         ppce500_fixup_cpus(fdt, clock_freq, tb_freq, pmc->bus_freq,
                            pmc->spin_base, smp_cpus);
+        ppce500_fixup_etsec(fdt);
 
         goto done;
     }
