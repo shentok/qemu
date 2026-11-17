@@ -408,6 +408,38 @@ static void ppce500_fixup_cpus(void *fdt, uint32_t clock_freq,
     }
 }
 
+/*
+ * The QEMU eTSEC model implements a single queue group, while the P1022
+ * device tree describes one queue-group child node per group and Linux
+ * enables the MAC through the last group's register block, which we do not
+ * model.  Keep only the first group so the guest drives the registers that
+ * actually exist.
+ */
+static void ppce500_fixup_etsec(void *fdt)
+{
+    int node = -1;
+
+    while ((node = fdt_node_offset_by_compatible(fdt, node,
+                                                 "fsl,etsec2")) >= 0) {
+        bool have_group = false;
+        int child, next;
+
+        for (child = fdt_first_subnode(fdt, node); child >= 0; child = next) {
+            const char *name = fdt_get_name(fdt, child, NULL);
+
+            next = fdt_next_subnode(fdt, child);
+            if (!name || !g_str_has_prefix(name, "queue-group@")) {
+                continue;
+            }
+            if (have_group) {
+                fdt_del_node(fdt, child);
+                continue;
+            }
+            have_group = true;
+        }
+    }
+}
+
 /* Whether the devices come from a supplied device tree */
 static bool ppce500_populate_from_dtb(MachineState *machine)
 {
@@ -511,6 +543,7 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
         }
         ppce500_fixup_cpus(fdt, clock_freq, tb_freq, pmc->bus_freq,
                            pmc->spin_base, smp_cpus);
+        ppce500_fixup_etsec(fdt);
 
         goto done;
     }
