@@ -45,6 +45,8 @@ struct EEPROMState {
     uint8_t asize;
 
     bool writable;
+    /* The backing file cannot be written, so writes stay in memory */
+    bool readonly;
     /* cells changed since last START? */
     bool changed;
     /* during WRITE, # of address bytes transferred */
@@ -70,7 +72,7 @@ int at24c_eeprom_event(I2CSlave *s, enum i2c_event event)
         /* fallthrough */
     case I2C_START_RECV:
         DPRINTK("clear\n");
-        if (ee->blk && ee->changed) {
+        if (ee->blk && ee->changed && !ee->readonly) {
             int ret = blk_pwrite(ee->blk, 0, ee->rsize, ee->mem, 0);
             if (ret < 0) {
                 error_report("%s: failed to write backing file", __func__);
@@ -164,27 +166,29 @@ I2CSlave *at24c_eeprom_init_rom(I2CBus *bus, uint8_t address, uint32_t rom_size,
 static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
 {
     EEPROMState *ee = AT24C_EE(dev);
+    const char *name = object_get_typename(OBJECT(dev));
+
+    if (ee->rsize == 0) {
+        error_setg(errp, "%s: rom-size must be set", name);
+        return;
+    }
 
     if (ee->init_rom_size > ee->rsize) {
         error_setg(errp, "%s: init rom is larger than rom: %u > %u",
-                   TYPE_AT24C_EE, ee->init_rom_size, ee->rsize);
+                   name, ee->init_rom_size, ee->rsize);
         return;
     }
 
     if (ee->blk) {
         int64_t len = blk_getlength(ee->blk);
 
-        if (len != ee->rsize) {
-            error_setg(errp, "%s: Backing file size %" PRId64 " != %u",
-                       TYPE_AT24C_EE, len, ee->rsize);
-            return;
-        }
-
-        if (blk_set_perm(ee->blk, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
-                         BLK_PERM_ALL, &error_fatal) < 0)
-        {
-            error_setg(errp, "%s: Backing file incorrect permission",
-                       TYPE_AT24C_EE);
+        /*
+         * The block layer rounds the length up to a sector, so a
+         * 256-byte EEPROM image is reported as 512 bytes.
+         */
+        if (len < ee->rsize) {
+            error_setg(errp, "%s: Backing file size %" PRId64 " < %u",
+                       name, len, ee->rsize);
             return;
         }
     }
@@ -196,8 +200,20 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
 
         if (ret < 0) {
             error_setg(errp, "%s: Failed initial sync with backing file",
-                       TYPE_AT24C_EE);
+                       name);
             return;
+        }
+        /*
+         * A BlockBackend only gets the permissions it asks for, and writes
+         * need BLK_PERM_WRITE.  Ask for it even when the image is
+         * read-only: that just fails, and the guest's writes then only go
+         * to memory.
+         */
+        if (blk_set_perm(ee->blk, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
+                         BLK_PERM_ALL, NULL) < 0) {
+            error_report_once("%s: backing file is read-only, writes are "
+                              "discarded", name);
+            ee->readonly = true;
         }
         DPRINTK("Reset read backing file\n");
     } else if (ee->init_rom) {
