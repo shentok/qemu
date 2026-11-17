@@ -286,6 +286,8 @@ bool qdev_realize(DeviceState *dev, BusState *bus, Error **errp)
         assert(!DEVICE_GET_CLASS(dev)->bus_type);
     }
 
+    qdev_apply_cmdline_props(dev);
+
     if (object_property_set_bool(OBJECT(dev), "realized", true, errp)) {
         return true;
     }

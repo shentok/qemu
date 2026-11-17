@@ -1878,6 +1878,8 @@ static void object_option_parse(const char *str)
 
         v = qobject_input_visitor_new(obj);
         qobject_unref(obj);
+    } else if (qdev_cmdline_props_add_str(str)) {
+        return;
     } else {
         opts = qemu_opts_parse_noisily(qemu_find_opts("object"),
                                        str, true);
@@ -1887,11 +1889,8 @@ static void object_option_parse(const char *str)
 
         type = qemu_opt_get(opts, "qom-type");
         if (!type) {
-            QDict *props = qemu_opts_to_qdict(opts, NULL);
-
-            qdev_cmdline_props_add(props);
-            qobject_unref(props);
-            return;
+            error_report(QERR_MISSING_PARAMETER, "qom-type");
+            exit(1);
         }
         if (user_creatable_print_help(type, opts)) {
             exit(0);
@@ -2844,6 +2843,8 @@ void qmp_x_exit_preconfig(Error **errp)
 
     qemu_init_board();
     qemu_create_cli_devices();
+    /* Now every device exists, so a name -object did not reach is a typo */
+    qdev_cmdline_props_finish();
     if (!qemu_machine_creation_done(errp)) {
         return;
     }

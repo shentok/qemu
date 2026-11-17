@@ -332,6 +332,41 @@ char *qdev_cmdline_props_sanitize(const char *name);
 void qdev_cmdline_props_add(QDict *qdict);
 
 /**
+ * qdev_cmdline_props_add_str:
+ * @str: a "-object" argument
+ *
+ * Parse @str as "id=name,property=value,..." and remember the properties
+ * for the device addressed by @str's id.  Returns false if @str has to
+ * create a new object instead.
+ */
+bool qdev_cmdline_props_add_str(const char *str);
+
+/**
+ * qdev_cmdline_props_register:
+ * @dev: device created from a device tree
+ * @node_path: path of its device tree node
+ *
+ * Record that @dev is addressed by @node_path or a suffix of it.
+ */
+void qdev_cmdline_props_register(DeviceState *dev, const char *node_path);
+
+/**
+ * qdev_apply_cmdline_props:
+ * @dev: device that is about to be realized
+ *
+ * Set the properties that the command line gave for @dev.
+ */
+void qdev_apply_cmdline_props(DeviceState *dev);
+
+/**
+ * qdev_cmdline_props_finish:
+ *
+ * Complain about properties that the command line gave for devices the
+ * machine never created.
+ */
+void qdev_cmdline_props_finish(void);
+
+/**
  * qdev_prop_allow_set_link_before_realize:
  *
  * Set the #Error object if an attempt is made to set the link after realize.
