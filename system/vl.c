@@ -1868,6 +1868,13 @@ static void object_option_parse(const char *str)
 
     if (str[0] == '{') {
         QObject *obj = qobject_from_json(str, &error_fatal);
+        QDict *qdict = qobject_to(QDict, obj);
+
+        if (qdict && !qdict_haskey(qdict, "qom-type")) {
+            qdev_cmdline_props_add(qdict);
+            qobject_unref(obj);
+            return;
+        }
 
         v = qobject_input_visitor_new(obj);
         qobject_unref(obj);
@@ -1880,8 +1887,11 @@ static void object_option_parse(const char *str)
 
         type = qemu_opt_get(opts, "qom-type");
         if (!type) {
-            error_report(QERR_MISSING_PARAMETER, "qom-type");
-            exit(1);
+            QDict *props = qemu_opts_to_qdict(opts, NULL);
+
+            qdev_cmdline_props_add(props);
+            qobject_unref(props);
+            return;
         }
         if (user_creatable_print_help(type, opts)) {
             exit(0);

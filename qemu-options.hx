@@ -5799,13 +5799,23 @@ DEF("object", HAS_ARG, QEMU_OPTION_object,
     "                create a new object of type TYPENAME setting properties\n"
     "                in the order they are specified.  Note that the 'id'\n"
     "                property must be set.  These objects are placed in the\n"
-    "                '/objects' path.\n",
+    "                '/objects' path.\n"
+    "-object id=ID[,PROP1=VALUE1,...]\n"
+    "                set properties of the existing object ID\n",
     QEMU_ARCH_ALL)
 SRST
 ``-object typename[,prop1=value1,...]``
     Create a new object of type typename setting properties in the order
     they are specified. Note that the 'id' property must be set. These
     objects are placed in the '/objects' path.
+
+    ``-object id=id[,prop1=value1,...]``
+        Set properties of an existing object. Without a typename, the
+        properties are set on the object ``id`` instead of creating a new
+        one. This is how devices that the machine creates itself, for
+        example from a device tree, are configured: they are addressed by
+        the name of their device tree node, as in
+        ``-object id=global-utilities@e0000,pordevsr=0x580000``.
 
     ``-object monitor-hmp,id=id,chardev=chardev_id,readline=on|off``
         Set up a monitor running the Human Monitor Protocol,

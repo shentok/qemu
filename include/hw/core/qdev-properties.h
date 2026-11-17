@@ -3,6 +3,7 @@
 
 #include "qom/compat-properties.h"
 #include "hw/core/qdev.h"
+#include "qobject/qdict.h"
 
 /**
  * Property:
@@ -309,6 +310,26 @@ void qdev_alias_all_properties(DeviceState *target, Object *source);
  */
 void qdev_prop_set_after_realize(DeviceState *dev, const char *name,
                                  Error **errp);
+
+/**
+ * qdev_cmdline_props_sanitize:
+ * @name: device tree node name or path
+ *
+ * Map @name to the characters that an object name may contain, so that
+ * the name of a device tree node can be used to address a device.
+ * Returns a newly allocated string.
+ */
+char *qdev_cmdline_props_sanitize(const char *name);
+
+/**
+ * qdev_cmdline_props_add:
+ * @qdict: "-object" dictionary with an "id" member
+ *
+ * Remember the properties given in @qdict for the device that is
+ * addressed by @qdict's "id" member.  They are set when that device is
+ * realized.
+ */
+void qdev_cmdline_props_add(QDict *qdict);
 
 /**
  * qdev_prop_allow_set_link_before_realize:
