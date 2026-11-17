@@ -51,6 +51,8 @@
 #include "hw/rtc/ds1338.h"
 #include "hw/sd/sdhci.h"
 #include "hw/misc/unimp.h"
+#include "hw/nvram/eeprom_at24c.h"
+#include "qemu/bswap.h"
 #include "exec/cpu-common.h"
 
 #define EPAPR_MAGIC                (0x45504150)
@@ -1058,6 +1060,146 @@ static void ppce500_cpu_reset(void *opaque)
 }
 
 /*
+ * The Tabor firmware reads the parameters of the DIMM from an SPD EEPROM on
+ * the second I2C controller and cannot size the DRAM without it: it falls
+ * back to a 16 MiB window and then crashes while relocating itself.  QEMU
+ * knows how large the emulated DIMM is, so describe it to the firmware.
+ *
+ * The firmware carries Freescale's older DIMM parser, which lays out the
+ * timing block one byte earlier than JEDEC does and checks a CRC16 over the
+ * first 117 bytes that it expects at offsets 126 and 127.
+ */
+#define SPD_SIZE        512
+#define SPD_CRC_OFFSET  126
+#define SPD_CRC_LENGTH  117
+#define SPD_DIMM_ADDR   0x51
+
+static uint16_t ppce500_spd_crc16(const uint8_t *data, int len)
+{
+    uint16_t crc = 0;
+    int i, bit;
+
+    for (i = 0; i < len; i++) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (bit = 0; bit < 8; bit++) {
+            crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+        }
+    }
+
+    return crc;
+}
+
+static bool ppce500_build_spd(uint8_t *spd, uint64_t ram_size)
+{
+    /* SDRAM densities the parser knows, in Mbit */
+    static const unsigned density_mbits[] = {
+        256, 512, 1024, 2048, 4096, 8192, 16384,
+    };
+    /* SDRAM device widths, indexed by their code in byte 7 */
+    static const unsigned device_width[] = { 4, 8, 16 };
+    unsigned density = 0, width = 1, ranks = 1;
+    uint64_t best_size = 0;
+    unsigned d, w, r;
+    uint16_t crc;
+
+    /*
+     * Look for the largest single DIMM the parser can describe that still
+     * fits into the emulated RAM, so that the firmware never maps memory
+     * that QEMU does not have.
+     */
+    for (d = 0; d < ARRAY_SIZE(density_mbits); d++) {
+        for (w = 0; w < ARRAY_SIZE(device_width); w++) {
+            unsigned devices = 64 / device_width[w];
+
+            for (r = 1; r <= 4; r++) {
+                uint64_t size = (uint64_t)r * devices * density_mbits[d] *
+                                128 * 1024;
+
+                if (size > ram_size || size <= best_size) {
+                    continue;
+                }
+                best_size = size;
+                density = d;
+                width = w;
+                ranks = r;
+            }
+        }
+    }
+    if (!best_size) {
+        return false;
+    }
+
+    memset(spd, 0, SPD_SIZE);
+    spd[0] = 0x92;              /* bytes in use */
+    spd[1] = 0x11;              /* SPD revision 1.1 */
+    spd[2] = 0x0b;              /* DDR3 SDRAM */
+    spd[3] = 0x02;              /* unbuffered DIMM */
+    spd[4] = density;           /* density in the low nibble */
+    spd[5] = 0x11;              /* 14 row, 10 column address bits */
+    spd[7] = (ranks - 1) << 3 | width;
+    spd[8] = 0x03;              /* 64 bit bus, no ECC */
+    spd[9] = 0x01;
+    spd[10] = 0x08;
+    spd[11] = 0x01;
+    spd[12] = 0x08;
+    spd[13] = 0x0c;             /* CAS latency bitmap */
+    spd[14] = 0x3c;
+    spd[16] = 0x6c;
+    spd[17] = 0x78;
+    spd[18] = 0x6c;
+    spd[19] = 0x3c;
+    spd[20] = 0x6c;
+    spd[22] = 0xf0;
+    spd[24] = 0x50;
+    spd[26] = 0x3c;
+    spd[27] = 0x3c;
+    spd[29] = 0xf0;
+    spd[31] = density;          /* rank density */
+
+    crc = ppce500_spd_crc16(spd, SPD_CRC_LENGTH);
+    spd[SPD_CRC_OFFSET] = crc & 0xff;
+    spd[SPD_CRC_OFFSET + 1] = crc >> 8;
+
+    return true;
+}
+
+static void ppce500_add_spd_eeprom(QDevFdtContext *context, void *opaque)
+{
+    MachineState *machine = opaque;
+    const void *fdt = context->fdt;
+    uint8_t spd[SPD_SIZE];
+    int node = -1;
+
+    if (!ppce500_build_spd(spd, machine->ram_size)) {
+        return;
+    }
+
+    while ((node = fdt_node_offset_by_compatible(fdt, node, "fsl-i2c")) >= 0) {
+        const struct fdt_property *reg = fdt_get_property(fdt, node, "reg",
+                                                          NULL);
+        DeviceState *dev;
+        I2CBus *bus;
+
+        /* The DIMM hangs off the second I2C controller of the Tabor. */
+        if (!reg || be32_to_cpu(reg->len) < 8 ||
+            ldl_be_p(reg->data) != 0x3100) {
+            continue;
+        }
+        dev = g_hash_table_lookup(context->device_map, GINT_TO_POINTER(node));
+        if (!dev) {
+            continue;
+        }
+        bus = (I2CBus *)qdev_get_child_bus(dev, "i2c");
+        if (!bus) {
+            continue;
+        }
+
+        at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, SPD_SIZE, spd, SPD_SIZE);
+        return;
+    }
+}
+
+/*
  * Whether the core boots from a flash rather than from firmware loaded by
  * QEMU.  Machines described by a device tree boot from whatever the core
  * fetches its first instruction from, so look at the reset vector: it boots
@@ -1185,7 +1327,7 @@ void ppce500_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         pms->pbus_dev = PLATFORM_BUS_DEVICE(dev);
 
-        machine_fdt_populate(s, fdt, NULL, NULL);
+        machine_fdt_populate(s, fdt, ppce500_add_spd_eeprom, machine);
     }
 
     if (!fdt) {
