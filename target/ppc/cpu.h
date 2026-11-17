@@ -2274,6 +2274,7 @@ void ppc_compat_add_property(Object *obj, const char *name,
 #define SPR_403_VTBL          (0x3CC)
 #define SPR_403_VTBU          (0x3CD)
 #define SPR_DMISS             (0x3D0)
+#define SPR_Exxx_HDBCR0       (0x3D0)
 #define SPR_DCMP              (0x3D1)
 #define SPR_HASH1             (0x3D2)
 #define SPR_HASH2             (0x3D3)
