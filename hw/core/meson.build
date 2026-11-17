@@ -4,6 +4,7 @@ hwcore_ss.add(files(
   'gpio.c',
   'qdev-properties.c',
   'qdev.c',
+  'qdev-cmdline-props.c',
   'resetcontainer.c',
   'resettable.c',
   'vmstate-if.c',
