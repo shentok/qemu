@@ -28,6 +28,14 @@
 #include "registers.h"
 #include "../trace.h"
 
+/*
+ * The emulated PHY is its own link partner: it supports 10, 100 and 1000
+ * Mbps in half and full duplex, and autonegotiation always completes at
+ * the highest common speed.
+ */
+#define PHY_ANAR (MII_ANAR_CSMACD | MII_ANAR_10 | MII_ANAR_10FD | \
+                  MII_ANAR_TX | MII_ANAR_TXFD)
+
 static void miim_read_cycle(eTSEC *etsec)
 {
     uint8_t  phy;
@@ -45,8 +53,21 @@ static void miim_read_cycle(eTSEC *etsec)
     case MII_BMSR:
         value = etsec->phy_status;
         break;
+    case MII_ANAR:
+        value = PHY_ANAR;
+        break;
+    case MII_ANLPAR:
+        value = PHY_ANAR | MII_ANLPAR_ACK;
+        break;
+    case MII_CTRL1000:
+        value = MII_CTRL1000_FULL | MII_CTRL1000_HALF;
+        break;
     case MII_STAT1000:
-        value = MII_STAT1000_LOK | MII_STAT1000_ROK;
+        value = MII_STAT1000_LOK | MII_STAT1000_ROK |
+                MII_STAT1000_FULL | MII_STAT1000_HALF;
+        break;
+    case MII_EXTSTAT:
+        value = MII_EXTSTAT_1000T_FD | MII_EXTSTAT_1000T_HD;
         break;
     default:
         value = 0x0;
