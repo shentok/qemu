@@ -18,6 +18,11 @@ config SSI_FDT
     bool
     depends on SSI
 
+config SSI_EEPROM93CXX
+    bool
+    select NMC93XX_EEPROM
+    select SSI
+
 config XILINX_SPI
     bool
     select SSI
