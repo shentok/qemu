@@ -28,6 +28,14 @@
 #include "registers.h"
 #include "../trace.h"
 
+/*
+ * The emulated PHY is its own link partner: it supports 10, 100 and 1000
+ * Mbps in half and full duplex, and autonegotiation always completes at
+ * the highest common speed.
+ */
+#define PHY_ANAR (MII_ANAR_CSMACD | MII_ANAR_10 | MII_ANAR_10FD | \
+                  MII_ANAR_TX | MII_ANAR_TXFD)
+
 uint16_t fsl_etsec_phy_read(EtsecPhyState *s, uint8_t addr)
 {
     uint16_t value;
@@ -39,8 +47,21 @@ uint16_t fsl_etsec_phy_read(EtsecPhyState *s, uint8_t addr)
     case MII_BMSR:
         value = s->phy_status;
         break;
+    case MII_ANAR:
+        value = PHY_ANAR;
+        break;
+    case MII_ANLPAR:
+        value = PHY_ANAR | MII_ANLPAR_ACK;
+        break;
+    case MII_CTRL1000:
+        value = MII_CTRL1000_FULL | MII_CTRL1000_HALF;
+        break;
     case MII_STAT1000:
-        value = MII_STAT1000_LOK | MII_STAT1000_ROK;
+        value = MII_STAT1000_LOK | MII_STAT1000_ROK |
+                MII_STAT1000_FULL | MII_STAT1000_HALF;
+        break;
+    case MII_EXTSTAT:
+        value = MII_EXTSTAT_1000T_FD | MII_EXTSTAT_1000T_HD;
         break;
     default:
         value = 0x0;
@@ -63,6 +84,7 @@ void fsl_etsec_phy_write(EtsecPhyState *s, uint8_t addr, uint16_t value)
 
 void fsl_etsec_phy_reset(EtsecPhyState *s)
 {
+    s->phy_control = MII_BMCR_AUTOEN;
     s->phy_status =
         MII_BMSR_EXTCAP   | MII_BMSR_LINK_ST  | MII_BMSR_AUTONEG  |
         MII_BMSR_AN_COMP  | MII_BMSR_MFPS     | MII_BMSR_EXTSTAT  |
