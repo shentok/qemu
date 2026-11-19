@@ -140,24 +140,26 @@ static void test_polarity_with_output(void *obj, void *data,
 }
 
 /*
- * The PCA9555 auto-increments by toggling bit 0 of the command pointer
- * within a register pair. Reading two bytes from INPUT0 should yield
- * INPUT0 then INPUT1.
+ * The PCA9555 auto-increments the command pointer on every access, so
+ * reading four bytes from INPUT0 should yield INPUT0, INPUT1, OUTPUT0
+ * and OUTPUT1.
  */
 static void test_auto_increment_read(void *obj, void *data,
                                      QGuestAllocator *alloc)
 {
     QI2CDevice *dev = (QI2CDevice *)obj;
-    uint8_t buf[2];
+    uint8_t buf[4];
 
     i2c_set8(dev, PCA9535_CONFIG0, 0x00);
     i2c_set8(dev, PCA9535_CONFIG1, 0x00);
     i2c_set8(dev, PCA9535_OUTPUT0, 0xAA);
     i2c_set8(dev, PCA9535_OUTPUT1, 0x55);
 
-    i2c_read_block(dev, PCA9535_INPUT0, buf, 2);
+    i2c_read_block(dev, PCA9535_INPUT0, buf, 4);
     g_assert_cmphex(buf[0], ==, 0xAA);
     g_assert_cmphex(buf[1], ==, 0x55);
+    g_assert_cmphex(buf[2], ==, 0xAA);
+    g_assert_cmphex(buf[3], ==, 0x55);
 
     i2c_read_block(dev, PCA9535_OUTPUT0, buf, 2);
     g_assert_cmphex(buf[0], ==, 0xAA);
@@ -190,11 +192,11 @@ static void test_auto_increment_write(void *obj, void *data,
 }
 
 /*
- * Auto-increment toggles within the pair: starting from port 1 should
- * wrap back to port 0 (toggle bit 0).
+ * Auto-increment steps through the whole register window: reading two
+ * bytes from OUTPUT1 should yield OUTPUT1 and then POLARITY0.
  */
-static void test_auto_increment_toggle(void *obj, void *data,
-                                       QGuestAllocator *alloc)
+static void test_auto_increment_wrap(void *obj, void *data,
+                                     QGuestAllocator *alloc)
 {
     QI2CDevice *dev = (QI2CDevice *)obj;
     uint8_t buf[2];
@@ -204,7 +206,7 @@ static void test_auto_increment_toggle(void *obj, void *data,
 
     i2c_read_block(dev, PCA9535_OUTPUT1, buf, 2);
     g_assert_cmphex(buf[0], ==, 0x55);
-    g_assert_cmphex(buf[1], ==, 0xAA);
+    g_assert_cmphex(buf[1], ==, 0x00);
 }
 
 /*
@@ -243,7 +245,7 @@ static void pca9555_register_nodes(void)
                  NULL);
     qos_add_test("auto-increment-write", "pca9555", test_auto_increment_write,
                  NULL);
-    qos_add_test("auto-increment-toggle", "pca9555", test_auto_increment_toggle,
+    qos_add_test("auto-increment-wrap", "pca9555", test_auto_increment_wrap,
                  NULL);
     qos_add_test("command-wrapping", "pca9555", test_command_wrapping, NULL);
 }

@@ -268,16 +268,16 @@ static void pca955x_write(PCA955xState *s, uint8_t reg, uint8_t data)
  * command byte, rolling over to 0 once the maximum register address is
  * reached.
  *
- * The GPIO variants auto-increment on every access, toggling bit 0 so the
- * pointer stays within the addressed register pair
- * (input/output/polarity/config), as specified by their datasheet.
+ * The GPIO variants auto-increment on every access, stepping through all
+ * eight registers and rolling over from the last one to the first, as
+ * specified by their datasheet.
  */
 static void pca955x_autoinc(PCA955xState *s)
 {
     PCA955xClass *k = PCA955X_GET_CLASS(s);
 
     if (!k->has_led_support) {
-        s->pointer ^= 0x1;
+        s->pointer = (s->pointer + 1) % (k->max_reg + 1);
         return;
     }
 
