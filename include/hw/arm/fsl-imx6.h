@@ -20,6 +20,7 @@
 #include "hw/cpu/a9mpcore.h"
 #include "hw/misc/imx6_ccm.h"
 #include "hw/misc/imx6_src.h"
+#include "hw/nvram/imx_ocotp.h"
 #include "hw/misc/imx7_snvs.h"
 #include "hw/watchdog/wdt_imx2.h"
 #include "hw/char/imx_serial.h"
@@ -63,6 +64,7 @@ struct FslIMX6State {
     A9MPPrivState      a9mpcore;
     IMX6CCMState       ccm;
     IMX6SRCState       src;
+    IMXOcotpState      ocotp;
     IMX7SNVSState      snvs;
     IMXSerialState     uart[FSL_IMX6_NUM_UARTS];
     IMXGPTState        gpt;

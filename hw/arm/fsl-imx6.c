@@ -48,6 +48,8 @@ static void fsl_imx6_init(Object *obj)
 
     object_initialize_child(obj, "src", &s->src, TYPE_IMX6_SRC);
 
+    object_initialize_child(obj, "ocotp", &s->ocotp, TYPE_IMX6_OCOTP);
+
     object_initialize_child(obj, "snvs", &s->snvs, TYPE_IMX7_SNVS);
 
     for (i = 0; i < FSL_IMX6_NUM_UARTS; i++) {
@@ -179,6 +181,12 @@ static void fsl_imx6_realize(DeviceState *dev, Error **errp)
         return;
     }
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->src), 0, FSL_IMX6_SRC_ADDR);
+
+    /* Initialize the OCOTP */
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->ocotp), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->ocotp), 0, FSL_IMX6_OCOTPCTRL_ADDR);
 
     /* Initialize all UARTs */
     for (i = 0; i < FSL_IMX6_NUM_UARTS; i++) {
