@@ -605,6 +605,7 @@ config FSL_IMX7
     select IMX_GPCV2
     select IMX_GPT
     select IMX_I2C
+    select IMX_OCOTP
     select IMX_SERIAL
     select IMX_SPI
     select WDT_IMX2

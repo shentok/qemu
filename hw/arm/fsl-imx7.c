@@ -79,6 +79,11 @@ static void fsl_imx7_init(Object *obj)
     object_initialize_child(obj, "src", &s->src, TYPE_IMX7_SRC);
 
     /*
+     * OCOTP
+     */
+    object_initialize_child(obj, "ocotp", &s->ocotp, TYPE_IMX7_OCOTP);
+
+    /*
      * ECSPIs
      */
     for (i = 0; i < FSL_IMX7_NUM_ECSPIS; i++) {
@@ -625,8 +630,10 @@ static void fsl_imx7_realize(DeviceState *dev, Error **errp)
     /*
      * OCOTP
      */
-    create_unimplemented_device("ocotp", FSL_IMX7_OCOTP_ADDR,
-                                FSL_IMX7_OCOTP_SIZE);
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->ocotp), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->ocotp), 0, FSL_IMX7_OCOTP_ADDR);
 
     /*
      * GPR
