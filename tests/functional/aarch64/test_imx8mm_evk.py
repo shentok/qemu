@@ -32,9 +32,7 @@ class Imx8mmEvkMachine(LinuxKernelTest):
             self.log.error(f"Failed to extract {out_path}: {e}")
             raise
 
-    def setUp(self):
-        super().setUp()
-
+    def extract_linux(self):
         self.image_path = self.scratch_file("disk.raw")
         self.kernel_path = self.scratch_file("linux")
         self.initrd_path = self.scratch_file("initrd.zstd")
@@ -51,6 +49,7 @@ class Imx8mmEvkMachine(LinuxKernelTest):
     def test_aarch64_imx8mm_evk_usdhc(self):
         self.require_accelerator("tcg")
         self.set_machine('imx8mm-evk')
+        self.extract_linux()
         self.vm.set_console(console_index=1)
         self.vm.add_args('-kernel', self.kernel_path,
                          '-initrd', self.initrd_path,
