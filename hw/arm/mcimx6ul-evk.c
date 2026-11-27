@@ -46,6 +46,10 @@ static void mcimx6ul_evk_init(MachineState *machine)
                              &error_fatal);
     object_property_set_uint(OBJECT(s), "ram-size", machine->ram_size,
                              &error_fatal);
+    /* Boot from the SD card slot (USDHC2), see SRC_SBMR1/2 */
+    object_property_set_uint(OBJECT(&s->src), "boot-cfg", 0x0840,
+                             &error_fatal);
+    object_property_set_uint(OBJECT(&s->src), "boot-mode", 2, &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s), &error_fatal);
 
     memory_region_add_subregion(get_system_memory(), FSL_IMX6UL_MMDC_ADDR,
