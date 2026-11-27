@@ -152,6 +152,53 @@ static void fsl_imx7_init(Object *obj)
     }
 }
 
+/*
+ * Minimal DDR controller and PHY models. Boot images initialize the DRAM via
+ * their DCD and wait for the PHY's ZQ calibration and the controller's
+ * transition into normal operating mode, which complete immediately here.
+ * Writes are ignored since the RAM doesn't depend on its configuration.
+ */
+#define DDRC_STAT                   0x04
+#define DDRC_STAT_NORMAL            0x1
+#define DDRC_PHY_ZQ_CON1            0xc4
+#define DDRC_PHY_ZQ_DONE            0x1
+
+static uint64_t fsl_imx7_ddrc_read(void *opaque, hwaddr offset, unsigned size)
+{
+    return offset == DDRC_STAT ? DDRC_STAT_NORMAL : 0;
+}
+
+static uint64_t fsl_imx7_ddrc_phy_read(void *opaque, hwaddr offset,
+                                       unsigned size)
+{
+    return offset == DDRC_PHY_ZQ_CON1 ? DDRC_PHY_ZQ_DONE : 0;
+}
+
+static void fsl_imx7_ddrc_write(void *opaque, hwaddr offset, uint64_t value,
+                                unsigned size)
+{
+}
+
+static const MemoryRegionOps fsl_imx7_ddrc_ops = {
+    .read = fsl_imx7_ddrc_read,
+    .write = fsl_imx7_ddrc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
+static const MemoryRegionOps fsl_imx7_ddrc_phy_ops = {
+    .read = fsl_imx7_ddrc_phy_read,
+    .write = fsl_imx7_ddrc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
 static void fsl_imx7_realize(DeviceState *dev, Error **errp)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
@@ -702,6 +749,18 @@ static void fsl_imx7_realize(DeviceState *dev, Error **errp)
                                 FSL_IMX7_SYSCNT_SIZE);
     create_unimplemented_device("syscnt-ctrl", FSL_IMX7_SYSCNT_CTRL_ADDR,
                                 FSL_IMX7_SYSCNT_SIZE);
+
+    /*
+     * DDR controller and PHY
+     */
+    memory_region_init_io(&s->ddrc, OBJECT(dev), &fsl_imx7_ddrc_ops, s,
+                          "imx7.ddrc", FSL_IMX7_DDRC_SIZE);
+    memory_region_add_subregion(get_system_memory(), FSL_IMX7_DDRC_ADDR,
+                                &s->ddrc);
+    memory_region_init_io(&s->ddrc_phy, OBJECT(dev), &fsl_imx7_ddrc_phy_ops,
+                          s, "imx7.ddrc-phy", FSL_IMX7_DDRC_PHY_SIZE);
+    memory_region_add_subregion(get_system_memory(), FSL_IMX7_DDRC_PHY_ADDR,
+                                &s->ddrc_phy);
 
     /*
      * CSU
