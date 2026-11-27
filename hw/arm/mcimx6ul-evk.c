@@ -20,9 +20,17 @@
 #include "system/qtest.h"
 
 #define TYPE_MCIMX6UL_EVK_MACHINE MACHINE_TYPE_NAME("mcimx6ul-evk")
+OBJECT_DECLARE_SIMPLE_TYPE(Mcimx6ulEvkMachineState, MCIMX6UL_EVK_MACHINE)
+
+struct Mcimx6ulEvkMachineState {
+    MachineState parent;
+
+    uint8_t boot_mode;
+};
 
 static void mcimx6ul_evk_init(MachineState *machine)
 {
+    Mcimx6ulEvkMachineState *mms = MCIMX6UL_EVK_MACHINE(machine);
     static struct arm_boot_info boot_info;
     FslIMX6ULState *s;
     int i;
@@ -51,7 +59,8 @@ static void mcimx6ul_evk_init(MachineState *machine)
     /* Boot from the SD card slot (USDHC2), see SRC_SBMR1/2 */
     object_property_set_uint(OBJECT(&s->src), "boot-cfg", 0x0840,
                              &error_fatal);
-    object_property_set_uint(OBJECT(&s->src), "boot-mode", 2, &error_fatal);
+    object_property_set_uint(OBJECT(&s->src), "boot-mode", mms->boot_mode,
+                             &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s), &error_fatal);
 
     memory_region_add_subregion(get_system_memory(), FSL_IMX6UL_MMDC_ADDR,
@@ -86,6 +95,18 @@ static void mcimx6ul_evk_machine_init(MachineClass *mc)
     mc->auto_create_sdcard = true;
 }
 
+static void mcimx6ul_evk_instance_init(Object *obj)
+{
+    Mcimx6ulEvkMachineState *mms = MCIMX6UL_EVK_MACHINE(obj);
+
+    mms->boot_mode = 2;
+    object_property_add_uint8_ptr(obj, "boot-mode", &mms->boot_mode,
+                                  OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "boot-mode",
+                                    "BOOT_MODE[1:0] pins: 0 = boot from fuses, "
+                                    "1 = serial downloader, 2 = internal boot");
+}
+
 static void mcimx6ul_evk_class_init(ObjectClass *oc, const void *data)
 {
     mcimx6ul_evk_machine_init(MACHINE_CLASS(oc));
@@ -96,6 +117,8 @@ static const TypeInfo mcimx6ul_evk_machine_types[] = {
         .name = TYPE_MCIMX6UL_EVK_MACHINE,
         .parent = TYPE_MACHINE,
         .class_init = mcimx6ul_evk_class_init,
+        .instance_init = mcimx6ul_evk_instance_init,
+        .instance_size = sizeof(Mcimx6ulEvkMachineState),
     },
 };
 
