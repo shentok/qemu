@@ -69,6 +69,9 @@ struct IMX6SRCState {
 
     uint32_t regs[SRC_MAX];
 
+    /* Boot configuration as latched from the boot pins and fuses */
+    uint32_t boot_cfg;
+    uint8_t boot_mode;
 };
 
 #endif /* IMX6_SRC_H */
