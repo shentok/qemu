@@ -66,6 +66,11 @@ static void sabrelite_init(MachineState *machine)
                                  OBJECT(s->canbus[i]), &error_fatal);
     }
 
+    /* Boot from the SD card slot (USDHC3), see SRC_SBMR1/2 */
+    object_property_set_uint(OBJECT(&s->soc.src), "boot-cfg", 0x1040,
+                             &error_fatal);
+    object_property_set_uint(OBJECT(&s->soc.src), "boot-mode", 2,
+                             &error_fatal);
     sysbus_realize(SYS_BUS_DEVICE(&s->soc), &error_fatal);
 
     memory_region_add_subregion(get_system_memory(), FSL_IMX6_MMDC_ADDR,
