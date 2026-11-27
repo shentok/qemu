@@ -4,7 +4,9 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from qemu_test import LinuxKernelTest, Asset
+from qemu_test import LinuxKernelTest, Asset, \
+    interrupt_interactive_console_until_pattern, \
+    exec_command_and_wait_for_pattern
 
 
 class Imx8mmEvkMachine(LinuxKernelTest):
@@ -13,6 +15,17 @@ class Imx8mmEvkMachine(LinuxKernelTest):
         ('https://cloud.debian.org/images/cloud/bookworm/20231210-1590/'
          'debian-12-generic-arm64-20231210-1590.tar.xz'),
         '7ebf1577b32d5af6204df74b54ca2e4675de9b5a9fa14f3ff70b88eeb7b3b359')
+
+    RELEASE = ('https://github.com/shentok/u-boot/releases/download/'
+               'qemu-imx-rom-v1/')
+
+    ASSET_ROM = Asset(
+        RELEASE + 'imx8mm-boot.rom',
+        'd164b574b53b92c8ae7fa5b61bb41879dde933c98baf947b4b9cc0b2acb8c7a3')
+
+    ASSET_FLASH = Asset(
+        RELEASE + 'imx8mm_evk-flash.bin',
+        'cd47d2bcd6726eec2854db1f4375ce1d3a5001f34844431a453188e0668d51e4')
 
     KERNEL_OFFSET = 0x51000000
     KERNEL_SIZE = 32622528
@@ -60,6 +73,29 @@ class Imx8mmEvkMachine(LinuxKernelTest):
 
         self.vm.launch()
         self.wait_for_console_pattern('Welcome to ')
+
+    def rom_boot(self, image):
+        self.require_accelerator("tcg")
+        self.set_machine('imx8mm-evk')
+
+        sd_path = self.scratch_file('sd.img')
+        with open(sd_path, 'wb') as sd:
+            sd.truncate(64 * 1024 * 1024)
+            sd.seek(33 * 1024)
+            sd.write(image)
+
+        self.vm.set_console(console_index=1)
+        self.vm.add_args('-bios', self.ASSET_ROM.fetch(),
+                         '-drive', f'file={sd_path},if=sd,bus=1,format=raw')
+
+        self.vm.launch()
+        self.wait_for_console_pattern('U-Boot SPL')
+
+    def test_rom_boot(self):
+        with open(self.ASSET_FLASH.fetch(), 'rb') as image:
+            self.rom_boot(image.read())
+        self.wait_for_console_pattern('i.MX8MM EVK board')
+        self.wait_for_console_pattern('Hit any key to stop autoboot')
 
 
 if __name__ == '__main__':
