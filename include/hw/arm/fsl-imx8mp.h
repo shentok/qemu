@@ -24,6 +24,7 @@
 #include "hw/misc/imx8mp_ccm.h"
 #include "hw/net/flexcan.h"
 #include "hw/net/imx_fec.h"
+#include "hw/nvram/imx_ocotp.h"
 #include "hw/core/or-irq.h"
 #include "hw/pci-host/designware.h"
 #include "hw/pci-host/fsl_imx8m_phy.h"
@@ -70,6 +71,7 @@ struct FslImx8mpState {
     FslImx8mDdrPerfState  ddr_perf;
     FslImx8mDdrPhyState  ddr_phy;
     IMX7SNVSState      snvs;
+    IMXOcotpState      ocotp;
     FslImx8mGpcState   gpc;
     FslImx8mSrcState   src;
     IMXSysCtrState     sysctr;
