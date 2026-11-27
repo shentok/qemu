@@ -677,6 +677,33 @@ static void fsl_imx7_realize(DeviceState *dev, Error **errp)
                                 FSL_IMX7_PCIE_PHY_SIZE);
 
     /*
+     * AIPS bus configuration
+     */
+    create_unimplemented_device("aips1-config", FSL_IMX7_AIPS1_CONF_ADDR,
+                                FSL_IMX7_AIPS1_CONF_SIZE);
+    create_unimplemented_device("aips2-config", FSL_IMX7_AIPS2_CONF_ADDR,
+                                FSL_IMX7_AIPS2_CONF_SIZE);
+    create_unimplemented_device("aips3-config", FSL_IMX7_AIPS3_CONF_ADDR,
+                                FSL_IMX7_AIPS3_CONF_SIZE);
+
+    /*
+     * Resource domain controller, which U-Boot configures to assign
+     * peripherals to domain 0
+     */
+    create_unimplemented_device("rdc", FSL_IMX7_RDC_ADDR, FSL_IMX7_RDC_SIZE);
+
+    /*
+     * System counter, which U-Boot enables via the control frame. The
+     * generic timer of the CPUs counts regardless.
+     */
+    create_unimplemented_device("syscnt-rd", FSL_IMX7_SYSCNT_RD_ADDR,
+                                FSL_IMX7_SYSCNT_SIZE);
+    create_unimplemented_device("syscnt-cmp", FSL_IMX7_SYSCNT_CMP_ADDR,
+                                FSL_IMX7_SYSCNT_SIZE);
+    create_unimplemented_device("syscnt-ctrl", FSL_IMX7_SYSCNT_CTRL_ADDR,
+                                FSL_IMX7_SYSCNT_SIZE);
+
+    /*
      * CSU
      */
     create_unimplemented_device("csu", FSL_IMX7_CSU_ADDR,
