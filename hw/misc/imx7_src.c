@@ -17,6 +17,8 @@
 #include "qemu/module.h"
 #include "target/arm/arm-powerctl.h"
 #include "hw/core/cpu.h"
+#include "hw/core/qdev-properties.h"
+#include "qapi/error.h"
 #include "hw/core/registerfields.h"
 
 #include "trace.h"
@@ -100,6 +102,8 @@ static void imx7_src_reset(DeviceState *dev)
     s->regs[SRC_SCR] = 0xA0;
     s->regs[SRC_SRSR] = 0x1;
     s->regs[SRC_SIMR] = 0x1F;
+    s->regs[SRC_SBMR1] = s->boot_cfg;
+    s->regs[SRC_SBMR2] = deposit32(0, 24, 2, s->boot_mode);
 }
 
 static uint64_t imx7_src_read(void *opaque, hwaddr offset, unsigned size)
@@ -219,6 +223,12 @@ static void imx7_src_write(void *opaque, hwaddr offset, uint64_t value,
         }
         s->regs[index] = current_value;
         break;
+    case SRC_SBMR1:
+    case SRC_SBMR2:
+        qemu_log_mask(LOG_GUEST_ERROR, "[%s]%s: Write to read-only register "
+                      "at offset 0x%" HWADDR_PRIx "\n", TYPE_IMX7_SRC, __func__,
+                      offset);
+        break;
     default:
         s->regs[index] = current_value;
         break;
@@ -246,10 +256,21 @@ static void imx7_src_realize(DeviceState *dev, Error **errp)
 {
     IMX7SRCState *s = IMX7_SRC(dev);
 
+    if (s->boot_mode > 3) {
+        error_setg(errp, "%s: invalid boot-mode %u (must be 0 to 3)",
+                   TYPE_IMX7_SRC, s->boot_mode);
+        return;
+    }
+
     memory_region_init_io(&s->iomem, OBJECT(dev), &imx7_src_ops, s,
                           TYPE_IMX7_SRC, 0x1000);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
 }
+
+static const Property imx7_src_properties[] = {
+    DEFINE_PROP_UINT32("boot-cfg", IMX7SRCState, boot_cfg, 0),
+    DEFINE_PROP_UINT8("boot-mode", IMX7SRCState, boot_mode, 0),
+};
 
 static void imx7_src_class_init(ObjectClass *klass, const void *data)
 {
@@ -257,6 +278,7 @@ static void imx7_src_class_init(ObjectClass *klass, const void *data)
 
     dc->realize = imx7_src_realize;
     device_class_set_legacy_reset(dc, imx7_src_reset);
+    device_class_set_props(dc, imx7_src_properties);
     dc->vmsd = &vmstate_imx7_src;
     dc->desc = "i.MX6 System Reset Controller";
 }

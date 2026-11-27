@@ -61,6 +61,10 @@ struct IMX7SRCState {
     MemoryRegion iomem;
 
     uint32_t regs[SRC_MAX];
+
+    /* Boot configuration as latched from the boot pins and fuses */
+    uint32_t boot_cfg;
+    uint8_t boot_mode;
 };
 
 #endif /* IMX7_SRC_H */
