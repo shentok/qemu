@@ -91,6 +91,18 @@ static void mcimx7d_sabre_machine_init(MachineClass *mc)
     mc->auto_create_sdcard = true;
 }
 
-DEFINE_MACHINE_EXTENDED("mcimx7d-sabre", MACHINE, Mcimx7dSabreMachineState,
-                        mcimx7d_sabre_machine_init, false, false,
-                        NULL)
+static void mcimx7d_sabre_class_init(ObjectClass *oc, const void *data)
+{
+    mcimx7d_sabre_machine_init(MACHINE_CLASS(oc));
+}
+
+static const TypeInfo mcimx7d_sabre_machine_types[] = {
+    {
+        .name = TYPE_MCIMX7D_SABRE_MACHINE,
+        .parent = TYPE_MACHINE,
+        .class_init = mcimx7d_sabre_class_init,
+        .instance_size = sizeof(Mcimx7dSabreMachineState),
+    },
+};
+
+DEFINE_TYPES(mcimx7d_sabre_machine_types)
