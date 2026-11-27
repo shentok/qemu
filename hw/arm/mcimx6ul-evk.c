@@ -19,6 +19,8 @@
 #include "qemu/error-report.h"
 #include "system/qtest.h"
 
+#define TYPE_MCIMX6UL_EVK_MACHINE MACHINE_TYPE_NAME("mcimx6ul-evk")
+
 static void mcimx6ul_evk_init(MachineState *machine)
 {
     static struct arm_boot_info boot_info;
@@ -84,4 +86,17 @@ static void mcimx6ul_evk_machine_init(MachineClass *mc)
     mc->auto_create_sdcard = true;
 }
 
-DEFINE_MACHINE("mcimx6ul-evk", mcimx6ul_evk_machine_init)
+static void mcimx6ul_evk_class_init(ObjectClass *oc, const void *data)
+{
+    mcimx6ul_evk_machine_init(MACHINE_CLASS(oc));
+}
+
+static const TypeInfo mcimx6ul_evk_machine_types[] = {
+    {
+        .name = TYPE_MCIMX6UL_EVK_MACHINE,
+        .parent = TYPE_MACHINE,
+        .class_init = mcimx6ul_evk_class_init,
+    },
+};
+
+DEFINE_TYPES(mcimx6ul_evk_machine_types)
