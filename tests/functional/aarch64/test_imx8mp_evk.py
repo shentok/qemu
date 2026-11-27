@@ -27,6 +27,17 @@ class Imx8mpEvkMachine(LinuxKernelTest):
         RELEASE + 'imx8mp_evk-flash.bin',
         '6a8f5d880d008345d3c5979cbb542c2f0ca69e3fc0a6595e32c68cd9749a7374')
 
+    ASSET_FLASH_HAB = Asset(
+        RELEASE + 'imx8mp_evk-hab-flash.bin',
+        'de08a1d92986792529f2587951660be59c8323544262a416dea3a60bc5539a51')
+
+    ASSET_SRK_HASH = Asset(
+        RELEASE + 'hab-SRK_1_2_3_4_fuse.bin',
+        '80862a15dd40ce361f43425c9112da6f84d02c9bb6f65f08778071da061f9204')
+
+    # Closes the device in the SEC_CONFIG fuses at this byte of the fuse file
+    SEC_CONFIG_FUSE = 31
+
     KERNEL_OFFSET = 0x51000000
     KERNEL_SIZE = 32622528
     INITRD_OFFSET = 0x76000000
@@ -74,7 +85,7 @@ class Imx8mpEvkMachine(LinuxKernelTest):
         self.vm.launch()
         self.wait_for_console_pattern('Welcome to ')
 
-    def rom_boot(self, image):
+    def rom_boot(self, image, closed=False):
         self.require_accelerator("tcg")
         self.set_machine('imx8mp-evk')
 
@@ -88,6 +99,21 @@ class Imx8mpEvkMachine(LinuxKernelTest):
         self.vm.add_args('-bios', self.ASSET_ROM.fetch(),
                          '-drive', f'file={sd_path},if=sd,bus=1,format=raw')
 
+        if closed:
+            # Fuses with the hash of the release's Super Root Keys, whose
+            # images are trusted when High Assurance Boot is enforced
+            fuses_path = self.scratch_file('fuses.bin')
+            with open(self.ASSET_SRK_HASH.fetch(), 'rb') as srk_hash, \
+                 open(fuses_path, 'wb') as fuses:
+                fuses.truncate(1536)
+                fuses.seek(96)
+                fuses.write(srk_hash.read())
+                fuses.seek(self.SEC_CONFIG_FUSE)
+                fuses.write(b'\x02')
+            self.vm.add_args('-drive', f'file={fuses_path},if=none,'
+                                       'id=fuses,format=raw',
+                             '-global', 'imx-ocotp.drive=fuses')
+
         self.vm.launch()
         self.wait_for_console_pattern('U-Boot SPL')
 
@@ -96,6 +122,23 @@ class Imx8mpEvkMachine(LinuxKernelTest):
             self.rom_boot(image.read())
         self.wait_for_console_pattern('i.MX8MPlus EVK board')
         self.wait_for_console_pattern('Hit any key to stop autoboot')
+
+    def test_rom_hab_boot(self):
+        with open(self.ASSET_FLASH_HAB.fetch(), 'rb') as image:
+            self.rom_boot(image.read(), closed=True)
+        self.wait_for_console_pattern('i.MX8MPlus EVK board')
+        interrupt_interactive_console_until_pattern(self, '=>')
+        exec_command_and_wait_for_pattern(self, 'hab_status',
+                                          'Secure boot enabled')
+        self.wait_for_console_pattern('No HAB Events Found!')
+
+    def test_rom_hab_tampered(self):
+        with open(self.ASSET_FLASH_HAB.fetch(), 'rb') as image:
+            tampered = bytearray(image.read())
+        tampered[0x8000] ^= 0xff
+        self.rom_boot(tampered, closed=True)
+        self.wait_for_console_pattern(
+            'ROM: authentication of the loader failed')
 
 
 if __name__ == '__main__':
