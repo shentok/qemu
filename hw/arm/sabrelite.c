@@ -11,10 +11,12 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/datadir.h"
 #include "qapi/error.h"
 #include "hw/arm/fsl-imx6.h"
 #include "hw/arm/boot.h"
 #include "hw/core/boards.h"
+#include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
@@ -42,6 +44,27 @@ static void sabrelite_write_secondary(ARMCPU *cpu,
 static void sabrelite_reset_secondary(ARMCPU *cpu,
                                       const struct arm_boot_info *info)
 {
+}
+
+/*
+ * Loads the image specified via -bios into the boot ROM region. Without
+ * -kernel, the CPU then starts executing it at address 0, just like on real
+ * hardware.
+ */
+static void sabrelite_load_vbootrom(FslIMX6State *soc,
+                                    const char *bios_name, Error **errp)
+{
+    g_autofree char *filename = NULL;
+
+    filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, bios_name);
+    if (!filename) {
+        error_setg(errp, "Could not find vbootrom image '%s'", bios_name);
+        return;
+    }
+
+    if (load_image_mr(filename, &soc->rom) < 0) {
+        error_setg(errp, "Failed to load vbootrom image '%s'", bios_name);
+    }
 }
 
 static void sabrelite_init(MachineState *machine)
@@ -135,6 +158,10 @@ static void sabrelite_init(MachineState *machine)
     s->bootinfo.secure_boot = true;
     s->bootinfo.write_secondary_boot = sabrelite_write_secondary;
     s->bootinfo.secondary_cpu_reset_hook = sabrelite_reset_secondary;
+
+    if (machine->firmware) {
+        sabrelite_load_vbootrom(&s->soc, machine->firmware, &error_fatal);
+    }
 
     if (!qtest_enabled()) {
         arm_load_kernel(&s->soc.cpu[0], machine, &s->bootinfo);
