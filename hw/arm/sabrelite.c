@@ -71,6 +71,23 @@ static void sabrelite_init(MachineState *machine)
     memory_region_add_subregion(get_system_memory(), FSL_IMX6_MMDC_ADDR,
                                 machine->ram);
 
+    /* Attach SD cards for -drive if=sd,index=N to USDHC(N + 1) */
+    for (int i = 0; i < FSL_IMX6_NUM_USDHCS; i++) {
+        DriveInfo *di = drive_get(IF_SD, 0, i);
+        DeviceState *carddev;
+        BusState *bus;
+
+        if (!di) {
+            continue;
+        }
+
+        bus = qdev_get_child_bus(DEVICE(&s->soc.usdhc[i]), "sd-bus");
+        carddev = qdev_new(TYPE_SD_CARD);
+        qdev_prop_set_drive_err(carddev, "drive", blk_by_legacy_dinfo(di),
+                                &error_fatal);
+        qdev_realize_and_unref(carddev, bus, &error_fatal);
+    }
+
     {
         /*
          * TODO: Ideally we would expose the chip select and spi bus on the
