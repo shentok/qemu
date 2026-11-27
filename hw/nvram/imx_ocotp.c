@@ -5,13 +5,18 @@
  *
  * Models the fuse array, the shadow registers and the programming and direct
  * read interfaces of the OCOTP controller found in various i.MX SoCs. The
- * variants differ in the size of the fuse array and in the layout of
- * HW_OCOTP_CTRL, which are class parameters.
+ * variants differ in the size of the fuse array, the layout of
+ * HW_OCOTP_CTRL and the register map, which are class parameters.
  *
  * Fuses can be backed by a block device to make programmed fuses persistent,
  * with four bytes in little endian order per fuse word. The shadow registers
  * are loaded from the fuses on reset or when requested via
  * HW_OCOTP_CTRL[RELOAD_SHADOWS].
+ *
+ * Most variants program and sense the fuses one word at a time, while the
+ * i.MX7 operates on whole banks of four words via HW_OCOTP_DATA0..3 and
+ * HW_OCOTP_READ_FUSE_DATA0..3, where writing HW_OCOTP_DATA0 starts the
+ * programming.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -35,23 +40,134 @@ REG32(HW_OCOTP_CTRL_CLR, 0x008)
 REG32(HW_OCOTP_CTRL_TOG, 0x00c)
 REG32(HW_OCOTP_TIMING, 0x010)
 REG32(HW_OCOTP_DATA, 0x020)
-REG32(HW_OCOTP_READ_CTRL, 0x030)
-    FIELD(HW_OCOTP_READ_CTRL, READ_FUSE, 0, 1)
-REG32(HW_OCOTP_READ_FUSE_DATA, 0x040)
-REG32(HW_OCOTP_SW_STICKY, 0x050)
-REG32(HW_OCOTP_SCS, 0x060)
-REG32(HW_OCOTP_SCS_SET, 0x064)
-REG32(HW_OCOTP_SCS_CLR, 0x068)
-REG32(HW_OCOTP_SCS_TOG, 0x06c)
-REG32(HW_OCOTP_VERSION, 0x090)
+#define OCOTP_READ_CTRL_READ_FUSE   BIT(0)
 
-#define OCOTP_SHADOW_BASE       0x400
-#define OCOTP_SHADOW_STRIDE     0x10
-#define OCOTP_WR_UNLOCK_KEY     0x3e77
+/* Register map of most variants */
+#define IMX6_OCOTP_READ_CTRL        0x030
+#define IMX6_OCOTP_READ_FUSE_DATA   0x040
+#define IMX6_OCOTP_SW_STICKY        0x050
+#define IMX6_OCOTP_SCS              0x060
+#define IMX6_OCOTP_VERSION          0x090
 
-static void ocotp_reload_shadows(IMXOcotpState *s)
+/* i.MX7 register map, with the data registers 0x10 apart */
+#define IMX7_OCOTP_READ_CTRL        0x060
+#define IMX7_OCOTP_READ_FUSE_DATA   0x070
+#define IMX7_OCOTP_SW_STICKY        0x0b0
+#define IMX7_OCOTP_SCS              0x0c0
+
+#define OCOTP_SHADOW_BASE           0x400
+#define OCOTP_SHADOW_STRIDE         0x10
+#define OCOTP_WR_UNLOCK_KEY         0x3e77
+
+/* Logical registers, independent of the SoC specific register map */
+enum {
+    OCOTP_CTRL,
+    OCOTP_TIMING,
+    OCOTP_DATA,
+    OCOTP_READ_CTRL,
+    OCOTP_READ_FUSE_DATA,
+    OCOTP_SW_STICKY,
+    OCOTP_SCS,
+    OCOTP_VERSION,
+    OCOTP_INVALID,
+};
+
+/*
+ * Decodes the register at @offset below the shadow registers. @op returns the
+ * set/clear/toggle variant (0 to 3), @idx the index of a data register.
+ */
+static int ocotp_decode(IMXOcotpState *s, hwaddr offset, unsigned *op,
+                        unsigned *idx)
 {
-    memcpy(s->shadow, s->fuses, s->num_words * sizeof(*s->fuses));
+    IMXOcotpClass *k = IMX_OCOTP_GET_CLASS(s);
+    hwaddr read_ctrl, read_fuse_data, sw_sticky, scs;
+    unsigned num_data = k->bank_access ? IMX_OCOTP_DATA_REGS : 1;
+
+    *op = (offset & 0xf) / 4;
+    *idx = 0;
+
+    if (k->bank_access) {
+        read_ctrl = IMX7_OCOTP_READ_CTRL;
+        read_fuse_data = IMX7_OCOTP_READ_FUSE_DATA;
+        sw_sticky = IMX7_OCOTP_SW_STICKY;
+        scs = IMX7_OCOTP_SCS;
+    } else {
+        read_ctrl = IMX6_OCOTP_READ_CTRL;
+        read_fuse_data = IMX6_OCOTP_READ_FUSE_DATA;
+        sw_sticky = IMX6_OCOTP_SW_STICKY;
+        scs = IMX6_OCOTP_SCS;
+    }
+
+    /* Only the control and SCS registers have set/clear/toggle variants */
+    if (offset < A_HW_OCOTP_TIMING) {
+        return OCOTP_CTRL;
+    }
+    if (offset >= scs && offset < scs + 0x10) {
+        return OCOTP_SCS;
+    }
+    if (*op) {
+        return OCOTP_INVALID;
+    }
+
+    if (offset == A_HW_OCOTP_TIMING) {
+        return OCOTP_TIMING;
+    }
+    if (offset >= A_HW_OCOTP_DATA &&
+        offset < A_HW_OCOTP_DATA + num_data * 0x10) {
+        *idx = (offset - A_HW_OCOTP_DATA) / 0x10;
+        return OCOTP_DATA;
+    }
+    if (offset == read_ctrl) {
+        return OCOTP_READ_CTRL;
+    }
+    if (offset >= read_fuse_data && offset < read_fuse_data + num_data * 0x10) {
+        *idx = (offset - read_fuse_data) / 0x10;
+        return OCOTP_READ_FUSE_DATA;
+    }
+    if (offset == sw_sticky) {
+        return OCOTP_SW_STICKY;
+    }
+    if (!k->bank_access && k->version && offset == IMX6_OCOTP_VERSION) {
+        return OCOTP_VERSION;
+    }
+
+    return OCOTP_INVALID;
+}
+
+/* Offset of the shadow registers of @bank, accounting for holes in the map */
+static hwaddr ocotp_bank_offset(IMXOcotpClass *k, uint32_t bank)
+{
+    hwaddr offset = OCOTP_SHADOW_BASE +
+                    bank * k->words_per_bank * OCOTP_SHADOW_STRIDE;
+
+    for (int i = 0; i < ARRAY_SIZE(k->hole_bank); i++) {
+        if (k->hole_size[i] && bank >= k->hole_bank[i]) {
+            offset += k->hole_size[i];
+        }
+    }
+
+    return offset;
+}
+
+/* Index of the fuse word whose shadow register is at @offset, or -1 */
+static int ocotp_shadow_index(IMXOcotpState *s, hwaddr offset)
+{
+    IMXOcotpClass *k = IMX_OCOTP_GET_CLASS(s);
+
+    for (uint32_t bank = 0; bank < k->num_banks; bank++) {
+        hwaddr base = ocotp_bank_offset(k, bank);
+
+        if (offset >= base &&
+            offset < base + k->words_per_bank * OCOTP_SHADOW_STRIDE) {
+            if (offset % OCOTP_SHADOW_STRIDE) {
+                return -1;
+            }
+            return bank * k->words_per_bank +
+                   (offset - base) / OCOTP_SHADOW_STRIDE;
+        }
+    }
+
+    return -1;
 }
 
 static void ocotp_set_error(IMXOcotpState *s)
@@ -59,17 +175,34 @@ static void ocotp_set_error(IMXOcotpState *s)
     s->ctrl |= BIT(IMX_OCOTP_GET_CLASS(s)->error_bit);
 }
 
-/* Fuse word addressed by HW_OCOTP_CTRL[ADDR], or -1 if out of range */
-static int ocotp_addressed_word(IMXOcotpState *s)
+/*
+ * Words addressed by HW_OCOTP_CTRL[ADDR]: one word on most variants, a whole
+ * bank on i.MX7. Returns the index of the first word, or -1 if out of range.
+ */
+static int ocotp_addressed_words(IMXOcotpState *s, unsigned *count)
 {
-    uint32_t addr = s->ctrl & IMX_OCOTP_GET_CLASS(s)->addr_mask;
+    IMXOcotpClass *k = IMX_OCOTP_GET_CLASS(s);
+    uint32_t addr = s->ctrl & k->addr_mask;
 
-    return addr < s->num_words ? addr : -1;
+    if (k->bank_access) {
+        addr *= k->words_per_bank;
+        *count = k->words_per_bank;
+    } else {
+        *count = 1;
+    }
+
+    return addr + *count <= s->num_words ? addr : -1;
 }
 
-static void ocotp_program(IMXOcotpState *s, uint32_t val)
+static void ocotp_reload_shadows(IMXOcotpState *s)
 {
-    int addr = ocotp_addressed_word(s);
+    memcpy(s->shadow, s->fuses, s->num_words * sizeof(*s->fuses));
+}
+
+static void ocotp_program(IMXOcotpState *s)
+{
+    unsigned count;
+    int addr = ocotp_addressed_words(s, &count);
 
     if (FIELD_EX32(s->ctrl, HW_OCOTP_CTRL, WR_UNLOCK) != OCOTP_WR_UNLOCK_KEY ||
         addr < 0) {
@@ -81,14 +214,20 @@ static void ocotp_program(IMXOcotpState *s, uint32_t val)
     }
 
     /* Programming can only set bits */
-    s->fuses[addr] |= val;
+    for (unsigned i = 0; i < count; i++) {
+        s->fuses[addr + i] |= s->data[i];
+    }
     s->ctrl = FIELD_DP32(s->ctrl, HW_OCOTP_CTRL, WR_UNLOCK, 0);
 
     if (s->blk) {
-        uint32_t le = cpu_to_le32(s->fuses[addr]);
+        uint32_t le[IMX_OCOTP_DATA_REGS];
 
-        if (blk_pwrite(s->blk, addr * sizeof(le), sizeof(le), &le, 0) < 0) {
-            qemu_log_mask(LOG_UNIMP, "%s: failed to write fuse 0x%x\n",
+        for (unsigned i = 0; i < count; i++) {
+            le[i] = cpu_to_le32(s->fuses[addr + i]);
+        }
+        if (blk_pwrite(s->blk, addr * sizeof(*le), count * sizeof(*le), le,
+                       0) < 0) {
+            qemu_log_mask(LOG_UNIMP, "%s: failed to write fuses at 0x%x\n",
                           object_get_typename(OBJECT(s)), addr);
         }
     }
@@ -96,14 +235,17 @@ static void ocotp_program(IMXOcotpState *s, uint32_t val)
 
 static void ocotp_sense(IMXOcotpState *s)
 {
-    int addr = ocotp_addressed_word(s);
+    unsigned count;
+    int addr = ocotp_addressed_words(s, &count);
 
     if (addr < 0) {
         ocotp_set_error(s);
         return;
     }
 
-    s->read_fuse_data = s->fuses[addr];
+    for (unsigned i = 0; i < count; i++) {
+        s->read_fuse_data[i] = s->fuses[addr + i];
+    }
 }
 
 static void ocotp_write_ctrl(IMXOcotpState *s, uint32_t val)
@@ -118,21 +260,24 @@ static void ocotp_write_ctrl(IMXOcotpState *s, uint32_t val)
     }
 }
 
-/* Index of the fuse word whose shadow register is at @offset, or -1 */
-static int ocotp_shadow_index(IMXOcotpState *s, hwaddr offset)
+static uint32_t ocotp_apply_op(uint32_t reg, uint32_t val, unsigned op)
 {
-    uint32_t index = (offset - OCOTP_SHADOW_BASE) / OCOTP_SHADOW_STRIDE;
-
-    if (offset % OCOTP_SHADOW_STRIDE || index >= s->num_words) {
-        return -1;
+    switch (op) {
+    case 1:
+        return reg | val;
+    case 2:
+        return reg & ~val;
+    case 3:
+        return reg ^ val;
+    default:
+        return val;
     }
-
-    return index;
 }
 
 static uint64_t imx_ocotp_read(void *opaque, hwaddr offset, unsigned size)
 {
     IMXOcotpState *s = opaque;
+    unsigned op, idx;
 
     if (offset >= OCOTP_SHADOW_BASE) {
         int index = ocotp_shadow_index(s, offset);
@@ -146,29 +291,23 @@ static uint64_t imx_ocotp_read(void *opaque, hwaddr offset, unsigned size)
         return s->shadow[index];
     }
 
-    switch (offset) {
-    case A_HW_OCOTP_CTRL:
-    case A_HW_OCOTP_CTRL_SET:
-    case A_HW_OCOTP_CTRL_CLR:
-    case A_HW_OCOTP_CTRL_TOG:
+    switch (ocotp_decode(s, offset, &op, &idx)) {
+    case OCOTP_CTRL:
         /* Never busy since operations complete immediately */
         return s->ctrl;
-    case A_HW_OCOTP_TIMING:
+    case OCOTP_TIMING:
         return s->timing;
-    case A_HW_OCOTP_DATA:
-        return s->data;
-    case A_HW_OCOTP_READ_CTRL:
+    case OCOTP_DATA:
+        return s->data[idx];
+    case OCOTP_READ_CTRL:
         return s->read_ctrl;
-    case A_HW_OCOTP_READ_FUSE_DATA:
-        return s->read_fuse_data;
-    case A_HW_OCOTP_SW_STICKY:
+    case OCOTP_READ_FUSE_DATA:
+        return s->read_fuse_data[idx];
+    case OCOTP_SW_STICKY:
         return s->sw_sticky;
-    case A_HW_OCOTP_SCS:
-    case A_HW_OCOTP_SCS_SET:
-    case A_HW_OCOTP_SCS_CLR:
-    case A_HW_OCOTP_SCS_TOG:
+    case OCOTP_SCS:
         return s->scs;
-    case A_HW_OCOTP_VERSION:
+    case OCOTP_VERSION:
         return IMX_OCOTP_GET_CLASS(s)->version;
     default:
         qemu_log_mask(LOG_UNIMP, "%s: unimplemented read at 0x%" HWADDR_PRIx
@@ -182,6 +321,7 @@ static void imx_ocotp_write(void *opaque, hwaddr offset, uint64_t value,
 {
     IMXOcotpState *s = opaque;
     uint32_t val = value;
+    unsigned op, idx;
 
     if (offset >= OCOTP_SHADOW_BASE) {
         int index = ocotp_shadow_index(s, offset);
@@ -197,47 +337,34 @@ static void imx_ocotp_write(void *opaque, hwaddr offset, uint64_t value,
         return;
     }
 
-    switch (offset) {
-    case A_HW_OCOTP_CTRL:
-        ocotp_write_ctrl(s, val);
+    switch (ocotp_decode(s, offset, &op, &idx)) {
+    case OCOTP_CTRL:
+        ocotp_write_ctrl(s, ocotp_apply_op(s->ctrl, val, op));
         break;
-    case A_HW_OCOTP_CTRL_SET:
-        ocotp_write_ctrl(s, s->ctrl | val);
-        break;
-    case A_HW_OCOTP_CTRL_CLR:
-        ocotp_write_ctrl(s, s->ctrl & ~val);
-        break;
-    case A_HW_OCOTP_CTRL_TOG:
-        ocotp_write_ctrl(s, s->ctrl ^ val);
-        break;
-    case A_HW_OCOTP_TIMING:
+    case OCOTP_TIMING:
         s->timing = val;
         break;
-    case A_HW_OCOTP_DATA:
-        s->data = val;
-        ocotp_program(s, val);
+    case OCOTP_DATA:
+        s->data[idx] = val;
+        /* On i.MX7, writing HW_OCOTP_DATA0 programs the whole bank */
+        if (idx == 0) {
+            ocotp_program(s);
+        }
         break;
-    case A_HW_OCOTP_READ_CTRL:
-        if (FIELD_EX32(val, HW_OCOTP_READ_CTRL, READ_FUSE)) {
+    case OCOTP_READ_CTRL:
+        if (val & OCOTP_READ_CTRL_READ_FUSE) {
             ocotp_sense(s);
         }
         s->read_ctrl = 0;
         break;
-    case A_HW_OCOTP_SW_STICKY:
+    case OCOTP_READ_FUSE_DATA:
+        break;
+    case OCOTP_SW_STICKY:
         /* Sticky bits can only be set until the next reset */
         s->sw_sticky |= val;
         break;
-    case A_HW_OCOTP_SCS:
-        s->scs = val;
-        break;
-    case A_HW_OCOTP_SCS_SET:
-        s->scs |= val;
-        break;
-    case A_HW_OCOTP_SCS_CLR:
-        s->scs &= ~val;
-        break;
-    case A_HW_OCOTP_SCS_TOG:
-        s->scs ^= val;
+    case OCOTP_SCS:
+        s->scs = ocotp_apply_op(s->scs, val, op);
         break;
     default:
         qemu_log_mask(LOG_UNIMP, "%s: unimplemented write at 0x%" HWADDR_PRIx
@@ -262,9 +389,9 @@ static void imx_ocotp_reset_hold(Object *obj, ResetType type)
 
     s->ctrl = 0;
     s->timing = 0;
-    s->data = 0;
+    memset(s->data, 0, sizeof(s->data));
     s->read_ctrl = 0;
-    s->read_fuse_data = 0;
+    memset(s->read_fuse_data, 0, sizeof(s->read_fuse_data));
     s->sw_sticky = 0;
     s->scs = 0;
     ocotp_reload_shadows(s);
@@ -318,9 +445,10 @@ static const VMStateDescription imx_ocotp_vmstate = {
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(ctrl, IMXOcotpState),
         VMSTATE_UINT32(timing, IMXOcotpState),
-        VMSTATE_UINT32(data, IMXOcotpState),
+        VMSTATE_UINT32_ARRAY(data, IMXOcotpState, IMX_OCOTP_DATA_REGS),
         VMSTATE_UINT32(read_ctrl, IMXOcotpState),
-        VMSTATE_UINT32(read_fuse_data, IMXOcotpState),
+        VMSTATE_UINT32_ARRAY(read_fuse_data, IMXOcotpState,
+                             IMX_OCOTP_DATA_REGS),
         VMSTATE_UINT32(sw_sticky, IMXOcotpState),
         VMSTATE_UINT32(scs, IMXOcotpState),
         VMSTATE_VARRAY_UINT32_ALLOC(fuses, IMXOcotpState, num_words, 0,
@@ -345,6 +473,55 @@ static void imx_ocotp_class_init(ObjectClass *klass, const void *data)
     dc->vmsd = &imx_ocotp_vmstate;
     device_class_set_props(dc, imx_ocotp_properties);
     dc->desc = "i.MX On-Chip OTP Controller";
+}
+
+/*
+ * i.MX6Q/D: 16 banks of eight words. The shadow registers of banks 6 and 15
+ * are preceded by holes of 0x100 and 0x80 bytes, respectively.
+ */
+static void imx6_ocotp_class_init(ObjectClass *klass, const void *data)
+{
+    IMXOcotpClass *k = IMX_OCOTP_CLASS(klass);
+
+    k->num_banks = 16;
+    k->words_per_bank = 8;
+    k->addr_mask = 0x7f;
+    k->error_bit = 9;
+    k->reload_bit = 10;
+    k->mmio_size = 16 * KiB;
+    k->hole_bank[0] = 6;
+    k->hole_size[0] = 0x100;
+    k->hole_bank[1] = 15;
+    k->hole_size[1] = 0x80;
+}
+
+/* i.MX6UL: like i.MX6Q/D, but without the hole in front of bank 15 */
+static void imx6ul_ocotp_class_init(ObjectClass *klass, const void *data)
+{
+    IMXOcotpClass *k = IMX_OCOTP_CLASS(klass);
+
+    k->num_banks = 16;
+    k->words_per_bank = 8;
+    k->addr_mask = 0x7f;
+    k->error_bit = 9;
+    k->reload_bit = 10;
+    k->mmio_size = 4 * KiB;
+    k->hole_bank[0] = 6;
+    k->hole_size[0] = 0x100;
+}
+
+/* i.MX7: 16 banks of four words, programmed and sensed one bank at a time */
+static void imx7_ocotp_class_init(ObjectClass *klass, const void *data)
+{
+    IMXOcotpClass *k = IMX_OCOTP_CLASS(klass);
+
+    k->num_banks = 16;
+    k->words_per_bank = 4;
+    k->addr_mask = 0xf;
+    k->error_bit = 9;
+    k->reload_bit = 10;
+    k->mmio_size = 64 * KiB;
+    k->bank_access = true;
 }
 
 /* i.MX 8M Mini: 64 banks of four words */
@@ -386,6 +563,18 @@ static const TypeInfo imx_ocotp_types[] = {
         .class_size    = sizeof(IMXOcotpClass),
         .class_init    = imx_ocotp_class_init,
         .abstract      = true,
+    }, {
+        .name          = TYPE_IMX6_OCOTP,
+        .parent        = TYPE_IMX_OCOTP,
+        .class_init    = imx6_ocotp_class_init,
+    }, {
+        .name          = TYPE_IMX6UL_OCOTP,
+        .parent        = TYPE_IMX_OCOTP,
+        .class_init    = imx6ul_ocotp_class_init,
+    }, {
+        .name          = TYPE_IMX7_OCOTP,
+        .parent        = TYPE_IMX_OCOTP,
+        .class_init    = imx7_ocotp_class_init,
     }, {
         .name          = TYPE_IMX8MM_OCOTP,
         .parent        = TYPE_IMX_OCOTP,
