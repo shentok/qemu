@@ -976,6 +976,7 @@ F: hw/arm/fsl-imx8mp.c
 F: hw/intc/imx8m_gpc.c
 F: hw/misc/imx8m_*.c
 F: hw/misc/imx8mp_*.c
+F: hw/nvram/imx_ocotp.c
 F: hw/pci-host/fsl_imx8m_phy.c
 F: hw/rtc/rs5c372.c
 F: hw/timer/imx_sysctr.c
@@ -983,6 +984,7 @@ F: include/hw/arm/fsl-imx8mp.h
 F: include/hw/intc/imx8m_gpc.h
 F: include/hw/misc/imx8m_*.h
 F: include/hw/misc/imx8mp_*.h
+F: include/hw/nvram/imx_ocotp.h
 F: include/hw/pci-host/fsl_imx8m_phy.h
 F: include/hw/timer/imx_sysctr.h
 F: docs/system/arm/imx8m.rst
