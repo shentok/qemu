@@ -117,6 +117,11 @@ static void fsl_imx6ul_init(Object *obj)
     object_initialize_child(obj, "src", &s->src, TYPE_IMX6_SRC);
 
     /*
+     * OCOTP
+     */
+    object_initialize_child(obj, "ocotp", &s->ocotp, TYPE_IMX6UL_OCOTP);
+
+    /*
      * GPCv2
      */
     object_initialize_child(obj, "gpcv2", &s->gpcv2, TYPE_IMX_GPCV2);
@@ -292,8 +297,10 @@ static void fsl_imx6ul_realize(DeviceState *dev, Error **errp)
     /*
      * OCOTP
      */
-    create_unimplemented_device("a7mpcore-ocotp", FSL_IMX6UL_OCOTP_CTRL_ADDR,
-                                FSL_IMX6UL_OCOTP_CTRL_SIZE);
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->ocotp), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->ocotp), 0, FSL_IMX6UL_OCOTP_CTRL_ADDR);
 
     /*
      * QSPI

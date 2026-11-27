@@ -21,6 +21,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/misc/imx6ul_ccm.h"
 #include "hw/misc/imx6_src.h"
+#include "hw/nvram/imx_ocotp.h"
 #include "hw/misc/imx7_snvs.h"
 #include "hw/intc/imx_gpcv2.h"
 #include "hw/watchdog/wdt_imx2.h"
@@ -74,6 +75,7 @@ struct FslIMX6ULState {
     IMXGPIOState       gpio[FSL_IMX6UL_NUM_GPIOS];
     IMX6ULCCMState     ccm;
     IMX6SRCState       src;
+    IMXOcotpState      ocotp;
     IMX7SNVSState      snvs;
     IMXGPCv2State      gpcv2;
     IMXSPIState        spi[FSL_IMX6UL_NUM_ECSPIS];
