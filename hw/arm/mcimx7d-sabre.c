@@ -13,10 +13,12 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/datadir.h"
 #include "qapi/error.h"
 #include "hw/arm/fsl-imx7.h"
 #include "hw/arm/boot.h"
 #include "hw/core/boards.h"
+#include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "qemu/error-report.h"
 #include "system/qtest.h"
@@ -31,6 +33,27 @@ struct Mcimx7dSabreMachineState {
     struct arm_boot_info bootinfo;
     uint8_t boot_mode;
 };
+
+/*
+ * Loads the image specified via -bios into the boot ROM region. Without
+ * -kernel, the CPU then starts executing it at address 0, just like on real
+ * hardware.
+ */
+static void mcimx7d_sabre_load_vbootrom(FslIMX7State *soc,
+                                        const char *bios_name, Error **errp)
+{
+    g_autofree char *filename = NULL;
+
+    filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, bios_name);
+    if (!filename) {
+        error_setg(errp, "Could not find vbootrom image '%s'", bios_name);
+        return;
+    }
+
+    if (load_image_mr(filename, &soc->rom) < 0) {
+        error_setg(errp, "Failed to load vbootrom image '%s'", bios_name);
+    }
+}
 
 static void mcimx7d_sabre_init(MachineState *machine)
 {
@@ -75,6 +98,10 @@ static void mcimx7d_sabre_init(MachineState *machine)
         carddev = qdev_new(TYPE_SD_CARD);
         qdev_prop_set_drive_err(carddev, "drive", blk, &error_fatal);
         qdev_realize_and_unref(carddev, bus, &error_fatal);
+    }
+
+    if (machine->firmware) {
+        mcimx7d_sabre_load_vbootrom(s, machine->firmware, &error_fatal);
     }
 
     if (!qtest_enabled()) {
