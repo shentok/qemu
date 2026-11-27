@@ -294,6 +294,7 @@ enum FslIMX7MemoryMap {
     FSL_IMX7_GPC_ADDR             = 0x303A0000,
 
     FSL_IMX7_SRC_ADDR             = 0x30390000,
+    FSL_IMX7_SRC_SIZE             = (64 * KiB),
 
     FSL_IMX7_CCM_ADDR             = 0x30380000,
 
