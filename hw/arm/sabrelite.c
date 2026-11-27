@@ -26,6 +26,7 @@ struct SabreliteMachineState {
     FslIMX6State soc;
     CanBusState *canbus[FSL_IMX6_NUM_CANS];
     struct arm_boot_info bootinfo;
+    uint8_t boot_mode;
 };
 
 #define TYPE_SABRELITE_MACHINE MACHINE_TYPE_NAME("sabrelite")
@@ -69,7 +70,7 @@ static void sabrelite_init(MachineState *machine)
     /* Boot from the SD card slot (USDHC3), see SRC_SBMR1/2 */
     object_property_set_uint(OBJECT(&s->soc.src), "boot-cfg", 0x1040,
                              &error_fatal);
-    object_property_set_uint(OBJECT(&s->soc.src), "boot-mode", 2,
+    object_property_set_uint(OBJECT(&s->soc.src), "boot-mode", s->boot_mode,
                              &error_fatal);
     sysbus_realize(SYS_BUS_DEVICE(&s->soc), &error_fatal);
 
@@ -153,6 +154,13 @@ static void sabrelite_machine_instance_init(Object *obj)
                              (Object **)&s->canbus[1],
                              object_property_allow_set_link,
                              0);
+
+    s->boot_mode = 2;
+    object_property_add_uint8_ptr(obj, "boot-mode", &s->boot_mode,
+                                  OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "boot-mode",
+                                    "BOOT_MODE[1:0] pins: 0 = boot from fuses, "
+                                    "1 = serial downloader, 2 = internal boot");
 }
 
 static void sabrelite_machine_class_init(ObjectClass *oc, const void *data)
