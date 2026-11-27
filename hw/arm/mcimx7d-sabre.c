@@ -29,6 +29,7 @@ struct Mcimx7dSabreMachineState {
     MachineState parent;
 
     struct arm_boot_info bootinfo;
+    uint8_t boot_mode;
 };
 
 static void mcimx7d_sabre_init(MachineState *machine)
@@ -55,7 +56,8 @@ static void mcimx7d_sabre_init(MachineState *machine)
     /* Boot from the SD card slot (USDHC1), see SRC_SBMR1/2 */
     object_property_set_uint(OBJECT(&s->src), "boot-cfg", 0x1000,
                              &error_fatal);
-    object_property_set_uint(OBJECT(&s->src), "boot-mode", 2, &error_fatal);
+    object_property_set_uint(OBJECT(&s->src), "boot-mode", msms->boot_mode,
+                             &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s), &error_fatal);
 
     memory_region_add_subregion(get_system_memory(), FSL_IMX7_MMDC_ADDR,
@@ -91,6 +93,18 @@ static void mcimx7d_sabre_machine_init(MachineClass *mc)
     mc->auto_create_sdcard = true;
 }
 
+static void mcimx7d_sabre_instance_init(Object *obj)
+{
+    Mcimx7dSabreMachineState *msms = MCIMX7D_SABRE_MACHINE(obj);
+
+    msms->boot_mode = 2;
+    object_property_add_uint8_ptr(obj, "boot-mode", &msms->boot_mode,
+                                  OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "boot-mode",
+                                    "BOOT_MODE[1:0] pins: 0 = boot from fuses, "
+                                    "1 = serial downloader, 2 = internal boot");
+}
+
 static void mcimx7d_sabre_class_init(ObjectClass *oc, const void *data)
 {
     mcimx7d_sabre_machine_init(MACHINE_CLASS(oc));
@@ -101,6 +115,7 @@ static const TypeInfo mcimx7d_sabre_machine_types[] = {
         .name = TYPE_MCIMX7D_SABRE_MACHINE,
         .parent = TYPE_MACHINE,
         .class_init = mcimx7d_sabre_class_init,
+        .instance_init = mcimx7d_sabre_instance_init,
         .instance_size = sizeof(Mcimx7dSabreMachineState),
     },
 };
