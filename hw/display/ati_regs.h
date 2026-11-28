@@ -173,6 +173,7 @@
  * These registers are FIFOed.
  */
 #define PM4_FIFO_DATA_EVEN                      0x1000
+#define PM4_FIFO_DATA_END                       0x1200
 #define PM4_FIFO_DATA_ODD                       0x1004
 
 #define DST_OFFSET                              0x1404
@@ -499,5 +500,14 @@
 
 /* used by ATI bug fix for hardware ROM */
 #define RAGE128_MPP_TB_CONFIG                   0x01c0
+
+/* Radeon command processor */
+#define RADEON_CP_CSQ_CNTL                      0x0740
+#define   RADEON_CSQ_CNT_PRIMARY_MASK           0x000000ff
+#define   RADEON_CSQ_MODE_MASK                  0xf0000000
+#define   RADEON_CSQ_PRIPIO_INDDIS              0x10000000
+#define   RADEON_CSQ_PRIPIO_INDBM               0x30000000
+#define   RADEON_CSQ_PRIPIO_INDPIO              0xf0000000
+#define RADEON_CP_CSQ_STAT                      0x07f8
 
 #endif /* ATI_REGS_H */

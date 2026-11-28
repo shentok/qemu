@@ -280,6 +280,87 @@ static void ati_vga_vblank_irq(void *opaque)
     ati_vga_update_irq(s);
 }
 
+static void ati_mm_write(void *opaque, hwaddr addr,
+                         uint64_t data, unsigned int size);
+
+/*
+ * The command processor of the Radeon executes PM4 packets.  Drivers which
+ * feed it in PIO mode write the packets to the command FIFO.  Execute them
+ * as they arrive, so that the FIFO is always empty.  Type 0 and 1 packets
+ * write registers, type 2 packets are fillers.
+ */
+#define CP_CSQ_PIO_ENTRIES      192
+
+static bool ati_cp_csq_pio(ATIVGAState *s)
+{
+    switch (s->cp_csq_cntl & RADEON_CSQ_MODE_MASK) {
+    case RADEON_CSQ_PRIPIO_INDDIS:
+    case RADEON_CSQ_PRIPIO_INDBM:
+    case RADEON_CSQ_PRIPIO_INDPIO:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void ati_cp_reg_write(ATIVGAState *s, uint32_t reg, uint32_t data)
+{
+    /* Packets cannot write to the FIFO they come from */
+    if (reg >= PM4_FIFO_DATA_EVEN && reg < PM4_FIFO_DATA_END) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "ati: PM4 packet writes command FIFO 0x%x\n", reg);
+        return;
+    }
+    ati_mm_write(s, reg, data, 4);
+}
+
+static void ati_cp_pm4_write(ATIVGAState *s, uint32_t data)
+{
+    ATIPM4State *p = &s->pm4;
+
+    if (!p->count) {
+        p->header = data;
+        p->n = 0;
+        switch (data >> 30) {
+        case 0:
+            p->reg = (data & 0x1fff) << 2;
+            p->count = ((data >> 16) & 0x3fff) + 1;
+            break;
+        case 1:
+            p->reg = (data & 0x7ff) << 2;
+            p->count = 2;
+            break;
+        case 2:
+            break;
+        case 3:
+            p->count = ((data >> 16) & 0x3fff) + 1;
+            break;
+        }
+        trace_ati_cp_packet(data);
+        return;
+    }
+
+    p->count--;
+    switch (p->header >> 30) {
+    case 0:
+        ati_cp_reg_write(s, p->reg, data);
+        if (!(p->header & BIT(15))) {
+            p->reg += 4;
+        }
+        break;
+    case 1:
+        ati_cp_reg_write(s, p->reg, data);
+        p->reg = ((p->header >> 11) & 0x7ff) << 2;
+        break;
+    case 3:
+        if (!p->n++) {
+            qemu_log_mask(LOG_UNIMP, "ati: PM4 type 3 packet 0x%02x\n",
+                          (p->header >> 8) & 0xff);
+        }
+        break;
+    }
+}
+
 static inline uint32_t ati_reg_read_offs(uint32_t reg, int offs,
                                          unsigned int size)
 {
@@ -554,6 +635,19 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case SRC_SC_BOTTOM_RIGHT:
         qemu_log_mask(LOG_GUEST_ERROR,
                       "Read from write-only register 0x%x\n", (unsigned)addr);
+        break;
+    case RADEON_CP_CSQ_CNTL:
+        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            break;
+        }
+        /* In PIO mode, the primary queue takes all entries of the FIFO */
+        val = s->cp_csq_cntl & ~RADEON_CSQ_CNT_PRIMARY_MASK;
+        if (ati_cp_csq_pio(s)) {
+            val |= CP_CSQ_PIO_ENTRIES;
+        }
+        break;
+    case RADEON_CP_CSQ_STAT:
+        /* The read and write pointers are equal, the FIFO is empty */
         break;
     default:
         break;
@@ -1065,6 +1159,18 @@ static void ati_mm_write(void *opaque, hwaddr addr,
             s->host_data.next = 0;
         }
         break;
+    case RADEON_CP_CSQ_CNTL:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            s->cp_csq_cntl = data;
+            s->pm4.count = 0;
+        }
+        break;
+    case PM4_FIFO_DATA_EVEN ... PM4_FIFO_DATA_END - 1:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF && size == 4 &&
+            ati_cp_csq_pio(s)) {
+            ati_cp_pm4_write(s, data);
+        }
+        break;
     default:
         break;
     }
@@ -1182,6 +1288,9 @@ static void ati_vga_reset(DeviceState *dev)
     /* reset vga */
     vga_common_reset(&s->vga);
     s->mode = VGA_MODE;
+
+    s->cp_csq_cntl = 0;
+    s->pm4.count = 0;
 
     s->host_data.active = false;
     s->host_data.next = 0;
