@@ -494,6 +494,21 @@ static void ppce500_fixup_serial(void *fdt, uint32_t freq)
     }
 }
 
+/*
+ * The 1588 timer of the QorIQ Frame Manager is not modelled, and the
+ * error path of its Linux driver calls a NULL function pointer when the
+ * probe fails.  Hide the node from the guest.
+ */
+static void ppce500_fixup_unmodelled(void *fdt)
+{
+    int node = -1;
+
+    while ((node = fdt_node_offset_by_compatible(fdt, node,
+                                                 "fsl,fman-ptp-timer")) >= 0) {
+        fdt_setprop_string(fdt, node, "status", "disabled");
+    }
+}
+
 /* Whether the devices come from a supplied device tree */
 static bool ppce500_populate_from_dtb(MachineState *machine)
 {
@@ -604,6 +619,7 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
                            pmc->spin_base, smp_cpus);
         ppce500_fixup_etsec(fdt);
         ppce500_fixup_serial(fdt, pmc->bus_freq);
+        ppce500_fixup_unmodelled(fdt);
 
         goto done;
     }
