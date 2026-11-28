@@ -368,12 +368,26 @@ static void ati_cp_pm4_write(ATIVGAState *s, uint32_t data)
         ati_cp_reg_write(s, p->reg, data);
         p->reg = ((p->header >> 11) & 0x7ff) << 2;
         break;
-    case 3:
-        if (!p->n++) {
-            qemu_log_mask(LOG_UNIMP, "ati: PM4 type 3 packet 0x%02x\n",
-                          (p->header >> 8) & 0xff);
+    case 3: {
+        uint8_t opcode = (p->header >> 8) & 0xff;
+
+        trace_ati_cp_packet_data(p->n, data);
+        if (!ati_3d_packet_supported(opcode)) {
+            if (!p->n++) {
+                qemu_log_mask(LOG_UNIMP, "ati: PM4 type 3 packet 0x%02x\n",
+                              opcode);
+            }
+            break;
+        }
+        if (p->n < ATI_PM4_MAX_DATA) {
+            p->data[p->n] = data;
+        }
+        p->n++;
+        if (!p->count) {
+            ati_3d_packet(s, opcode, p->data, MIN(p->n, ATI_PM4_MAX_DATA));
         }
         break;
+    }
     }
 }
 
@@ -667,6 +681,11 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case MC_FB_LOCATION:
         val = s->regs.mc_fb_location;
+        break;
+    case RADEON_3D_REG_BASE ... RADEON_3D_REG_END - 1:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            val = s->regs3d[(addr - RADEON_3D_REG_BASE) / 4];
+        }
         break;
     default:
         break;
@@ -1181,6 +1200,11 @@ static void ati_mm_write(void *opaque, hwaddr addr,
     case MC_FB_LOCATION:
         if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
             s->regs.mc_fb_location = data;
+        }
+        break;
+    case RADEON_3D_REG_BASE ... RADEON_3D_REG_END - 1:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF && size == 4) {
+            s->regs3d[(addr - RADEON_3D_REG_BASE) / 4] = data;
         }
         break;
     case RADEON_CP_CSQ_CNTL:

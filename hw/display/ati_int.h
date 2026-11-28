@@ -98,12 +98,16 @@ typedef struct ATIVGARegs {
     uint32_t mc_fb_location;
 } ATIVGARegs;
 
+#define ATI_PM4_MAX_DATA        0x4000      /* dwords of a type 3 packet */
+#define ATI_3D_NUM_REGS         ((0x2800 - 0x1c00) / 4)
+
 /* State of the PM4 packet stream written to the command FIFO */
 typedef struct ATIPM4State {
     uint32_t header;            /* header of the current packet */
     uint32_t count;             /* data dwords left in the current packet */
     uint32_t reg;               /* next register of a type 0 or 1 packet */
     uint32_t n;                 /* data dwords of a type 3 packet so far */
+    uint32_t data[ATI_PM4_MAX_DATA];
 } ATIPM4State;
 
 typedef struct ATIHostDataState {
@@ -136,12 +140,16 @@ struct ATIVGAState {
     ATIHostDataState host_data;
     uint32_t cp_csq_cntl;
     ATIPM4State pm4;
+    uint32_t regs3d[ATI_3D_NUM_REGS];
 };
 
 const char *ati_reg_name(int num);
 
 void ati_2d_blt(ATIVGAState *s);
 uint32_t ati_mc_to_vram(ATIVGAState *s, uint32_t addr);
+
+bool ati_3d_packet_supported(uint8_t opcode);
+void ati_3d_packet(ATIVGAState *s, uint8_t opcode, const uint32_t *d, int n);
 bool ati_host_data_flush(ATIVGAState *s);
 void ati_host_data_finish(ATIVGAState *s);
 
