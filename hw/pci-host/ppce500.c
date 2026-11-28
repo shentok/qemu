@@ -906,6 +906,15 @@ static void e500_pciehost_class_init(ObjectClass *klass, const void *data)
     k->bus_type = TYPE_PCIE_BUS;
 }
 
+/* The QorIQ PCIe controllers of IP block revision 2.4 */
+static void e500_qoriq_pcie_v24_class_init(ObjectClass *klass,
+                                           const void *data)
+{
+    PPCE500PCIClass *k = PPC_E500_PCI_HOST_BASE_CLASS(klass);
+
+    k->block_rev1 = 0x02080204;
+}
+
 static const TypeInfo e500_pci_types[] = {
     {
         .name          = TYPE_PPC_E500_PCIE_ROOT,
@@ -951,6 +960,15 @@ static const TypeInfo e500_pci_types[] = {
     {
         .name          = "fsl,mpc8548-pcie",
         .parent        = TYPE_PPC_E500_PCIE_HOST,
+    },
+    {
+        /*
+         * The QorIQ PCIe controllers keep the configuration access and
+         * ATMU registers of the PQ3 controllers.
+         */
+        .name          = "fsl,qoriq-pcie-v2.4",
+        .parent        = TYPE_PPC_E500_PCIE_HOST,
+        .class_init    = e500_qoriq_pcie_v24_class_init,
     },
 };
 
