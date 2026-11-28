@@ -71,6 +71,14 @@ static const TypeInfo ehci_fsl_types[] = {
         .name          = "fsl-usb2-dr-v1.6",
         .parent        = TYPE_FSL_EHCI,
     },
+    {
+        .name          = "fsl-usb2-dr-v2.5",
+        .parent        = TYPE_FSL_EHCI,
+    },
+    {
+        .name          = "fsl-usb2-mph-v2.5",
+        .parent        = TYPE_FSL_EHCI,
+    },
 };
 
 DEFINE_TYPES(ehci_fsl_types)
