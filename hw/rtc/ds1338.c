@@ -37,6 +37,17 @@
 /* POR: OUT, OSF, SQWE and both rate-select bits come up set. */
 #define DS1338_CTRL_RESET  0xb3
 
+/*
+ * DS1337 register map: time at 0x00..0x06, two alarms at 0x07..0x0d,
+ * control at 0x0e and status, which holds OSF, at 0x0f.
+ */
+#define DS1337_NUM_REGS    0x10
+#define DS1337_CONTROL     0x0e
+#define DS1337_CTRL_MASK   0x9f         /* bits 5 and 6 read back as zero */
+#define DS1337_CTRL_RESET  0x18         /* both rate-select bits set */
+#define DS1337_STATUS      0x0f
+#define DS1337_STATUS_OSF  0x80
+
 OBJECT_DECLARE_TYPE(DS1338State, DS1338Class, DS1338)
 
 struct DS1338State {
@@ -267,6 +278,21 @@ static void ds1338_class_init(ObjectClass *klass, const void *data)
     dsc->ctrl_reset = DS1338_CTRL_RESET;
 }
 
+static void ds1337_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    DS1338Class *dsc = DS1338_CLASS(klass);
+
+    dc->desc = "DS1337 I2C RTC";
+
+    dsc->num_regs   = DS1337_NUM_REGS;
+    dsc->ctrl_addr  = DS1337_CONTROL;
+    dsc->ctrl_mask  = DS1337_CTRL_MASK;
+    dsc->osf_addr   = DS1337_STATUS;
+    dsc->osf_mask   = DS1337_STATUS_OSF;
+    dsc->ctrl_reset = DS1337_CTRL_RESET;
+}
+
 static const TypeInfo ds1338_types[] = {
     {
         .name          = TYPE_DS1338,
@@ -278,6 +304,11 @@ static const TypeInfo ds1338_types[] = {
     {
         .name          = "pericom,pt7c4338",
         .parent        = TYPE_DS1338,
+    },
+    {
+        .name          = "dallas,ds1337",
+        .parent        = TYPE_DS1338,
+        .class_init    = ds1337_class_init,
     },
 };
 
