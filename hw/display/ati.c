@@ -284,6 +284,22 @@ static void ati_mm_write(void *opaque, hwaddr addr,
                          uint64_t data, unsigned int size);
 
 /*
+ * The drawing engines of the Radeon address the framebuffer with addresses
+ * of the memory controller, which maps it at the start that MC_FB_LOCATION
+ * gives, and which decodes only as many address bits as the video memory
+ * needs.  Translate them to offsets into the video memory.
+ */
+uint32_t ati_mc_to_vram(ATIVGAState *s, uint32_t addr)
+{
+    uint32_t fb_start = (s->regs.mc_fb_location & 0xffff) << 16;
+
+    if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
+        return addr;
+    }
+    return (addr - fb_start) % s->vga.vram_size;
+}
+
+/*
  * The command processor of the Radeon executes PM4 packets.  Drivers which
  * feed it in PIO mode write the packets to the command FIFO.  Execute them
  * as they arrive, so that the FIFO is always empty.  Type 0 and 1 packets
@@ -648,6 +664,9 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case RADEON_CP_CSQ_STAT:
         /* The read and write pointers are equal, the FIFO is empty */
+        break;
+    case MC_FB_LOCATION:
+        val = s->regs.mc_fb_location;
         break;
     default:
         break;
@@ -1157,6 +1176,11 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         } else if (s->host_data.next >= 4) {
             ati_host_data_flush(s);
             s->host_data.next = 0;
+        }
+        break;
+    case MC_FB_LOCATION:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            s->regs.mc_fb_location = data;
         }
         break;
     case RADEON_CP_CSQ_CNTL:

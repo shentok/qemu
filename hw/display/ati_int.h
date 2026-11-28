@@ -95,6 +95,7 @@ typedef struct ATIVGARegs {
     uint16_t default_sc_bottom;
     uint16_t default_sc_right;
     uint32_t default_tile;
+    uint32_t mc_fb_location;
 } ATIVGARegs;
 
 /* State of the PM4 packet stream written to the command FIFO */
@@ -140,6 +141,7 @@ struct ATIVGAState {
 const char *ati_reg_name(int num);
 
 void ati_2d_blt(ATIVGAState *s);
+uint32_t ati_mc_to_vram(ATIVGAState *s, uint32_t addr);
 bool ati_host_data_flush(ATIVGAState *s);
 void ati_host_data_finish(ATIVGAState *s);
 
