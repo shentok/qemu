@@ -13,6 +13,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
+#include "e500.h"
 #include "qom/object.h"
 #include "system/memory.h"
 #include "trace.h"
@@ -97,6 +98,22 @@ static void qoriq_clockgen_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->mmio);
 }
 
+/*
+ * The cores' timebase runs at a sixteenth of the platform clock, which is
+ * what firmware and operating systems derive from the clock configuration.
+ * Let the emulated timebase tick at that rate, so that their delays and
+ * clocks are right.
+ */
+#define CLOCKGEN_SYSCLK_HZ  (100 * 1000 * 1000)
+
+static void qoriq_clockgen_realize(DeviceState *dev, Error **errp)
+{
+    QorIQClockgenState *s = QORIQ_CLOCKGEN(dev);
+
+    ppce500_set_tb_freq((uint64_t)CLOCKGEN_SYSCLK_HZ *
+                        s->platform_pll_ratio / 16);
+}
+
 static void qoriq_clockgen_reset_hold(Object *obj, ResetType type)
 {
     QorIQClockgenState *s = QORIQ_CLOCKGEN(obj);
@@ -122,6 +139,7 @@ static void qoriq_clockgen_class_init(ObjectClass *klass, const void *data)
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     rc->phases.hold = qoriq_clockgen_reset_hold;
+    dc->realize = qoriq_clockgen_realize;
     device_class_set_props(dc, qoriq_clockgen_properties);
 }
 
