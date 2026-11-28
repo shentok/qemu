@@ -15,20 +15,39 @@
  * The documentation for this device is noted in the MPC8544 documentation,
  * file name "MPC8544ERM.pdf". You can easily find it on the web.
  *
+ * The QorIQ chassis 2 SoCs call the block device configuration (DCFG).
+ * Firmware learns from it which SoC it runs on, which cores exist and how
+ * the board strapped the SoC (the reset configuration word), and releases
+ * the secondary cores through its boot release register.
  */
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/units.h"
 #include "system/runstate.h"
 #include "target/ppc/cpu.h"
+#include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/registerfields.h"
+#include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
 #include "hw/ppc/ppc.h"
+#include "e500.h"
 #include "qom/object.h"
+#include "trace.h"
 
-#define MPC8544_GUTS_MMIO_SIZE        0x1000
-#define MPC8544_GUTS_RSTCR_RESET      0x02
+#define GUTS_MMIO_SIZE                0x1000
 
+/* Registers common to all flavours */
+#define GUTS_ADDR_PVR                 0xA0
+#define GUTS_ADDR_SVR                 0xA4
+#define GUTS_ADDR_RSTCR               0xB0
+#define GUTS_RSTCR_RESET              0x02
+#define GUTS_ADDR_RCWSR               0x100
+#define GUTS_NUM_RCWSR                16
+#define GUTS_RCWSR_END                (GUTS_ADDR_RCWSR + GUTS_NUM_RCWSR * 4)
+
+/* PowerQUICC III */
 #define MPC8544_GUTS_ADDR_PORPLLSR    0x00
 REG32(GUTS_PORPLLSR, 0x00)
     FIELD(GUTS_PORPLLSR, E500_1_RATIO, 24, 6)
@@ -55,9 +74,6 @@ REG32(GUTS_PORPLLSR, 0x00)
 #define MPC8544_GUTS_ADDR_POWMGTCSR   0x80
 #define MPC8544_GUTS_ADDR_MCPSUMR     0x90
 #define MPC8544_GUTS_ADDR_RSTRSCR     0x94
-#define MPC8544_GUTS_ADDR_PVR         0xA0
-#define MPC8544_GUTS_ADDR_SVR         0xA4
-#define MPC8544_GUTS_ADDR_RSTCR       0xB0
 #define MPC8544_GUTS_ADDR_IOVSELSR    0xC0
 #define MPC8544_GUTS_ADDR_DDRCSR      0xB20
 #define MPC8544_GUTS_ADDR_DDRCDR      0xB24
@@ -67,13 +83,30 @@ REG32(GUTS_PORPLLSR, 0x00)
 #define MPC8544_GUTS_ADDR_SRDS2CR1    0xF10
 #define MPC8544_GUTS_ADDR_SRDS2CR3    0xF18
 
-#define MPC8544_GUTS_ADDR_RCWSR       0x100
-#define MPC8544_GUTS_NUM_RCWSR        16
-#define MPC8544_GUTS_RCWSR_END        \
-    (MPC8544_GUTS_ADDR_RCWSR + MPC8544_GUTS_NUM_RCWSR * 4)
+/*
+ * The clock ratios reported in PORPLLSR, as multiples of the system clock.
+ */
+#define MPC8544_GUTS_E500_RATIO       6
+#define MPC8544_GUTS_DDR_RATIO        12
+#define MPC8544_GUTS_PLAT_RATIO       6
+
+/* QorIQ chassis 2 */
+#define DCFG_ADDR_BRRL                0x0e4
+#define DCFG_ADDR_TP_ITYP0            0x740
+#define DCFG_ADDR_TP_CLUSTER0         0x840
+#define DCFG_NUM_CLUSTERS             16
+#define DCFG_TP_END    (DCFG_ADDR_TP_CLUSTER0 + 8 * DCFG_NUM_CLUSTERS)
+
+/* Topology initiator type: available PowerPC core */
+#define TP_ITYP_AV_PPC      0x3
+#define TP_CLUSTER_EOC      0x80000000u
+/* Initiator slot pointing at a type register that reports no initiator */
+#define TP_INIT_NONE        0x3f
+
+#define TYPE_E500_GUTS "e500-guts"
+OBJECT_DECLARE_TYPE(GutsState, GutsClass, E500_GUTS)
 
 #define TYPE_MPC8544_GUTS "mpc8544-guts"
-OBJECT_DECLARE_SIMPLE_TYPE(GutsState, MPC8544_GUTS)
 
 struct GutsState {
     /*< private >*/
@@ -82,9 +115,12 @@ struct GutsState {
 
     MemoryRegion iomem;
 
+    uint32_t svr;
+    uint32_t rcwsr[GUTS_NUM_RCWSR];
+
+    /* PowerQUICC III */
     uint32_t pordevsr;
     uint32_t pordevsr2;
-    uint32_t rcwsr[MPC8544_GUTS_NUM_RCWSR];
     uint32_t srds1cr1;
     uint32_t srds2cr1;
     uint32_t srds2cr3;
@@ -92,29 +128,143 @@ struct GutsState {
     uint32_t pmuxcr2;
     uint32_t devdisr;
     uint32_t reg800;
+
+    /* QorIQ chassis 2 */
+    uint32_t regs[GUTS_MMIO_SIZE / 4];
 };
 
+struct GutsClass {
+    SysBusDeviceClass parent_class;
 
-static uint64_t mpc8544_guts_read(void *opaque, hwaddr addr,
-                                  unsigned size)
+    /* Access to the registers of the flavour */
+    uint32_t (*read)(GutsState *s, hwaddr addr);
+    void (*write)(GutsState *s, hwaddr addr, uint32_t value);
+    void (*reset)(GutsState *s);
+
+    /* SVR of the SoC, used unless the svr property is set; 0 for none */
+    uint32_t soc_svr;
+};
+
+static uint32_t guts_svr(GutsState *s)
+{
+    return s->svr ? s->svr : E500_GUTS_GET_CLASS(s)->soc_svr;
+}
+
+static uint64_t guts_read(void *opaque, hwaddr addr, unsigned size)
 {
     GutsState *s = opaque;
-    uint32_t value = 0;
-    CPUPPCState *env = cpu_env(current_cpu);
+    GutsClass *k = E500_GUTS_GET_CLASS(s);
+    uint32_t value;
 
-    addr &= MPC8544_GUTS_MMIO_SIZE - 1;
-
-    if (addr >= MPC8544_GUTS_ADDR_RCWSR && addr < MPC8544_GUTS_RCWSR_END &&
-        !(addr & 3)) {
-        return s->rcwsr[(addr - MPC8544_GUTS_ADDR_RCWSR) >> 2];
+    switch (addr) {
+    case GUTS_ADDR_PVR:
+        value = cpu_env(first_cpu)->spr[SPR_PVR];
+        break;
+    case GUTS_ADDR_SVR:
+        value = cpu_env(first_cpu)->spr[SPR_E500_SVR];
+        break;
+    case GUTS_ADDR_RCWSR ... GUTS_RCWSR_END - 1:
+        value = s->rcwsr[(addr - GUTS_ADDR_RCWSR) / 4];
+        break;
+    default:
+        value = k->read(s, addr);
+        break;
     }
+
+    trace_e500_guts_read(addr, value);
+
+    return value;
+}
+
+static void guts_write(void *opaque, hwaddr addr, uint64_t value,
+                       unsigned size)
+{
+    GutsState *s = opaque;
+    GutsClass *k = E500_GUTS_GET_CLASS(s);
+
+    trace_e500_guts_write(addr, value);
+
+    switch (addr) {
+    case GUTS_ADDR_RSTCR:
+        if (value & GUTS_RSTCR_RESET) {
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        }
+        break;
+    case GUTS_ADDR_PVR:
+    case GUTS_ADDR_SVR:
+    case GUTS_ADDR_RCWSR ... GUTS_RCWSR_END - 1:
+        /* Read-only */
+        break;
+    default:
+        k->write(s, addr, value);
+        break;
+    }
+}
+
+static const MemoryRegionOps guts_ops = {
+    .read = guts_read,
+    .write = guts_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
+static void guts_initfn(Object *obj)
+{
+    SysBusDevice *d = SYS_BUS_DEVICE(obj);
+    GutsState *s = E500_GUTS(obj);
+
+    memory_region_init_io(&s->iomem, OBJECT(s), &guts_ops, s,
+                          "mpc8544.guts", GUTS_MMIO_SIZE);
+    sysbus_init_mmio(d, &s->iomem);
+}
+
+static void guts_reset_hold(Object *obj, ResetType type)
+{
+    GutsState *s = E500_GUTS(obj);
+    GutsClass *k = E500_GUTS_GET_CLASS(s);
+    uint32_t svr = guts_svr(s);
+    CPUState *cs;
+
+    if (k->reset) {
+        k->reset(s);
+    }
+
+    /* The SVR identifies the SoC, which the core models do not know */
+    if (svr) {
+        CPU_FOREACH(cs) {
+            cpu_env(cs)->spr[SPR_E500_SVR] = svr;
+        }
+    }
+}
+
+static void guts_class_init(ObjectClass *klass, const void *data)
+{
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+
+    rc->phases.hold = guts_reset_hold;
+}
+
+/* PowerQUICC III */
+
+static uint32_t mpc8544_guts_read(GutsState *s, hwaddr addr)
+{
+    uint32_t value = 0;
+
+    addr &= GUTS_MMIO_SIZE - 1;
 
     switch (addr) {
     case MPC8544_GUTS_ADDR_PORPLLSR:
-        value = FIELD_DP32(value, GUTS_PORPLLSR, E500_1_RATIO, 6); /* 3:1 */
-        value = FIELD_DP32(value, GUTS_PORPLLSR, E500_0_RATIO, 6); /* 3:1 */
-        value = FIELD_DP32(value, GUTS_PORPLLSR, DDR_RATIO, 12); /* 12:1 */
-        value = FIELD_DP32(value, GUTS_PORPLLSR, PLAT_RATIO, 6); /* 6:1 */
+        value = FIELD_DP32(value, GUTS_PORPLLSR, E500_1_RATIO,
+                           MPC8544_GUTS_E500_RATIO);
+        value = FIELD_DP32(value, GUTS_PORPLLSR, E500_0_RATIO,
+                           MPC8544_GUTS_E500_RATIO);
+        value = FIELD_DP32(value, GUTS_PORPLLSR, DDR_RATIO,
+                           MPC8544_GUTS_DDR_RATIO);
+        value = FIELD_DP32(value, GUTS_PORPLLSR, PLAT_RATIO,
+                           MPC8544_GUTS_PLAT_RATIO);
         break;
     case MPC8544_GUTS_ADDR_PORDEVSR:
         value = s->pordevsr;
@@ -133,12 +283,6 @@ static uint64_t mpc8544_guts_read(void *opaque, hwaddr addr,
         break;
     case MPC8544_GUTS_ADDR_REG800:
         value = s->reg800;
-        break;
-    case MPC8544_GUTS_ADDR_PVR:
-        value = env->spr[SPR_PVR];
-        break;
-    case MPC8544_GUTS_ADDR_SVR:
-        value = env->spr[SPR_E500_SVR];
         break;
     case MPC8544_GUTS_ADDR_SRDS1CR1:
         value = s->srds1cr1;
@@ -159,18 +303,9 @@ static uint64_t mpc8544_guts_read(void *opaque, hwaddr addr,
     return value;
 }
 
-static void mpc8544_guts_write(void *opaque, hwaddr addr,
-                               uint64_t value, unsigned size)
+static void mpc8544_guts_write(GutsState *s, hwaddr addr, uint32_t value)
 {
-    GutsState *s = opaque;
-
-    addr &= MPC8544_GUTS_MMIO_SIZE - 1;
-
-    if (addr >= MPC8544_GUTS_ADDR_RCWSR && addr < MPC8544_GUTS_RCWSR_END &&
-        !(addr & 3)) {
-        s->rcwsr[(addr - MPC8544_GUTS_ADDR_RCWSR) >> 2] = value;
-        return;
-    }
+    addr &= GUTS_MMIO_SIZE - 1;
 
     switch (addr) {
     case MPC8544_GUTS_ADDR_PORDEVSR:
@@ -202,43 +337,33 @@ static void mpc8544_guts_write(void *opaque, hwaddr addr,
     case MPC8544_GUTS_ADDR_SRDS2CR3:
         s->srds2cr3 = value;
         break;
-    case MPC8544_GUTS_ADDR_RSTCR:
-        if (value & MPC8544_GUTS_RSTCR_RESET) {
-            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
-        }
-        break;
     default:
         qemu_log_mask(LOG_GUEST_ERROR, "%s: Unknown register 0x%" HWADDR_PRIx
-                       " = 0x%" PRIx64 "\n", __func__, addr, value);
+                       " = 0x%" PRIx32 "\n", __func__, addr, value);
         break;
     }
 }
 
-static const MemoryRegionOps mpc8544_guts_ops = {
-    .read = mpc8544_guts_read,
-    .write = mpc8544_guts_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid = {
-        .min_access_size = 4,
-        .max_access_size = 4,
-    },
-};
-
-static void mpc8544_guts_initfn(Object *obj)
-{
-    SysBusDevice *d = SYS_BUS_DEVICE(obj);
-    GutsState *s = MPC8544_GUTS(obj);
-
-    memory_region_init_io(&s->iomem, OBJECT(s), &mpc8544_guts_ops, s,
-                          "mpc8544.guts", MPC8544_GUTS_MMIO_SIZE);
-    sysbus_init_mmio(d, &s->iomem);
-}
-
 static const Property mpc8544_guts_properties[] = {
+    DEFINE_PROP_UINT32("svr", GutsState, svr, 0),
     DEFINE_PROP_UINT32("pordevsr", GutsState, pordevsr, 0),
     DEFINE_PROP_UINT32("pordevsr2", GutsState, pordevsr2, 0),
-    DEFINE_PROP_UINT32("rcwsr4", GutsState, rcwsr[4], 0),
-    DEFINE_PROP_UINT32("rcwsr5", GutsState, rcwsr[5], 0),
+    DEFINE_PROP_UINT32("rcwsr1", GutsState, rcwsr[0], 0),
+    DEFINE_PROP_UINT32("rcwsr2", GutsState, rcwsr[1], 0),
+    DEFINE_PROP_UINT32("rcwsr3", GutsState, rcwsr[2], 0),
+    DEFINE_PROP_UINT32("rcwsr4", GutsState, rcwsr[3], 0),
+    DEFINE_PROP_UINT32("rcwsr5", GutsState, rcwsr[4], 0),
+    DEFINE_PROP_UINT32("rcwsr6", GutsState, rcwsr[5], 0),
+    DEFINE_PROP_UINT32("rcwsr7", GutsState, rcwsr[6], 0),
+    DEFINE_PROP_UINT32("rcwsr8", GutsState, rcwsr[7], 0),
+    DEFINE_PROP_UINT32("rcwsr9", GutsState, rcwsr[8], 0),
+    DEFINE_PROP_UINT32("rcwsr10", GutsState, rcwsr[9], 0),
+    DEFINE_PROP_UINT32("rcwsr11", GutsState, rcwsr[10], 0),
+    DEFINE_PROP_UINT32("rcwsr12", GutsState, rcwsr[11], 0),
+    DEFINE_PROP_UINT32("rcwsr13", GutsState, rcwsr[12], 0),
+    DEFINE_PROP_UINT32("rcwsr14", GutsState, rcwsr[13], 0),
+    DEFINE_PROP_UINT32("rcwsr15", GutsState, rcwsr[14], 0),
+    DEFINE_PROP_UINT32("rcwsr16", GutsState, rcwsr[15], 0),
     DEFINE_PROP_UINT32("srds1cr1", GutsState, srds1cr1, 0),
     DEFINE_PROP_UINT32("srds2cr1", GutsState, srds2cr1, 0),
     DEFINE_PROP_UINT32("srds2cr3", GutsState, srds2cr3, 0),
@@ -247,30 +372,170 @@ static const Property mpc8544_guts_properties[] = {
 static void mpc8544_guts_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    GutsClass *k = E500_GUTS_CLASS(klass);
 
+    k->read = mpc8544_guts_read;
+    k->write = mpc8544_guts_write;
     device_class_set_props(dc, mpc8544_guts_properties);
 }
 
-static const TypeInfo mpc8544_guts_types[] = {
+static void mpc8544_guts_soc_class_init(ObjectClass *klass, const void *data)
+{
+    GutsClass *k = E500_GUTS_CLASS(klass);
+
+    k->soc_svr = (uintptr_t)data;
+}
+
+/* QorIQ chassis 2 */
+
+static uint32_t dcfg_topology(hwaddr addr)
+{
+    unsigned int ncores = MACHINE(qdev_get_machine())->smp.cpus;
+    unsigned int n;
+
+    if (addr < DCFG_ADDR_TP_CLUSTER0) {
+        /* Initiators 0 to ncores - 1 are the cores */
+        n = (addr - DCFG_ADDR_TP_ITYP0) / 4;
+        return n < ncores ? TP_ITYP_AV_PPC : 0;
+    }
+
+    /* Each core is a cluster of its own; only the lower word is used */
+    if ((addr - DCFG_ADDR_TP_CLUSTER0) % 8 != 4) {
+        return 0;
+    }
+    n = (addr - DCFG_ADDR_TP_CLUSTER0) / 8;
+    if (n >= ncores) {
+        return 0;
+    }
+    return (n == ncores - 1 ? TP_CLUSTER_EOC : 0) |
+           TP_INIT_NONE << 24 | TP_INIT_NONE << 16 | TP_INIT_NONE << 8 | n;
+}
+
+static void dcfg_write_brr(GutsState *s, uint32_t value)
+{
+    uint32_t released = value & ~s->regs[DCFG_ADDR_BRRL / 4];
+    CPUState *cs;
+
+    s->regs[DCFG_ADDR_BRRL / 4] |= value;
+
+    CPU_FOREACH(cs) {
+        if (cs->cpu_index && cs->cpu_index < 32 &&
+            (released & BIT(cs->cpu_index))) {
+            /*
+             * The power-on PIR encodes the topology, which firmware decodes
+             * and then renumbers: each core is a cluster of its own (see
+             * dcfg_topology()), and clusters count in steps of 0x20.
+             */
+            trace_e500_guts_release_core(cs->cpu_index);
+            ppce500_release_cpu(cs, cs->cpu_index << 5);
+        }
+    }
+}
+
+static uint32_t dcfg_read(GutsState *s, hwaddr addr)
+{
+    switch (addr) {
+    case DCFG_ADDR_TP_ITYP0 ... DCFG_TP_END - 1:
+        return dcfg_topology(addr);
+    default:
+        return s->regs[addr / 4];
+    }
+}
+
+static void dcfg_write(GutsState *s, hwaddr addr, uint32_t value)
+{
+    switch (addr) {
+    case DCFG_ADDR_BRRL:
+        /* Cores stay released until the next reset */
+        dcfg_write_brr(s, value);
+        break;
+    case DCFG_ADDR_TP_ITYP0 ... DCFG_TP_END - 1:
+        /* Read-only */
+        break;
+    default:
+        s->regs[addr / 4] = value;
+        break;
+    }
+}
+
+static void dcfg_reset(GutsState *s)
+{
+    /* The boot core is released by the reset configuration */
+    memset(s->regs, 0, sizeof(s->regs));
+    s->regs[DCFG_ADDR_BRRL / 4] = 1;
+}
+
+static const Property dcfg_properties[] = {
+    DEFINE_PROP_UINT32("svr", GutsState, svr, 0),
+    /* Reset configuration word of the T1040D4RDB (SerDes protocol 0x66) */
+    DEFINE_PROP_UINT32("rcwsr1", GutsState, rcwsr[0], 0x0c18000e),
+    DEFINE_PROP_UINT32("rcwsr2", GutsState, rcwsr[1], 0x0e000000),
+    DEFINE_PROP_UINT32("rcwsr3", GutsState, rcwsr[2], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr4", GutsState, rcwsr[3], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr5", GutsState, rcwsr[4], 0x66000002),
+    DEFINE_PROP_UINT32("rcwsr6", GutsState, rcwsr[5], 0x40000002),
+    DEFINE_PROP_UINT32("rcwsr7", GutsState, rcwsr[6], 0x6c027000),
+    DEFINE_PROP_UINT32("rcwsr8", GutsState, rcwsr[7], 0x01000000),
+    DEFINE_PROP_UINT32("rcwsr9", GutsState, rcwsr[8], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr10", GutsState, rcwsr[9], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr11", GutsState, rcwsr[10], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr12", GutsState, rcwsr[11], 0x00030810),
+    DEFINE_PROP_UINT32("rcwsr13", GutsState, rcwsr[12], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr14", GutsState, rcwsr[13], 0x0342580f),
+    DEFINE_PROP_UINT32("rcwsr15", GutsState, rcwsr[14], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr16", GutsState, rcwsr[15], 0x00000000),
+};
+
+static void dcfg_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    GutsClass *k = E500_GUTS_CLASS(klass);
+
+    k->read = dcfg_read;
+    k->write = dcfg_write;
+    k->reset = dcfg_reset;
+    /* T1040 revision 1.1 */
+    k->soc_svr = 0x85200011;
+    device_class_set_props(dc, dcfg_properties);
+}
+
+static const TypeInfo guts_types[] = {
     {
-        .name          = TYPE_MPC8544_GUTS,
+        .name          = TYPE_E500_GUTS,
         .parent        = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(GutsState),
-        .instance_init = mpc8544_guts_initfn,
+        .instance_init = guts_initfn,
+        .class_size    = sizeof(GutsClass),
+        .class_init    = guts_class_init,
+        .abstract      = true,
+    },
+    {
+        .name          = TYPE_MPC8544_GUTS,
+        .parent        = TYPE_E500_GUTS,
         .class_init    = mpc8544_guts_class_init,
     },
     {
         .name          = "fsl,p1020-guts",
         .parent        = TYPE_MPC8544_GUTS,
+        .class_init    = mpc8544_guts_soc_class_init,
     },
     {
         .name          = "fsl,p1022-guts",
         .parent        = TYPE_MPC8544_GUTS,
+        .class_init    = mpc8544_guts_soc_class_init,
+        /* P1022 revision 1.1 */
+        .class_data    = (void *)(uintptr_t)0x80E60011,
     },
     {
         .name          = "fsl,mpc8544-guts",
         .parent        = TYPE_MPC8544_GUTS,
+        .class_init    = mpc8544_guts_soc_class_init,
+    },
+    {
+        .name          = "fsl,t1040-device-config",
+        .parent        = TYPE_E500_GUTS,
+        .class_init    = dcfg_class_init,
     },
 };
 
-DEFINE_TYPES(mpc8544_guts_types)
+DEFINE_TYPES(guts_types)

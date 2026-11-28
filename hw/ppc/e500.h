@@ -56,6 +56,9 @@ struct PPCE500MachineClass {
 
 void ppce500_init(MachineState *machine);
 
+/* Start a held secondary core at the reset vector, with PIR pir */
+void ppce500_release_cpu(CPUState *cs, uint32_t pir);
+
 #define TYPE_PPCE500_MACHINE      "ppce500-base-machine"
 OBJECT_DECLARE_TYPE(PPCE500MachineState, PPCE500MachineClass, PPCE500_MACHINE)
 

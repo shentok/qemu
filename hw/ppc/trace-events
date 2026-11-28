@@ -171,6 +171,15 @@ ppce500_elbc_lbcr_write(uint32_t val) "lbcr <- 0x%08x"
 ppce500_ifc_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 ppce500_ifc_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
 
+# mpc8544_guts.c
+e500_guts_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
+e500_guts_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+e500_guts_release_core(int cpu) "releasing core %d"
+
+# qoriq_clockgen.c
+qoriq_clockgen_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
+qoriq_clockgen_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+
 # prep_systemio.c
 prep_systemio_read(uint32_t addr, uint32_t val) "read addr=0x%x val=0x%x"
 prep_systemio_write(uint32_t addr, uint32_t val) "write addr=0x%x val=0x%x"
