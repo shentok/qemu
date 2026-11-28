@@ -510,4 +510,8 @@
 #define   RADEON_CSQ_PRIPIO_INDPIO              0xf0000000
 #define RADEON_CP_CSQ_STAT                      0x07f8
 
+/* Radeon 3D engine registers, kept as plain storage */
+#define RADEON_3D_REG_BASE                      0x1c00
+#define RADEON_3D_REG_END                       0x2800
+
 #endif /* ATI_REGS_H */

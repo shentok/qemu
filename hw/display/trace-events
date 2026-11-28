@@ -148,6 +148,11 @@ sii9022_switch_mode(const char *mode) "mode: %s"
 ati_mm_read(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 " %s -> 0x%"PRIx64
 ati_mm_write(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 " %s <- 0x%"PRIx64
 ati_cp_packet(uint32_t header) "PM4 packet header 0x%08x"
+ati_cp_packet_data(uint32_t n, uint32_t data) "PM4 packet data %u: 0x%08x"
+
+# ati_3d.c
+ati_3d_draw_immd(uint32_t fmt, uint32_t vf_cntl, int count) "vertex format 0x%x vf_cntl 0x%x %d vertices"
+ati_3d_drawn(uint32_t offset, int y0, int y1) "colour buffer 0x%x rows %d to %d"
 
 # artist.c
 artist_reg_read(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 "%s -> 0x%08"PRIx64
