@@ -151,6 +151,54 @@ static void ati_vga_switch_mode(ATIVGAState *s)
 }
 
 /* Used by host side hardware cursor */
+/*
+ * Besides the 2 bit AND/XOR cursor, the Radeon has 32 bit cursors with a
+ * premultiplied (mode 2, as used by Linux) or a straight (mode 3, as used
+ * by MorphOS) alpha channel, which the CRTC reads in little endian byte
+ * order.
+ */
+static bool ati_cursor_argb(ATIVGAState *s)
+{
+    uint32_t mode = (s->regs.crtc_gen_cntl & CRTC_CUR_MODE_MASK) >>
+                    CRTC_CUR_MODE_SHIFT;
+
+    return s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF &&
+           (mode == CRTC_CUR_MODE_ARGB || mode == CRTC_CUR_MODE_ARGB_PREMULT);
+}
+
+static bool ati_cursor_premult(ATIVGAState *s)
+{
+    return ((s->regs.crtc_gen_cntl & CRTC_CUR_MODE_MASK) >>
+            CRTC_CUR_MODE_SHIFT) == CRTC_CUR_MODE_ARGB_PREMULT;
+}
+
+static void ati_cursor_define_argb(ATIVGAState *s)
+{
+    uint32_t srcoff = s->regs.cur_offset & 0x07fffff0;
+
+    if (srcoff > s->vga.vram_size - 64 * 64 * 4) {
+        return;
+    }
+    if (!s->cursor) {
+        s->cursor = cursor_alloc(64, 64);
+    }
+    for (int i = 0; i < 64 * 64; i++) {
+        uint32_t argb = ldl_le_p(&s->vga.vram_ptr[srcoff + i * 4]);
+        uint32_t a = argb >> 24;
+
+        /* QEMU cursors are not premultiplied */
+        if (ati_cursor_premult(s) && a && a != 0xff) {
+            uint32_t r = MIN(((argb >> 16) & 0xff) * 255 / a, 255);
+            uint32_t g = MIN(((argb >> 8) & 0xff) * 255 / a, 255);
+            uint32_t b = MIN((argb & 0xff) * 255 / a, 255);
+
+            argb = a << 24 | r << 16 | g << 8 | b;
+        }
+        s->cursor->data[i] = argb;
+    }
+    qemu_console_set_cursor(s->vga.con, s->cursor);
+}
+
 static void ati_cursor_define(ATIVGAState *s)
 {
     uint64_t data[128];
@@ -158,6 +206,10 @@ static void ati_cursor_define(ATIVGAState *s)
 
     if ((s->regs.cur_offset & BIT(31)) || s->cursor_guest_mode) {
         return; /* Do not update cursor if locked or rendered by guest */
+    }
+    if (ati_cursor_argb(s)) {
+        ati_cursor_define_argb(s);
+        return;
     }
     /* FIXME handle cur_hv_offs correctly */
     srcoff = (s->regs.cur_offset & 0x07fffff0) - (s->regs.cur_hv_offs >> 16) -
@@ -219,13 +271,38 @@ static void ati_cursor_draw_line(VGACommonState *vga, uint8_t *d, int scr_y)
         scr_y > s->regs.crtc_v_total_disp >> 16) {
         return;
     }
+    h = ((s->regs.crtc_h_total_disp >> 16) + 1) * 8;
+    if (ati_cursor_argb(s)) {
+        bool premult = ati_cursor_premult(s);
+
+        srcoff = (s->regs.cur_offset & 0x07fffff0) +
+                 (scr_y - vga->hw_cursor_y) * 64 * 4;
+        if (srcoff > s->vga.vram_size - 64 * 4) {
+            return;
+        }
+        dp = &dp[vga->hw_cursor_x];
+        for (int i = 0; i < 64 && vga->hw_cursor_x + i < h; i++) {
+            uint32_t argb = ldl_le_p(&vga->vram_ptr[srcoff + i * 4]);
+            uint32_t a = argb >> 24, dst = dp[i], out = 0;
+
+            for (int shift = 0; shift < 24; shift += 8) {
+                uint32_t c = (argb >> shift) & 0xff;
+                uint32_t dc = (dst >> shift) & 0xff;
+                uint32_t v = premult ? c + dc * (255 - a) / 255
+                                     : (c * a + dc * (255 - a)) / 255;
+
+                out |= MIN(v, 255) << shift;
+            }
+            dp[i] = out | 0xff000000;
+        }
+        return;
+    }
     /* FIXME handle cur_hv_offs correctly */
     srcoff = s->cursor_offset + (scr_y - vga->hw_cursor_y) * 16;
     if (srcoff > s->vga.vram_size - 16) {
         return;
     }
     dp = &dp[vga->hw_cursor_x];
-    h = ((s->regs.crtc_h_total_disp >> 16) + 1) * 8;
     abits = ldq_be_p(&vga->vram_ptr[srcoff]);
     xbits = ldq_be_p(&vga->vram_ptr[srcoff + 8]);
     mask = BIT_ULL(63);
