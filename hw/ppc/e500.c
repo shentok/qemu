@@ -361,6 +361,20 @@ static void platform_bus_create_devtree(PPCE500MachineState *pms,
     g_free(node);
 }
 
+void ppce500_set_tb_freq(uint32_t freq)
+{
+    CPUState *cs;
+
+    CPU_FOREACH(cs) {
+        ppc_tb_t *tb_env = POWERPC_CPU(cs)->env.tb_env;
+
+        if (tb_env) {
+            tb_env->tb_freq = freq;
+            tb_env->decr_freq = freq;
+        }
+    }
+}
+
 /*
  * QEMU decides how fast the core, the bus and the timebase run, so the
  * values in the device tree have to follow QEMU, not the other way round.
@@ -611,7 +625,8 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
             tb_freq = kvmppc_get_tbfreq();
         } else {
             clock_freq = pmc->clock_freq;
-            tb_freq = pmc->tb_freq;
+            /* Devices from the device tree may have adjusted the timebase */
+            tb_freq = POWERPC_CPU(first_cpu)->env.tb_env->tb_freq;
         }
         ppce500_fixup_cpus(fdt, clock_freq, tb_freq, pmc->bus_freq,
                            pmc->spin_base, smp_cpus);
@@ -1842,6 +1857,11 @@ static void ppce500_set_svr(Object *obj, uint32_t svr)
     }
 }
 
+static void ppce500_set_timer_freq(Object *obj, uint64_t hz)
+{
+    ppce500_set_tb_freq(hz);
+}
+
 static void ppce500_hold_timers(Object *obj, uint32_t cpu_mask)
 {
     ppc_timebase_freeze(cpu_mask);
@@ -1861,6 +1881,7 @@ static void ppce500_class_init(ObjectClass *klass, const void *data)
     qpc->get_pvr = ppce500_get_pvr;
     qpc->get_svr = ppce500_get_svr;
     qpc->set_svr = ppce500_set_svr;
+    qpc->set_timer_freq = ppce500_set_timer_freq;
     qpc->hold_timers = ppce500_hold_timers;
     qpc->release_core = ppce500_release_core;
 }

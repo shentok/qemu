@@ -42,6 +42,16 @@ void qoriq_platform_set_svr(uint32_t svr)
     }
 }
 
+void qoriq_platform_set_timer_freq(uint64_t hz)
+{
+    Object *obj;
+    QorIQPlatformClass *k = qoriq_platform_class(&obj);
+
+    if (k && k->set_timer_freq) {
+        k->set_timer_freq(obj, hz);
+    }
+}
+
 void qoriq_platform_hold_timers(uint32_t cpu_mask)
 {
     Object *obj;
