@@ -171,6 +171,10 @@ ppce500_elbc_lbcr_write(uint32_t val) "lbcr <- 0x%08x"
 ppce500_ifc_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 ppce500_ifc_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
 
+# mirari_fpga.c
+mirari_fpga_read(uint64_t addr, unsigned len, uint64_t val) "[0x%03" PRIx64 "/%u] -> 0x%" PRIx64
+mirari_fpga_write(uint64_t addr, unsigned len, uint64_t val) "[0x%03" PRIx64 "/%u] <- 0x%" PRIx64
+
 # mpc8544_guts.c
 e500_guts_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 e500_guts_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
