@@ -1232,39 +1232,143 @@ static bool ppce500_build_spd(uint8_t *spd, uint64_t ram_size)
     return true;
 }
 
-static void ppce500_add_spd_eeprom(QDevFdtContext *context, void *opaque)
-{
-    MachineState *machine = opaque;
-    const void *fdt = context->fdt;
-    uint8_t spd[SPD_SIZE];
-    int node = -1;
+/*
+ * The T1040D4RDB carries a DDR4 UDIMM, whose JEDEC SPD firmware reads from
+ * the first I2C controller.  DDR4 SPDs span two 256 byte pages, but all the
+ * data firmware needs and checks lives in the first page, and firmware
+ * ignores failures to switch pages.  So an EEPROM with the first page
+ * suffices.
+ */
+#define DDR4_SPD_SIZE       256
 
-    if (!ppce500_build_spd(spd, machine->ram_size)) {
-        return;
+static bool ppce500_build_spd_ddr4(uint8_t *spd, uint64_t ram_size)
+{
+    /* Per SDRAM density code 3 to 6 (2 to 16 Gbit) */
+    static const struct {
+        unsigned rows;              /* row address bits of x8 and x16 parts */
+        uint16_t trfc1, trfc2, trfc4; /* in units of 125 ps */
+    } dens[] = {
+        { 14, 1280,  880,  720 },
+        { 15, 2080, 1280,  880 },
+        { 16, 2800, 2080, 1280 },
+        { 17, 4400, 2800, 2080 },
+    };
+    unsigned density = 0, width = 0, ranks = 0;
+    uint64_t best_size = 0;
+    uint16_t crc;
+
+    /*
+     * Pick the largest DIMM that fits into the emulated RAM, so that the
+     * firmware never maps memory QEMU does not have.  Prefer few ranks, as
+     * the T1040D4RDB firmware only knows timings for ranks of 4 GiB, and
+     * x8 parts.
+     */
+    for (unsigned r = 1; r <= 2; r++) {
+        for (unsigned d = 0; d < ARRAY_SIZE(dens); d++) {
+            for (unsigned w = 1; w <= 2; w++) {     /* x8, x16 */
+                unsigned devices = 64 / (4 << w);
+                uint64_t size = (uint64_t)r * devices * (2 * GiB << d) / 8;
+
+                if (size > ram_size || size <= best_size) {
+                    continue;
+                }
+                best_size = size;
+                density = d;
+                width = w;
+                ranks = r;
+            }
+        }
     }
+    if (!best_size) {
+        return false;
+    }
+
+    memset(spd, 0, DDR4_SPD_SIZE);
+    spd[0] = 0x23;              /* 384 bytes used, 512 total */
+    spd[1] = 0x11;              /* SPD revision 1.1 */
+    spd[2] = 0x0c;              /* DDR4 SDRAM */
+    spd[3] = 0x02;              /* UDIMM */
+    /* bank groups (x8: 4, x16: 2), 4 banks per group, density */
+    spd[4] = (width == 1 ? 2 : 1) << 6 | (3 + density);
+    spd[5] = (dens[density].rows - 12) << 3 | 1; /* rows, 10 columns */
+    spd[11] = 0x03;             /* 1.2 V */
+    spd[12] = (ranks - 1) << 3 | width;
+    spd[13] = 0x03;             /* 64 bit bus, no ECC */
+    spd[17] = 0x00;             /* MTB 125 ps, FTB 1 ps */
+    spd[18] = 10;               /* tCKmin 1.25 ns (DDR4-1600) */
+    spd[19] = 13;               /* tCKmax 1.6 ns */
+    spd[124] = (uint8_t)-25;
+    spd[20] = 0x38;             /* CL 10, 11, 12 */
+    spd[24] = 110;              /* tAAmin 13.75 ns */
+    spd[25] = 110;              /* tRCDmin 13.75 ns */
+    spd[26] = 110;              /* tRPmin 13.75 ns */
+    spd[27] = 0x11;             /* upper nibbles of tRCmin and tRASmin */
+    spd[28] = 0x18;             /* tRASmin 35 ns */
+    spd[29] = 0x86;             /* tRCmin 48.75 ns */
+    stw_le_p(&spd[30], dens[density].trfc1);
+    stw_le_p(&spd[32], dens[density].trfc2);
+    stw_le_p(&spd[34], dens[density].trfc4);
+    spd[37] = 200;              /* tFAWmin 25 ns */
+    spd[38] = 40;               /* tRRD_Smin 5 ns */
+    spd[39] = 48;               /* tRRD_Lmin 6 ns */
+    spd[40] = 50;               /* tCCD_Lmin 6.25 ns */
+    spd[42] = 120;              /* tWRmin 15 ns */
+    spd[44] = 20;               /* tWTR_Smin 2.5 ns */
+    spd[45] = 60;               /* tWTR_Lmin 7.5 ns */
+
+    crc = ppce500_spd_crc16(spd, 126);
+    stw_le_p(&spd[126], crc);
+
+    spd[128] = 0x11;            /* module height 31 mm */
+    spd[129] = 0x11;            /* module thickness */
+    crc = ppce500_spd_crc16(&spd[128], 126);
+    stw_le_p(&spd[254], crc);
+
+    return true;
+}
+
+static I2CBus *ppce500_find_i2c_bus(QDevFdtContext *context, uint32_t addr)
+{
+    const void *fdt = context->fdt;
+    int node = -1;
 
     while ((node = fdt_node_offset_by_compatible(fdt, node, "fsl-i2c")) >= 0) {
         const struct fdt_property *reg = fdt_get_property(fdt, node, "reg",
                                                           NULL);
         DeviceState *dev;
-        I2CBus *bus;
 
-        /* The DIMM hangs off the second I2C controller of the Tabor. */
         if (!reg || be32_to_cpu(reg->len) < 8 ||
-            ldl_be_p(reg->data) != 0x3100) {
+            ldl_be_p(reg->data) != addr) {
             continue;
         }
-        dev = g_hash_table_lookup(context->device_map, GINT_TO_POINTER(node));
-        if (!dev) {
-            continue;
+        dev = qdev_fdt_find_device(context, node);
+        if (dev) {
+            return (I2CBus *)qdev_get_child_bus(dev, "i2c");
         }
-        bus = (I2CBus *)qdev_get_child_bus(dev, "i2c");
-        if (!bus) {
-            continue;
-        }
+    }
 
-        at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, SPD_SIZE, spd, SPD_SIZE);
+    return NULL;
+}
+
+static void ppce500_add_spd_eeprom(QDevFdtContext *context, void *opaque)
+{
+    MachineState *machine = opaque;
+    uint8_t spd[SPD_SIZE];
+    I2CBus *bus;
+
+    if (fdt_node_check_compatible(context->fdt, 0, "fsl,T1040D4RDB") == 0) {
+        bus = ppce500_find_i2c_bus(context, 0x118000);
+        if (bus && ppce500_build_spd_ddr4(spd, machine->ram_size)) {
+            at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, DDR4_SPD_SIZE, spd,
+                                  DDR4_SPD_SIZE);
+        }
         return;
+    }
+
+    /* The DIMM of the Tabor hangs off the second I2C controller. */
+    bus = ppce500_find_i2c_bus(context, 0x3100);
+    if (bus && ppce500_build_spd(spd, machine->ram_size)) {
+        at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, SPD_SIZE, spd, SPD_SIZE);
     }
 }
 
