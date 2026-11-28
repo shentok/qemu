@@ -644,8 +644,12 @@ static void ati_mm_write(void *opaque, hwaddr addr,
                                        (s->regs.crtc_gen_cntl & CRTC2_CUR_EN) != 0);
             }
         }
-        if ((val & (CRTC2_EXT_DISP_EN | CRTC2_EN)) !=
-            (s->regs.crtc_gen_cntl & (CRTC2_EXT_DISP_EN | CRTC2_EN))) {
+        /*
+         * The CRTC applies a new pixel width at once, and drivers may
+         * change it after enabling the CRTC.
+         */
+        if ((val ^ s->regs.crtc_gen_cntl) &
+            (CRTC2_EXT_DISP_EN | CRTC2_EN | CRTC_PIX_WIDTH_MASK)) {
             ati_vga_switch_mode(s);
         }
         break;
@@ -739,13 +743,21 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         s->regs.config_cntl = data;
         break;
     case CRTC_H_TOTAL_DISP:
-        s->regs.crtc_h_total_disp = data & 0x07ff07ff;
+        data &= 0x07ff07ff;
+        if (s->regs.crtc_h_total_disp != data) {
+            s->regs.crtc_h_total_disp = data;
+            ati_vga_switch_mode(s);
+        }
         break;
     case CRTC_H_SYNC_STRT_WID:
         s->regs.crtc_h_sync_strt_wid = data & 0x17bf1fff;
         break;
     case CRTC_V_TOTAL_DISP:
-        s->regs.crtc_v_total_disp = data & 0x0fff0fff;
+        data &= 0x0fff0fff;
+        if (s->regs.crtc_v_total_disp != data) {
+            s->regs.crtc_v_total_disp = data;
+            ati_vga_switch_mode(s);
+        }
         break;
     case CRTC_V_SYNC_STRT_WID:
         s->regs.crtc_v_sync_strt_wid = data & 0x9f0fff;
