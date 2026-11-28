@@ -83,6 +83,7 @@ ppc_ss.add(when: 'CONFIG_MPC8544DS', if_true: files('mpc8544ds.c'))
 ppc_ss.add(when: 'CONFIG_E500', if_true: files(
   'e500.c',
   'ppce500_ccsr.c',
+  'ppce500_ecm.c',
   'ppce500_l2cache.c',
   'ppce500_law.c',
   'ppce500_spin.c',
