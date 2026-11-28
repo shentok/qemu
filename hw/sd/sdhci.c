@@ -2197,6 +2197,10 @@ static const TypeInfo sdhci_types[] = {
         .parent = TYPE_FSL_ESDHC_BE,
     },
     {
+        .name = "fsl,t1040-esdhc",
+        .parent = TYPE_FSL_ESDHC_BE,
+    },
+    {
         .name = TYPE_FSL_ESDHC_LE,
         .parent = TYPE_SYSBUS_SDHCI,
         .instance_init = fsl_esdhc_le_init,
