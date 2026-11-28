@@ -168,6 +168,8 @@ ppce500_elbc_or_read(uint32_t index, uint32_t val, uint32_t mask) "or[%d] -> 0x%
 ppce500_elbc_or_write(uint32_t index, uint32_t val, uint32_t mask) "or[%d] <- 0x%08x (base address mask: 0x%08x)"
 ppce500_elbc_lbcr_read(uint32_t val) "lbcr -> 0x%08x"
 ppce500_elbc_lbcr_write(uint32_t val) "lbcr <- 0x%08x"
+ppce500_ifc_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
+ppce500_ifc_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
 
 # prep_systemio.c
 prep_systemio_read(uint32_t addr, uint32_t val) "read addr=0x%x val=0x%x"
