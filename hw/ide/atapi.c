@@ -210,7 +210,7 @@ static uint16_t atapi_byte_count_limit(IDEState *s)
     uint16_t bcl;
 
     bcl = s->lcyl | (s->hcyl << 8);
-    if (bcl == 0xffff) {
+    if (bcl == 0xffff || (bcl == 0 && s->zero_bcl_is_max)) {
         return 0xfffe;
     }
     return bcl;
