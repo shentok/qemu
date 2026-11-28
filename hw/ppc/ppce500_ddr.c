@@ -168,6 +168,9 @@ static void ppce500_ddr_revision_class_init(ObjectClass *klass,
  */
 static const PPCE500DDRRevision pq3_ddr_rev = { 0, 0 };
 
+/* Block revision 5.0, as on the T1040 */
+static const PPCE500DDRRevision qoriq_v5_ddr_rev = { 0x00020500, 0 };
+
 static const TypeInfo types[] = {
     {
         .name          = TYPE_E500_DDR,
@@ -195,6 +198,12 @@ static const TypeInfo types[] = {
         .parent        = TYPE_E500_DDR,
         .class_init    = ppce500_ddr_revision_class_init,
         .class_data    = &pq3_ddr_rev,
+    },
+    {
+        .name          = "fsl,qoriq-memory-controller-v5.0",
+        .parent        = TYPE_E500_DDR,
+        .class_init    = ppce500_ddr_revision_class_init,
+        .class_data    = &qoriq_v5_ddr_rev,
     },
 };
 
