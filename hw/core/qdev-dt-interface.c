@@ -653,7 +653,8 @@ void machine_fdt_populate(SysBusDevice *sbd, const void *fdt,
 {
     QDevFdtContext context = {
         .fdt = fdt,
-        .device_map = g_hash_table_new(NULL, NULL)
+        .device_map = g_hash_table_new(NULL, NULL),
+        .root = sbd,
     };
 
     qdev_fdt_populate_sysbus(sbd, 0, &context);

@@ -32,3 +32,7 @@ clock_set_mul_div(const char *clk, uint32_t oldmul, uint32_t mul, uint32_t olddi
 
 # cpu-common.c
 cpu_reset(int cpu_index) "%d"
+
+# simple-bus.c
+simple_bus_read(uint64_t addr, unsigned size) "unmodelled register 0x%" PRIx64 " read (size %u)"
+simple_bus_write(uint64_t addr, uint64_t val, unsigned size) "unmodelled register 0x%" PRIx64 " <- 0x%" PRIx64 " (size %u)"

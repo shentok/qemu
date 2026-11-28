@@ -15,10 +15,12 @@ DECLARE_CLASS_CHECKERS(DeviceDeviceTreeIfClass, DEVICE_DT_IF, TYPE_DEVICE_DT_IF)
  * QDevFdtContext:
  * @fdt: the device tree the devices are created from
  * @device_map: the device created for each node, keyed by node offset
+ * @root: the device whose first region is the address space of the root
  */
 struct QDevFdtContext {
     const void *fdt;
     GHashTable *device_map;
+    SysBusDevice *root;
 };
 typedef struct QDevFdtContext QDevFdtContext;
 
