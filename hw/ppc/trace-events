@@ -157,6 +157,10 @@ ppce500_law_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
 ppce500_law_ccsr_moved(uint64_t base) "CCSR at 0x%" PRIx64
 ppce500_law_boot_page(uint64_t base, uint64_t size, int enabled) "boot page at 0x%" PRIx64 " size 0x%" PRIx64 " enabled %d"
 
+# mirari_fpga.c
+mirari_fpga_read(uint64_t addr, unsigned len, uint64_t val) "[0x%03" PRIx64 "/%u] -> 0x%" PRIx64
+mirari_fpga_write(uint64_t addr, unsigned len, uint64_t val) "[0x%03" PRIx64 "/%u] <- 0x%" PRIx64
+
 # prep_systemio.c
 prep_systemio_read(uint32_t addr, uint32_t val) "read addr=0x%x val=0x%x"
 prep_systemio_write(uint32_t addr, uint32_t val) "write addr=0x%x val=0x%x"
