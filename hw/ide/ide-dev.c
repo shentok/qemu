@@ -220,6 +220,12 @@ static const TypeInfo ide_hd_info = {
 
 static const Property ide_cd_properties[] = {
     DEFINE_IDE_DEV_PROPERTIES(),
+    /*
+     * Hosts must not set a byte count limit of zero for ATAPI PIO commands
+     * that transfer data, and such commands are aborted.  Some drivers
+     * still do, relying on drives that take zero as the largest limit.
+     */
+    DEFINE_PROP_BOOL("zero-bcl-is-max", IDEDrive, dev.zero_bcl_is_max, false),
 };
 
 static void ide_cd_class_init(ObjectClass *klass, const void *data)
