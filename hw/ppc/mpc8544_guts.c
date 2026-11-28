@@ -85,10 +85,13 @@ REG32(GUTS_PORPLLSR, 0x00)
 
 /*
  * The clock ratios reported in PORPLLSR, as multiples of the system clock.
+ * Boards commonly run the SoCs from a 66.67 MHz system clock, giving the
+ * 400 MHz platform clock firmware reports.
  */
 #define MPC8544_GUTS_E500_RATIO       6
 #define MPC8544_GUTS_DDR_RATIO        12
 #define MPC8544_GUTS_PLAT_RATIO       6
+#define MPC8544_GUTS_SYSCLK_HZ        66666666
 
 /* QorIQ chassis 2 */
 #define DCFG_ADDR_BRRL                0x0e4
@@ -143,6 +146,8 @@ struct GutsClass {
 
     /* SVR of the SoC, used unless the svr property is set; 0 for none */
     uint32_t soc_svr;
+    /* Divider of the time base from the platform clock; 0 to keep it */
+    uint32_t tb_divider;
 };
 
 static uint32_t guts_svr(GutsState *s)
@@ -221,6 +226,22 @@ static void guts_initfn(Object *obj)
     sysbus_init_mmio(d, &s->iomem);
 }
 
+static void guts_realize(DeviceState *dev, Error **errp)
+{
+    GutsClass *k = E500_GUTS_GET_CLASS(dev);
+
+    /*
+     * The cores' time base runs at a fraction of the platform clock, which
+     * is what firmware and operating systems derive from the clock
+     * configuration.  Let the emulated time base tick at that rate, so that
+     * their delays and clocks are right.
+     */
+    if (k->tb_divider) {
+        ppce500_set_tb_freq((uint64_t)MPC8544_GUTS_SYSCLK_HZ *
+                            MPC8544_GUTS_PLAT_RATIO / k->tb_divider);
+    }
+}
+
 static void guts_reset_hold(Object *obj, ResetType type)
 {
     GutsState *s = E500_GUTS(obj);
@@ -242,8 +263,10 @@ static void guts_reset_hold(Object *obj, ResetType type)
 
 static void guts_class_init(ObjectClass *klass, const void *data)
 {
+    DeviceClass *dc = DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
+    dc->realize = guts_realize;
     rc->phases.hold = guts_reset_hold;
 }
 
@@ -379,11 +402,16 @@ static void mpc8544_guts_class_init(ObjectClass *klass, const void *data)
     device_class_set_props(dc, mpc8544_guts_properties);
 }
 
+/*
+ * The SoCs created from a device tree run their time base at an eighth of
+ * the platform clock.
+ */
 static void mpc8544_guts_soc_class_init(ObjectClass *klass, const void *data)
 {
     GutsClass *k = E500_GUTS_CLASS(klass);
 
     k->soc_svr = (uintptr_t)data;
+    k->tb_divider = 8;
 }
 
 /* QorIQ chassis 2 */

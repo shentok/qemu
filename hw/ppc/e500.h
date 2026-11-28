@@ -7,6 +7,9 @@
 
 #define PLATFORM_CLK_FREQ_HZ (400 * 1000 * 1000)
 
+/* Let the cores' time base and decrementer tick at freq */
+void ppce500_set_tb_freq(uint32_t freq);
+
 struct boot_info {
     uint32_t dt_base;
     uint32_t dt_size;
