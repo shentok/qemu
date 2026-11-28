@@ -97,6 +97,14 @@ typedef struct ATIVGARegs {
     uint32_t default_tile;
 } ATIVGARegs;
 
+/* State of the PM4 packet stream written to the command FIFO */
+typedef struct ATIPM4State {
+    uint32_t header;            /* header of the current packet */
+    uint32_t count;             /* data dwords left in the current packet */
+    uint32_t reg;               /* next register of a type 0 or 1 packet */
+    uint32_t n;                 /* data dwords of a type 3 packet so far */
+} ATIPM4State;
+
 typedef struct ATIHostDataState {
     bool active;
     uint32_t row;
@@ -125,6 +133,8 @@ struct ATIVGAState {
     MemoryRegion mm;
     ATIVGARegs regs;
     ATIHostDataState host_data;
+    uint32_t cp_csq_cntl;
+    ATIPM4State pm4;
 };
 
 const char *ati_reg_name(int num);
