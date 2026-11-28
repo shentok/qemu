@@ -17,10 +17,25 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
+/*
+ * The local bus controllers of the e500 SoCs connect flash and other
+ * devices through chip selects.  The chip select windows are laid out as
+ * the device tree describes them.  Firmware programs the same layout into
+ * the chip select registers, so the registers are kept as plain storage.
+ * After reset the core fetches from a boot window below 4 GiB, which the
+ * controller serves from chip select 0.
+ *
+ * The PQ3 SoCs have the enhanced local bus controller (eLBC), which serves
+ * all of chip select 0 as boot window.  The QorIQ SoCs have the integrated
+ * flash controller (IFC), which serves the top 8 MiB of chip select 0 until
+ * firmware moves the chip select to its final address.
+ */
+
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
 #include "hw/core/qdev-dt-interface.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/registerfields.h"
 #include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
@@ -28,27 +43,48 @@
 #include "system/memory.h"
 #include "trace.h"
 
-#define TYPE_E500_ELBC "fsl-elbc"
-OBJECT_DECLARE_SIMPLE_TYPE(PPCE500ELbcState, E500_ELBC)
+#define TYPE_FSL_LBC "fsl-lbc"
+OBJECT_DECLARE_TYPE(FslLbcState, FslLbcClass, FSL_LBC)
 
-typedef struct {
-    MemoryRegion mr;
-    uint32_t base;
-    uint32_t options;
-} ElbcChipSelect;
+#define FSL_LBC_NUM_CS     8
+#define FSL_LBC_MAX_IRQS   2
+#define IFC_REGS_SIZE       0x2000
 
-struct PPCE500ELbcState {
+struct FslLbcState {
     SysBusDevice parent;
 
+    bool boot_window;
+
+    MemoryRegion chip_selects[FSL_LBC_NUM_CS];
     MemoryRegion boot;
     MemoryRegion ops;
-    qemu_irq irqs[2];
-    ElbcChipSelect chip_selects[8];
+    qemu_irq irqs[FSL_LBC_MAX_IRQS];
 
-    uint32_t mcmr[3];
+    /* eLBC */
+    uint32_t br[FSL_LBC_NUM_CS];
+    uint32_t or[FSL_LBC_NUM_CS];
+    uint32_t mxmr[3];
+
+    /* IFC */
+    uint32_t ifc_regs[IFC_REGS_SIZE / 4];
 };
 
-#define MPC85XX_ELBC_SIZE 0x1000ULL
+struct FslLbcClass {
+    SysBusDeviceClass parent_class;
+
+    const MemoryRegionOps *ops;
+    const char *name;
+    uint64_t regs_size;
+    int num_irqs;
+    /* Size of the boot window at the top of chip select 0, 0 for all of it */
+    uint64_t boot_size;
+    int boot_priority;
+    void (*reset)(FslLbcState *s);
+};
+
+/* eLBC flavour */
+
+#define ELBC_SIZE   0x1000ULL
 
 #define ELBC_BR0 0x0
 #define ELBC_BR1 0x8
@@ -101,7 +137,7 @@ static const char *elbc_target_interface[] = {
 
 static uint64_t fsl_elbc_read(void *opaque, hwaddr addr, unsigned len)
 {
-    PPCE500ELbcState *s = opaque;
+    FslLbcState *s = opaque;
     uint64_t value = 0;
     size_t index;
 
@@ -119,7 +155,7 @@ static uint64_t fsl_elbc_read(void *opaque, hwaddr addr, unsigned len)
     case ELBC_BR6:
     case ELBC_BR7:
         index = (addr - ELBC_BR0) / (ELBC_BR1 - ELBC_BR0);
-        value = s->chip_selects[index].base;
+        value = s->br[index];
         trace_fsl_elbc_br_read(
                     index, value,
                     FIELD_EX32(value, ELBC_BR, BA) << 15,
@@ -136,7 +172,7 @@ static uint64_t fsl_elbc_read(void *opaque, hwaddr addr, unsigned len)
     case ELBC_OR6:
     case ELBC_OR7:
         index = (addr - ELBC_OR0) / (ELBC_OR1 - ELBC_OR0);
-        value = s->chip_selects[index].options;
+        value = s->or[index];
         trace_fsl_elbc_or_read(index, value,
                                FIELD_EX32(value, ELBC_OR, AM) << 15);
         break;
@@ -145,7 +181,7 @@ static uint64_t fsl_elbc_read(void *opaque, hwaddr addr, unsigned len)
     case ELBC_MBMR:
     case ELBC_MCMR:
         index = (addr - ELBC_MAMR) / (ELBC_MBMR - ELBC_MAMR);
-        value = s->mcmr[index]++;
+        value = s->mxmr[index]++;
         trace_fsl_elbc_read(addr, value, len);
         break;
 
@@ -163,7 +199,7 @@ static uint64_t fsl_elbc_read(void *opaque, hwaddr addr, unsigned len)
 static void fsl_elbc_write(void *opaque, hwaddr addr, uint64_t value,
                            unsigned len)
 {
-    PPCE500ELbcState *s = opaque;
+    FslLbcState *s = opaque;
     size_t index;
 
     switch (addr) {
@@ -180,7 +216,7 @@ static void fsl_elbc_write(void *opaque, hwaddr addr, uint64_t value,
     case ELBC_BR6:
     case ELBC_BR7:
         index = (addr - ELBC_BR0) / (ELBC_BR1 - ELBC_BR0);
-        s->chip_selects[index].base = value;
+        s->br[index] = value;
         trace_fsl_elbc_br_write(
                     index, value,
                     FIELD_EX32(value, ELBC_BR, BA) << 15,
@@ -197,7 +233,7 @@ static void fsl_elbc_write(void *opaque, hwaddr addr, uint64_t value,
     case ELBC_OR6:
     case ELBC_OR7:
         index = (addr - ELBC_OR0) / (ELBC_OR1 - ELBC_OR0);
-        s->chip_selects[index].options = value;
+        s->or[index] = value;
         trace_fsl_elbc_or_write(index, value,
                                 FIELD_EX32(value, ELBC_OR, AM) << 15);
         break;
@@ -206,7 +242,7 @@ static void fsl_elbc_write(void *opaque, hwaddr addr, uint64_t value,
     case ELBC_MBMR:
     case ELBC_MCMR:
         index = (addr - ELBC_MAMR) / (ELBC_MBMR - ELBC_MAMR);
-        s->mcmr[index] = value;
+        s->mxmr[index] = value;
         trace_fsl_elbc_write(addr, value, len);
         break;
 
@@ -227,102 +263,225 @@ static const MemoryRegionOps fsl_elbc_ops = {
     .valid.max_access_size = 4,
 };
 
-static void fsl_elbc_init(Object *obj)
+static void fsl_elbc_reset(FslLbcState *s)
 {
-    PPCE500ELbcState *s = E500_ELBC(obj);
-    SysBusDevice *sbd = SYS_BUS_DEVICE(s);
+    for (size_t i = 0; i < FSL_LBC_NUM_CS; i++) {
+        s->br[i] = (i != 0) ? 0 : 1 << R_ELBC_BR_PS_SHIFT |
+                                  0 << R_ELBC_BR_MSEL_SHIFT |
+                                  1 << R_ELBC_BR_V_SHIFT;
+        s->or[i] = (i != 0) ? 0 : 0xff7;
+    }
+}
 
-    for (int i = 0; i < ARRAY_SIZE(s->chip_selects); i++) {
-        memory_region_init(&s->chip_selects[i].mr, obj, "eLBC", 0);
+/* IFC flavour */
+
+#define IFC_REV             0x000
+#define IFC_REV_VALUE       0x01010000
+#define IFC_CSPR_EXT0       0x00c
+
+static uint64_t fsl_ifc_read(void *opaque, hwaddr addr, unsigned len)
+{
+    FslLbcState *s = opaque;
+    uint32_t value;
+
+    switch (addr) {
+    case IFC_REV:
+        value = IFC_REV_VALUE;
+        break;
+    default:
+        value = s->ifc_regs[addr / 4];
+        break;
     }
 
-    memory_region_init_io(&s->ops, obj, &fsl_elbc_ops, s,
-                          "e500 eLBC control registers", MPC85XX_ELBC_SIZE);
+    trace_fsl_ifc_read(addr, value);
 
-    qdev_init_gpio_out(DEVICE(s), s->irqs, ARRAY_SIZE(s->irqs));
-    for (int i = 0; i < ARRAY_SIZE(s->irqs); i++) {
+    return value;
+}
+
+static void fsl_ifc_write(void *opaque, hwaddr addr, uint64_t value,
+                          unsigned len)
+{
+    FslLbcState *s = opaque;
+
+    trace_fsl_ifc_write(addr, value);
+
+    if (addr != IFC_REV) {
+        s->ifc_regs[addr / 4] = value;
+    }
+
+    /*
+     * Chip select 0 answers in the boot window until firmware moves it to
+     * its final, 36 bit address.
+     */
+    if (addr == IFC_CSPR_EXT0 && memory_region_is_mapped(&s->boot)) {
+        memory_region_set_enabled(&s->boot, value == 0);
+    }
+}
+
+static const MemoryRegionOps fsl_ifc_ops = {
+    .read = fsl_ifc_read,
+    .write = fsl_ifc_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static void fsl_ifc_reset(FslLbcState *s)
+{
+    memset(s->ifc_regs, 0, sizeof(s->ifc_regs));
+}
+
+/* Common */
+
+static void fsl_lbc_init(Object *obj)
+{
+    FslLbcState *s = FSL_LBC(obj);
+    FslLbcClass *k = FSL_LBC_GET_CLASS(obj);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(s);
+
+    for (int i = 0; i < FSL_LBC_NUM_CS; i++) {
+        memory_region_init(&s->chip_selects[i], obj, "lbc-cs", 0);
+    }
+
+    memory_region_init_io(&s->ops, obj, k->ops, s, k->name, k->regs_size);
+
+    qdev_init_gpio_out(DEVICE(s), s->irqs, k->num_irqs);
+    for (int i = 0; i < k->num_irqs; i++) {
         sysbus_init_irq(sbd, &s->irqs[i]);
     }
 }
 
-static void fsl_elbc_handle_device_tree_node_pre(DeviceState *dev, int node,
-                                                 QDevFdtContext *context)
+static void fsl_lbc_handle_device_tree_node_pre(DeviceState *dev, int node,
+                                                QDevFdtContext *context)
 {
-    PPCE500ELbcState *s = E500_ELBC(dev);
+    FslLbcState *s = FSL_LBC(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(s);
     int num_ranges = qemu_fdt_get_num_ranges(context->fdt, node);
 
-    for (int i = 0; i < num_ranges; i++) {
-        sysbus_init_mmio(sbd, &s->chip_selects[i].mr);
+    for (int i = 0; i < MIN(num_ranges, FSL_LBC_NUM_CS); i++) {
+        sysbus_init_mmio(sbd, &s->chip_selects[i]);
     }
 
     sysbus_init_mmio(sbd, &s->ops);
 }
 
-static void fsl_elbc_handle_device_tree_node_post(DeviceState *dev, int node,
-                                                  QDevFdtContext *context)
+static void fsl_lbc_handle_device_tree_node_post(DeviceState *dev, int node,
+                                                 QDevFdtContext *context)
 {
-    PPCE500ELbcState *s = E500_ELBC(dev);
-    MemoryRegion *mr = &s->chip_selects[0].mr;
+    FslLbcState *s = FSL_LBC(dev);
+    FslLbcClass *k = FSL_LBC_GET_CLASS(dev);
+    MemoryRegion *mr = &s->chip_selects[0];
+    uint64_t size;
 
-    if (memory_region_present(mr, 0)) {
-        memory_region_init_alias(&s->boot, OBJECT(dev), "boot", mr, 0,
-                                 memory_region_size(mr));
-        memory_region_add_subregion_overlap(mr->container,
-                                    4 * GiB - memory_region_size(&s->boot),
-                                    &s->boot, -1);
+    if (!s->boot_window || !mr->container ||
+        !memory_region_present(mr, 0)) {
+        return;
+    }
+
+    /* The boot window ends at 4 GiB and is served by the top of CS0 */
+    size = memory_region_size(mr);
+    if (k->boot_size) {
+        size = MIN(size, k->boot_size);
+    }
+    memory_region_init_alias(&s->boot, OBJECT(dev), "lbc-boot", mr,
+                             memory_region_size(mr) - size, size);
+    memory_region_add_subregion_overlap(mr->container, 4 * GiB - size,
+                                        &s->boot, k->boot_priority);
+}
+
+static void fsl_lbc_reset_hold(Object *obj, ResetType type)
+{
+    FslLbcState *s = FSL_LBC(obj);
+    FslLbcClass *k = FSL_LBC_GET_CLASS(obj);
+
+    k->reset(s);
+    if (memory_region_is_mapped(&s->boot)) {
+        memory_region_set_enabled(&s->boot, true);
     }
 }
 
-static void fsl_elbc_reset_hold(Object *obj, ResetType type)
+/*
+ * The boot window is where e500 cores fetch their first instructions.
+ * Machines with other cores, such as the Layerscape SoCs with Arm cores,
+ * turn it off.
+ */
+static const Property fsl_lbc_properties[] = {
+    DEFINE_PROP_BOOL("boot-window", FslLbcState, boot_window, true),
+};
+
+static void fsl_lbc_class_init(ObjectClass *klass, const void *data)
 {
-    PPCE500ELbcState *s = E500_ELBC(obj);
-    size_t i;
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
 
-    for (i = 0; i < ARRAY_SIZE(s->chip_selects); i++) {
-        ElbcChipSelect *cs = &s->chip_selects[i];
-
-        cs->base = (i != 0) ? 0 : 1 << R_ELBC_BR_PS_SHIFT |
-                                  0 << R_ELBC_BR_MSEL_SHIFT |
-                                  1 << R_ELBC_BR_V_SHIFT;
-        cs->options = (i != 0) ? 0 : 0xff7;
-    }
+    dt->handle_device_tree_node_pre = fsl_lbc_handle_device_tree_node_pre;
+    dt->handle_device_tree_node_post = fsl_lbc_handle_device_tree_node_post;
+    rc->phases.hold = fsl_lbc_reset_hold;
+    device_class_set_props(dc, fsl_lbc_properties);
 }
 
 static void fsl_elbc_class_init(ObjectClass *klass, const void *data)
 {
-    ResettableClass *rc = RESETTABLE_CLASS(klass);
-    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
+    FslLbcClass *k = FSL_LBC_CLASS(klass);
 
-    dt->handle_device_tree_node_pre = fsl_elbc_handle_device_tree_node_pre;
-    dt->handle_device_tree_node_post = fsl_elbc_handle_device_tree_node_post;
+    k->ops = &fsl_elbc_ops;
+    k->name = "e500 eLBC control registers";
+    k->regs_size = ELBC_SIZE;
+    k->num_irqs = 2;
+    k->boot_size = 0;
+    k->boot_priority = -1;
+    k->reset = fsl_elbc_reset;
+}
 
-    rc->phases.hold = fsl_elbc_reset_hold;
+static void fsl_ifc_class_init(ObjectClass *klass, const void *data)
+{
+    FslLbcClass *k = FSL_LBC_CLASS(klass);
+
+    k->ops = &fsl_ifc_ops;
+    k->name = "e500 IFC control registers";
+    k->regs_size = IFC_REGS_SIZE;
+    k->num_irqs = 1;
+    k->boot_size = 8 * MiB;
+    k->boot_priority = 0;
+    k->reset = fsl_ifc_reset;
 }
 
 static const TypeInfo types[] = {
     {
-        .name          = TYPE_E500_ELBC,
+        .name          = TYPE_FSL_LBC,
         .parent        = TYPE_SYS_BUS_DEVICE,
-        .instance_size = sizeof(PPCE500ELbcState),
-        .instance_init = fsl_elbc_init,
-        .class_init    = fsl_elbc_class_init,
+        .instance_size = sizeof(FslLbcState),
+        .instance_init = fsl_lbc_init,
+        .class_size    = sizeof(FslLbcClass),
+        .class_init    = fsl_lbc_class_init,
+        .abstract      = true,
         .interfaces    = (InterfaceInfo[]) {
             { TYPE_DEVICE_DT_IF },
             { },
         },
     },
     {
+        .name          = "fsl-elbc",
+        .parent        = TYPE_FSL_LBC,
+        .class_init    = fsl_elbc_class_init,
+    },
+    {
         .name = "fsl,p1020-elbc",
-        .parent = TYPE_E500_ELBC,
+        .parent = "fsl-elbc",
     },
     {
         .name = "fsl,p1022-elbc",
-        .parent = TYPE_E500_ELBC,
+        .parent = "fsl-elbc",
     },
     {
         .name = "fsl,mpc8544-lbc",
-        .parent = TYPE_E500_ELBC,
+        .parent = "fsl-elbc",
+    },
+    {
+        .name          = "fsl,ifc",
+        .parent        = TYPE_FSL_LBC,
+        .class_init    = fsl_ifc_class_init,
     },
 };
 
