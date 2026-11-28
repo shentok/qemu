@@ -1367,8 +1367,15 @@ void ppce500_init(MachineState *machine)
         exit(EXIT_FAILURE);
     }
 
-    /* Register Memory */
-    memory_region_add_subregion(address_space_mem, 0, machine->ram);
+    /*
+     * Register Memory.  With a supplied device tree, RAM may be large enough
+     * to reach the windows the SoC decodes at reset (CCSR, boot window).
+     * Firmware only maps RAM there once it no longer needs those windows,
+     * so let every other region take precedence over RAM.
+     */
+    memory_region_add_subregion_overlap(address_space_mem, 0, machine->ram,
+                                        ppce500_populate_from_dtb(machine) ?
+                                        -1 : 0);
 
     /*
      * The ePAPR spin table releases the secondary cores.  Firmware of a
