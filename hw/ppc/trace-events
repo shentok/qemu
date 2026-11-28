@@ -159,6 +159,9 @@ ppce500_law_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 ppce500_law_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
 ppce500_law_ccsr_moved(uint64_t base) "CCSR at 0x%" PRIx64
 ppce500_law_boot_page(uint64_t base, uint64_t size, int enabled) "boot page at 0x%" PRIx64 " size 0x%" PRIx64 " enabled %d"
+ppce500_ecm_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
+ppce500_ecm_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+ppce500_ecm_release_core(int cpu) "releasing core %d"
 
 ppce500_elbc_read(uint32_t index, uint32_t val, uint8_t size) "[0x%" PRIx32 "] -> 0x%08x (size: 0x%" PRIu8 ")"
 ppce500_elbc_write(uint32_t index, uint32_t val, uint8_t size) "[0x%" PRIx32 "] <- 0x%08x (size: 0x%" PRIu8 ")"
