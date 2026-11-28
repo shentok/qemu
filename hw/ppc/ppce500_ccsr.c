@@ -64,6 +64,15 @@ static const TypeInfo ppce500_ccsr_types[] = {
         .name          = "fsl,mpc8544-immr",
         .parent        = TYPE_CCSR,
     },
+    {
+        /*
+         * QorIQ (CoreNet) device trees describe the CCSR as a plain
+         * simple-bus.  Treat any simple-bus as a container that populates
+         * its children and ignores accesses to unmodelled registers.
+         */
+        .name          = "simple-bus",
+        .parent        = TYPE_CCSR,
+    },
 };
 
 DEFINE_TYPES(ppce500_ccsr_types)
