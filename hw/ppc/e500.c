@@ -471,6 +471,29 @@ static void ppce500_fixup_etsec(void *fdt)
     }
 }
 
+/*
+ * Firmware fills in the input clock of the UARTs, and trees meant to be
+ * completed by firmware carry zero there.  Linux refuses to register a
+ * UART without a clock, which leaves a directly booted kernel without a
+ * console.  The emulated UART ignores the divisor, so any rate works.
+ */
+static void ppce500_fixup_serial(void *fdt, uint32_t freq)
+{
+    int node = -1;
+
+    while ((node = fdt_node_offset_by_compatible(fdt, node,
+                                                 "ns16550")) >= 0) {
+        const fdt32_t *clk;
+        int len;
+
+        clk = fdt_getprop(fdt, node, "clock-frequency", &len);
+        if (clk && len == sizeof(*clk) && fdt32_to_cpu(*clk)) {
+            continue;
+        }
+        fdt_setprop_u32(fdt, node, "clock-frequency", freq);
+    }
+}
+
 /* Whether the devices come from a supplied device tree */
 static bool ppce500_populate_from_dtb(MachineState *machine)
 {
@@ -580,6 +603,7 @@ static int ppce500_load_device_tree(PPCE500MachineState *pms,
         ppce500_fixup_cpus(fdt, clock_freq, tb_freq, pmc->bus_freq,
                            pmc->spin_base, smp_cpus);
         ppce500_fixup_etsec(fdt);
+        ppce500_fixup_serial(fdt, pmc->bus_freq);
 
         goto done;
     }
