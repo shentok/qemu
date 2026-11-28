@@ -511,3 +511,188 @@ Linux switches the console to the DIU framebuffer and shows the boot
 log and login prompt in the QEMU window (or over VNC at display
 ``:1``). Only the primary plane is emulated; the additional overlay
 planes registered by the driver are not rendered.
+
+A-EON Mirari (QorIQ T1042)
+==========================
+
+The Mirari is a QorIQ T1042 board that MorphOS supports.  The
+``ppce500`` machine emulates the T104x SoC when it is given the
+T1040D4RDB device tree from Linux (``t1040d4rdb.dtb``, built from
+``arch/powerpc/boot/dts/fsl/t1040d4rdb.dts``) and the e5500 CPU.  The
+board FPGA of the Mirari sits where the T1040D4RDB has its CPLD, so the
+same device tree describes a Mirari as well.
+
+Emulated devices
+----------------
+
+* Four e5500 cores (``-cpu e5500``; the machine takes the number of
+  cores from the device tree)
+* Device configuration, clocking, local access windows and DDR controller
+* Integrated flash controller with the NOR flash on chip select 0
+* Mirari board FPGA on chip select 3
+* Two DUARTs, I2C with the DDR4 SPD EEPROM and a DS1337 RTC
+* Four PCIe controllers, each with its root complex on bus 0
+* Two SATA controllers, USB, eSDHC
+
+Building the firmware
+---------------------
+
+The Mirari boots mainline-style U-Boot.  Build U-Boot for the
+T1042D4RDB from NOR flash, which is the closest mainline target, with a
+32-bit PowerPC cross compiler:
+
+.. code-block:: bash
+
+  $ make T1042D4RDB_defconfig
+  $ scripts/config --set-val SYS_MALLOC_F_LEN 0x800 \
+                   -d TOOLS_LIBCRYPTO -d TOOLS_KWBIMAGE -d TOOLS_MKEFICAPSULE
+  $ make olddefconfig
+  $ make CROSS_COMPILE=powerpc-linux-gnu-
+
+The larger early malloc pool is needed for the I2C bus on which U-Boot
+finds the DIMM's SPD.  The host tools that sign images need OpenSSL's
+ENGINE API, which recent OpenSSL builds lack, and the image does not
+need them, so they are disabled to avoid linker errors.  The core starts
+executing at the very end of the boot flash, so place ``u-boot.bin`` at
+the end of a 128 MiB NOR image:
+
+.. code-block:: bash
+
+  $ dd if=/dev/zero bs=1M count=128 | tr '\000' '\377' > nor.img
+  $ dd if=u-boot.bin of=nor.img bs=1 seek=$((128 * 1024 * 1024 - $(stat -c %s u-boot.bin))) conv=notrunc
+
+Running U-Boot
+--------------
+
+.. code-block:: bash
+
+  $ qemu-system-ppc64 -M ppce500 -cpu e5500 -m 4G \
+                      -dtb t1040d4rdb.dtb \
+                      -blockdev driver=file,filename=nor.img,node-name=nor \
+                      -object id=nor.0.0,drive=nor \
+                      -serial stdio
+
+The NOR flash is the device that the machine creates from the ``nor@0,0``
+node of the device tree, which QEMU names ``nor.0.0``.  ``-object``
+gives it the image as its backend, as it sets properties of the other
+devices from the device tree.  The machine boots from what the core
+fetches at its reset vector: the top of the NOR flash on chip select 0,
+so it starts U-Boot from the flash once the flash has a backend, and
+otherwise loads firmware or a kernel itself.  ``-drive if=pflash`` is not
+supported for machines described by a device tree.
+
+U-Boot sizes the memory from the SPD that QEMU synthesizes from ``-m``.
+Its DDR4 timing table only covers ranks of 4 GiB, so the machine needs at
+least ``-m 4G``.  U-Boot then reports the T1040 with its RCW, finds the
+four PCIe controllers as root complexes, releases the secondary cores and
+stops at the ``=>`` prompt.
+
+Booting from an SD card
+-----------------------
+
+U-Boot can boot from an SD card as well, through the pre-boot loader
+(PBL) of the SoC.  Build it from ``T1042D4RDB_SDCARD_defconfig`` with
+the same options as above, and write ``u-boot-with-spl-pbl.bin`` to
+sector 8 of a card image whose size is a power of two:
+
+.. code-block:: bash
+
+  $ truncate -s 64M sd.img
+  $ dd if=u-boot-with-spl-pbl.bin of=sd.img bs=512 seek=8 conv=notrunc
+
+.. code-block:: bash
+
+  $ qemu-system-ppc64 -M ppce500 -cpu e5500 -m 4G \
+                      -dtb t1040d4rdb.dtb \
+                      -drive id=sd,if=none,file=sd.img,format=raw \
+                      -device sd-card,drive=sd \
+                      -serial stdio
+
+As for the A1222, the card has to be the first drive that is not
+attached to a controller.  QEMU then plays the PBL: it takes the RCW from
+the card, which replaces the default one (the card's selects SerDes
+protocol 0x86), and executes the card's pre-boot initialization
+commands.  These set up the CoreNet platform cache as 256 KiB of SRAM
+and copy U-Boot's SPL there, which the core then starts.  The SPL
+initializes the memory, loads U-Boot from the card and starts it, and
+U-Boot keeps its environment on the card.  Booting MorphOS works from
+this U-Boot as well.
+
+Booting MorphOS
+---------------
+
+The MorphOS ISO holds a boot image for the Mirari, ``bootmirari.img``,
+an ELF file which U-Boot starts with ``bootelf``.  Extract it from the
+ISO, for example with ``bsdtar``:
+
+.. code-block:: bash
+
+  $ bsdtar xf morphos-3.21.iso bootmirari.img
+
+Load it with the generic loader, attach the ISO as CD drive to the first
+SATA controller, a Radeon to the first PCIe slot, and a keyboard and a
+tablet to the first USB controller of the SoC:
+
+.. code-block:: bash
+
+  $ qemu-system-ppc64 -M ppce500 -cpu e5500 -m 4G \
+                      -dtb t1040d4rdb.dtb \
+                      -blockdev driver=file,filename=nor.img,node-name=nor \
+                      -object id=nor.0.0,drive=nor \
+                      -device loader,file=bootmirari.img,addr=0x10000000,force-raw=on \
+                      -drive id=cd,if=none,file=morphos-3.21.iso,format=raw,media=cdrom,readonly=on \
+                      -device ide-cd,drive=cd,bus=ide.0,zero-bcl-is-max=on \
+                      -device ati-vga,model=rv100,guest_hwcursor=true,bus=pcie.ffe240000.1,addr=0 \
+                      -device usb-kbd,bus=usb.210000.0 \
+                      -device usb-tablet,bus=usb.210000.0 \
+                      -serial stdio
+
+At the U-Boot prompt start the boot image.  ``bootelf`` only loads an ELF
+file unless ``autostart`` is set:
+
+.. code-block:: bash
+
+  => setenv autostart yes
+  => bootelf -p 0x10000000
+
+``force-raw=on`` keeps the loader from loading the ELF file itself, so
+that U-Boot finds it unchanged at ``0x10000000``.
+
+The MorphOS SATA driver for the Mirari sends ATAPI commands with a byte
+count limit of zero, which the specification does not allow and which
+QEMU's CD drive rejects by default.  ``zero-bcl-is-max=on`` makes the
+drive take zero as the largest limit instead, as drives on real boards
+apparently do; without it, MorphOS does not find the CD.
+
+The PCIe root complexes are PCI to PCI bridges, so cards go onto their
+secondary buses, which are named after the controller:
+``pcie.ffe240000.1`` to ``pcie.ffe270000.1`` behind the controllers at
+``0xffe240000`` to ``0xffe270000``.  The first two controllers are the
+two PCIe slots of the Mirari, and MorphOS only uses them when the board
+FPGA reports the slots as populated, which it does by default.  The
+FPGA's ``version`` and ``status`` properties can be changed through the
+device ``cpld.3.0``, e.g. ``-object id=cpld.3.0,version=0x0102``.
+
+MorphOS logs its boot on the serial console.  It finds the SoC and the
+board FPGA, starts its kernel, detects the CD drive and mounts the CD
+as boot volume:
+
+.. code-block:: none
+
+  ABox 1.30 (2.7.2018) (C) 1999-2022 by Ralph Schmidt, Emmanuel Lesueur, ...
+  P50x0 SATA Driver@0: PIO Mode 4
+  P50x0 SATA Driver@0: UDMA Mode 5
+  ide.device@0: QEMU     QEMU DVD-ROM     <CDROM>
+  ide.device@0:  CDRom <CD001>,<MORPHOS > found, bootable
+  ide.device@0:  Mount <CD0>
+
+The Radeon driver then shows the MorphOS boot screen, which names the
+board and its memory, and switches to the desktop, where the "MorphOS
+Boot" window asks for the language and keymap.  MorphOS draws parts of
+its desktop with the 3D engine of the Radeon, of which ``ati-vga``
+renders what the desktop uses.  MorphOS takes its input from the
+keyboard and the tablet on the USB controller at ``0xffe210000``, whose
+bus QEMU names after its device tree node (``usb.210000.0``); the
+controller has a single port, so QEMU puts a hub in front of the second
+device.  The thermal manager reports every few seconds that it cannot read the ADT7461
+temperature sensor, which is not emulated.
