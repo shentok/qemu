@@ -80,3 +80,10 @@ elroy_pci_config_data_read(uint64_t addr, int size, uint64_t val) "addr 0x%"PRIx
 elroy_pci_config_data_write(uint64_t addr, int size, uint64_t val) "addr 0x%"PRIx64" size %d val 0x%"PRIx64
 iosapic_reg_write(uint64_t reg_select, int size, uint64_t val) "reg_select 0x%"PRIx64" size %d val 0x%"PRIx64
 iosapic_reg_read(uint64_t reg_select, int size, uint64_t val) "reg_select 0x%"PRIx64" size %d val 0x%"PRIx64
+
+# ppce500.c
+e500_pci_reg_read(uint64_t addr, uint32_t val) "[0x%03" PRIx64 "] -> 0x%08x"
+e500_pci_reg_write(uint64_t addr, uint64_t val) "[0x%03" PRIx64 "] <- 0x%08" PRIx64
+e500_pci_outbound_window(int idx, uint64_t cpu, uint64_t pci, uint64_t size, bool io) "outbound window %d: CPU 0x%" PRIx64 " -> PCI 0x%" PRIx64 " size 0x%" PRIx64 " io %d"
+e500_pci_inbound_window(int idx, uint64_t pci, uint64_t cpu, uint64_t size) "inbound window %d: PCI 0x%" PRIx64 " -> CPU 0x%" PRIx64 " size 0x%" PRIx64
+e500_pci_set_irq(int pin, int level) "INTx %d level %d"
