@@ -242,6 +242,19 @@ static void guts_realize(DeviceState *dev, Error **errp)
     }
 }
 
+/*
+ * The pre-boot loader latches the reset configuration word that it reads
+ * from the boot medium, which then shows in RCWSR.
+ */
+void ppce500_guts_load_rcw(unsigned int word, uint32_t value)
+{
+    Object *obj = object_resolve_type_unambiguous(TYPE_E500_GUTS, NULL);
+
+    if (obj && word < GUTS_NUM_RCWSR) {
+        E500_GUTS(obj)->rcwsr[word] = value;
+    }
+}
+
 static void guts_reset_hold(Object *obj, ResetType type)
 {
     GutsState *s = E500_GUTS(obj);
