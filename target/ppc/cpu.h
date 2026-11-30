@@ -1532,6 +1532,8 @@ struct ArchCPU {
     int32_t node_id; /* NUMA node this CPU belongs to */
     PPCHash64Options *hash64_opts;
     bool rtas_stopped_state;
+    /* Lines locked in the L1 data cache of e500 cores */
+    struct PPCE500L1Lock *l1_lock;
 
     /* Those resources are used only during code translation */
     /* opcode handlers */

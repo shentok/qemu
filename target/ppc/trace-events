@@ -36,3 +36,9 @@ ppc_excp_isi(uint64_t msr, uint64_t nip) "ISI exception: msr=0x%016" PRIx64 " ni
 ppc_excp_fp_ignore(void) "Ignore floating point exception"
 ppc_excp_inval(uint64_t nip) "Invalid instruction at 0x%" PRIx64
 ppc_excp_print(const char *excp) "%s exception"
+
+# e500_l1_lock.c
+ppc_e500_l1_lock(int cpu, uint64_t addr) "cpu %d 0x%" PRIx64
+ppc_e500_l1_unlock(int cpu, uint64_t addr) "cpu %d 0x%" PRIx64
+ppc_e500_l1_lock_map(int cpu, uint64_t base) "cpu %d page 0x%" PRIx64
+ppc_e500_l1_lock_unmap(int cpu, uint64_t base) "cpu %d page 0x%" PRIx64

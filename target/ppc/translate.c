@@ -1195,10 +1195,9 @@ void spr_read_thrm(DisasContext *ctx, int gprn, int sprn)
 #if !defined(CONFIG_USER_ONLY)
 void spr_write_e500_l1csr0(DisasContext *ctx, int sprn, int gprn)
 {
-    TCGv t0 = tcg_temp_new();
-
-    tcg_gen_andi_tl(t0, cpu_gpr[gprn], L1CSR0_DCE | L1CSR0_CPE);
-    gen_store_spr(sprn, t0);
+    gen_helper_store_e500_l1csr0(tcg_env, cpu_gpr[gprn]);
+    /* A lock flash clear may unmap locked lines */
+    ctx->base.is_jmp = DISAS_EXIT_UPDATE;
 }
 
 void spr_write_e500_l1csr1(DisasContext *ctx, int sprn, int gprn)
@@ -2891,7 +2890,6 @@ static void gen_dcbz(DisasContext *ctx)
 {
     TCGv tcgv_addr = tcg_temp_new();
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     gen_addr_reg_index(ctx, tcgv_addr);
 
 #ifdef TARGET_PPC64
@@ -2909,7 +2907,6 @@ static void gen_dcbzep(DisasContext *ctx)
 {
     TCGv tcgv_addr = tcg_temp_new();
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     gen_addr_reg_index(ctx, tcgv_addr);
     gen_helper_dcbz(tcg_env, tcgv_addr, tcg_constant_i32(PPC_TLB_EPID_STORE));
 }
@@ -3433,7 +3430,6 @@ static void gen_dcread(DisasContext *ctx)
     TCGv EA, val;
 
     CHK_SV(ctx);
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = tcg_temp_new();
     gen_addr_reg_index(ctx, EA);
     val = tcg_temp_new();
@@ -4204,6 +4200,14 @@ static bool trans_DCBLC(DisasContext *ctx, arg_X_th *a)
         !(ctx->insns_flags2 & PPC2_BOOKE206)) {
         return false;
     }
+#if !defined(CONFIG_USER_ONLY)
+    if (a->th == 0) {
+        gen_helper_dcblc(tcg_env, do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]),
+                         tcg_constant_i32(ctx->mem_idx));
+        /* Unlocking may unmap the lines */
+        ctx->base.is_jmp = DISAS_EXIT_UPDATE;
+    }
+#endif
     return true;
 }
 
@@ -4222,6 +4226,17 @@ static bool trans_DCBTLS(DisasContext *ctx, arg_X_th *a)
         !(ctx->insns_flags2 & PPC2_BOOKE206)) {
         return false;
     }
+
+#if !defined(CONFIG_USER_ONLY)
+    /* Lines of the L1 data cache */
+    if (a->th == 0) {
+        gen_helper_dcbtls(tcg_env, do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]),
+                          tcg_constant_i32(ctx->mem_idx));
+        /* Locking may map the lines */
+        ctx->base.is_jmp = DISAS_EXIT_UPDATE;
+        return true;
+    }
+#endif
 
     gen_load_spr(t0, SPR_Exxx_L1CSR0);
     tcg_gen_ori_tl(t0, t0, L1CSR0_CUL);
@@ -4274,7 +4289,6 @@ static bool trans_DCBF(DisasContext *ctx, arg_X_l *a)
         return true;
     }
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
     gen_qemu_ld8u(ctx, EA, EA);
 
@@ -4287,7 +4301,6 @@ static bool trans_DCBST(DisasContext *ctx, arg_X_ea *a)
 
     REQUIRE_INSNS_FLAGS(ctx, CACHE);
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
     gen_qemu_ld8u(ctx, EA, EA);
 
@@ -4302,7 +4315,6 @@ static bool trans_DCBFEP(DisasContext *ctx, arg_X_ea *a)
 
     REQUIRE_SV(ctx);
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
 
     tcg_gen_qemu_ld_tl(EA, EA, PPC_TLB_EPID_LOAD, DEF_MEMOP(MO_UB));
@@ -4316,7 +4328,6 @@ static bool trans_DCBSTEP(DisasContext *ctx, arg_X_ea *a)
 
     REQUIRE_INSNS_FLAGS2(ctx, BOOKE206);
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
 
     tcg_gen_qemu_ld_tl(EA, EA, PPC_TLB_EPID_LOAD, DEF_MEMOP(MO_UB));
@@ -4336,7 +4347,6 @@ static bool trans_DCBI(DisasContext *ctx, arg_X_ea *a)
 
     REQUIRE_SV(ctx);
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
     val = tcg_temp_new();
 
@@ -4353,7 +4363,6 @@ static bool trans_ICBI(DisasContext *ctx, arg_X_ea *a)
 
     REQUIRE_INSNS_FLAGS(ctx, CACHE_ICBI);
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
 
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
     gen_helper_ICBI(tcg_env, EA);
@@ -4368,7 +4377,6 @@ static bool trans_ICBIEP(DisasContext *ctx, arg_X_ea *a)
     REQUIRE_INSNS_FLAGS2(ctx, BOOKE206);
     REQUIRE_SV(ctx);
 
-    gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
 
     gen_helper_ICBIEP(tcg_env, EA);
