@@ -255,6 +255,12 @@ struct EHCIState {
     MemoryRegion mem_ports;
     int companion_count;
     bool companion_enable;
+    /*
+     * The root ports serve low and full speed devices themselves through
+     * an embedded transaction translator, instead of handing them to
+     * companion controllers.
+     */
+    bool embedded_tt;
     uint16_t capsbase;
     uint16_t opregbase;
     uint16_t portscbase;
