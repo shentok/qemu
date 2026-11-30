@@ -734,6 +734,19 @@ static void ehci_queues_rip_all(EHCIState *ehci, int async)
 
 /* Attach or detach a device on root hub */
 
+/* The port speed a controller with an embedded TT reports for @dev */
+static uint32_t ehci_port_speed(USBDevice *dev)
+{
+    switch (dev->speed) {
+    case USB_SPEED_LOW:
+        return PORTSC_PSPD_LOW;
+    case USB_SPEED_FULL:
+        return PORTSC_PSPD_FULL;
+    default:
+        return PORTSC_PSPD_HIGH;
+    }
+}
+
 static void ehci_attach(USBPort *port)
 {
     EHCIState *s = port->opaque;
@@ -751,6 +764,9 @@ static void ehci_attach(USBPort *port)
 
     *portsc |= PORTSC_CONNECT;
     *portsc |= PORTSC_CSC;
+    if (s->embedded_tt) {
+        *portsc = (*portsc & ~PORTSC_PSPD) | ehci_port_speed(port->dev);
+    }
 
     ehci_raise_irq(s, USBSTS_PCD);
 }
@@ -778,7 +794,7 @@ static void ehci_detach(USBPort *port)
     ehci_queues_rip_device(s, port->dev, 0);
     ehci_queues_rip_device(s, port->dev, 1);
 
-    *portsc &= ~(PORTSC_CONNECT | PORTSC_PED | PORTSC_SUSPEND);
+    *portsc &= ~(PORTSC_CONNECT | PORTSC_PED | PORTSC_SUSPEND | PORTSC_PSPD);
     *portsc |= PORTSC_CSC;
 
     ehci_raise_irq(s, USBSTS_PCD);
@@ -1043,9 +1059,12 @@ static void ehci_port_write(void *ptr, hwaddr addr,
 
         /*
          *  Table 2.16 Set the enable bit(and enable bit change) to indicate
-         *  to SW that this port has a high speed device attached
+         *  to SW that this port has a high speed device attached.  With an
+         *  embedded transaction translator, the port serves devices of all
+         *  speeds.
          */
-        if (dev && dev->attached && (dev->speedmask & USB_SPEED_MASK_HIGH)) {
+        if (dev && dev->attached &&
+            (s->embedded_tt || (dev->speedmask & USB_SPEED_MASK_HIGH))) {
             val |= PORTSC_PED;
         }
     }
@@ -2638,7 +2657,9 @@ void usb_ehci_realize(EHCIState *s, DeviceState *dev, Error **errp)
                 &ehci_bus_ops_companion : &ehci_bus_ops_standalone, dev);
     for (i = 0; i < s->portnr; i++) {
         usb_register_port(&s->bus, &s->ports[i], s, i, &ehci_port_ops,
-                          USB_SPEED_MASK_HIGH);
+                          USB_SPEED_MASK_HIGH |
+                          (s->embedded_tt ? USB_SPEED_MASK_LOW |
+                                            USB_SPEED_MASK_FULL : 0));
         s->ports[i].dev = 0;
     }
 

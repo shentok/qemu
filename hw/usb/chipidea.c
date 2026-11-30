@@ -95,6 +95,9 @@ static void chipidea_init(Object *obj)
     ChipideaState *ci = CHIPIDEA(obj);
     int i;
 
+    /* The host controller has an embedded transaction translator */
+    ehci->embedded_tt = true;
+
     for (i = 0; i < ARRAY_SIZE(ci->iomem); i++) {
         const struct {
             const char *name;
