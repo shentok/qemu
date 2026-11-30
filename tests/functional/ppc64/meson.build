@@ -8,6 +8,7 @@ test_ppc64_timeouts = {
   'powernv' : 480,
   'pseries' : 480,
   'replay' : 210,
+  'tabor' : 3600,
   'tuxrun' : 420,
 }
 
@@ -26,5 +27,6 @@ tests_ppc64_system_thorough = [
   'pseries',
   'replay',
   'reverse_debug',
+  'tabor',
   'tuxrun',
 ]
