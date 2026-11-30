@@ -14,42 +14,51 @@
  * (at your option) any later version.
  */
 
+/*
+ * The controllers present a host bridge function on their bus.  They
+ * translate CPU accesses to the bus and bus master accesses to memory
+ * through their address translation and mapping unit (ATMU) windows, and
+ * map the CCSR into PCI memory space through BAR0 of their function
+ * (PCICSRBAR), where bus masters reach the message registers of the
+ * interrupt controller.
+ */
+
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-dt-interface.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_bus.h"
+#include "hw/pci/pci_bridge.h"
 #include "hw/pci/pci_host.h"
 #include "hw/pci-host/ppce500.h"
 #include "qom/object.h"
+#include "trace.h"
 
-#ifdef DEBUG_PCI
-#define pci_debug(fmt, ...) fprintf(stderr, fmt, ## __VA_ARGS__)
-#else
-#define pci_debug(fmt, ...)
-#endif
 
 #define PCIE500_CFGADDR       0x0
 #define PCIE500_CFGDATA       0x4
+#define PCIE500_CTRL_BASE     0x8
 #define PCIE500_REG_BASE      0xC00
 #define PCIE500_ALL_SIZE      0x1000
+#define PCIE500_CTRL_SIZE     (PCIE500_REG_BASE - PCIE500_CTRL_BASE)
 #define PCIE500_REG_SIZE      (PCIE500_ALL_SIZE - PCIE500_REG_BASE)
 
 #define PCIE500_PCI_IOLEN     0x10000ULL
 
-#define PPCE500_PCI_CONFIG_ADDR         0x0
-#define PPCE500_PCI_CONFIG_DATA         0x4
-#define PPCE500_PCI_INTACK              0x8
+/* Controller registers, relative to the start of the block */
+#define PCIE500_BLOCK_REV1              0xbf8
+#define PCIE500_BLOCK_REV2              0xbfc
 
-#define PPCE500_PCI_OW1                 (0xC20 - PCIE500_REG_BASE)
-#define PPCE500_PCI_OW2                 (0xC40 - PCIE500_REG_BASE)
-#define PPCE500_PCI_OW3                 (0xC60 - PCIE500_REG_BASE)
-#define PPCE500_PCI_OW4                 (0xC80 - PCIE500_REG_BASE)
-#define PPCE500_PCI_IW3                 (0xDA0 - PCIE500_REG_BASE)
-#define PPCE500_PCI_IW2                 (0xDC0 - PCIE500_REG_BASE)
-#define PPCE500_PCI_IW1                 (0xDE0 - PCIE500_REG_BASE)
+/* ATMU windows, relative to PCIE500_REG_BASE */
+#define PPCE500_PCI_OW_END              (0xCA0 - PCIE500_REG_BASE)
+#define PPCE500_PCI_IMSIW               (0xD00 - PCIE500_REG_BASE)
+#define PPCE500_PCI_IW0                 (0xD80 - PCIE500_REG_BASE)
+#define PPCE500_PCI_IW_END              (0xE00 - PCIE500_REG_BASE)
+#define PPCE500_PCI_WIN_SIZE            0x20
 
 #define PPCE500_PCI_GASKET_TIMR         (0xE20 - PCIE500_REG_BASE)
 
@@ -63,8 +72,13 @@
 #define PCI_PIWBEAR             0xC
 #define PCI_PIWAR               0x10
 
+/*
+ * Outbound window 0 is the default window, which translates what misses
+ * the other windows.  Inbound windows are numbered as Linux does: window
+ * 0 is at the lowest address.
+ */
 #define PPCE500_PCI_NR_POBS     5
-#define PPCE500_PCI_NR_PIBS     3
+#define PPCE500_PCI_NR_PIBS     4
 
 #define PIWAR_EN                0x80000000      /* Enable */
 #define PIWAR_PF                0x20000000      /* prefetch */
@@ -72,6 +86,12 @@
 #define PIWAR_READ_SNOOP        0x00050000
 #define PIWAR_WRITE_SNOOP       0x00005000
 #define PIWAR_SZ_MASK           0x0000003f
+
+/* Read transaction type of an outbound window: I/O or memory */
+#define POWAR_RTT_MASK          0x000f0000
+#define POWAR_RTT_IO            0x00080000
+
+#define TYPE_PPC_E500_PCI_BRIDGE "e500-host-bridge"
 
 struct  pci_outbound {
     uint32_t potar;
@@ -90,8 +110,7 @@ struct pci_inbound {
 };
 
 #define TYPE_PPC_E500_PCI_HOST_BRIDGE "e500-pcihost"
-
-OBJECT_DECLARE_SIMPLE_TYPE(PPCE500PCIState, PPC_E500_PCI_HOST_BRIDGE)
+OBJECT_DECLARE_TYPE(PPCE500PCIState, PPCE500PCIClass, PPC_E500_PCI_HOST_BRIDGE)
 
 struct PPCE500PCIState {
     PCIHostState parent_obj;
@@ -102,7 +121,9 @@ struct PPCE500PCIState {
     MemoryRegion csrbar;
     struct pci_outbound pob[PPCE500_PCI_NR_POBS];
     struct pci_inbound pib[PPCE500_PCI_NR_PIBS];
+    struct pci_inbound pmit;
     uint32_t gasket_time;
+    uint32_t ctrl[PCIE500_CTRL_SIZE / 4];
     qemu_irq irq[PCI_NUM_PINS];
     uint32_t irq_num[PCI_NUM_PINS];
     uint32_t first_slot;
@@ -111,30 +132,93 @@ struct PPCE500PCIState {
     MemoryRegion bm;
     /* mmio maps */
     MemoryRegion container;
+    MemoryRegion ctrlmem;
     MemoryRegion iomem;
     MemoryRegion pio;
     MemoryRegion busmem;
 };
 
-#define TYPE_PPC_E500_PCI_BRIDGE "e500-host-bridge"
+struct PPCE500PCIClass {
+    PCIHostBridgeClass parent_class;
 
+    /* IP block revision registers, 0 where unknown */
+    uint32_t block_rev1;
+    uint32_t block_rev2;
+};
+
+/* Controller registers, besides configuration access and the ATMU */
+
+static uint64_t e500_pci_ctrl_read(void *opaque, hwaddr addr, unsigned size)
+{
+    PPCE500PCIState *s = opaque;
+    PPCE500PCIClass *k = PPC_E500_PCI_HOST_BRIDGE_GET_CLASS(s);
+    hwaddr reg = addr + PCIE500_CTRL_BASE;
+    uint32_t value;
+
+    switch (reg) {
+    case PCIE500_BLOCK_REV1:
+        value = k->block_rev1;
+        break;
+    case PCIE500_BLOCK_REV2:
+        value = k->block_rev2;
+        break;
+    default:
+        value = s->ctrl[addr / 4];
+        break;
+    }
+
+    trace_e500_pci_reg_read(reg, value);
+    return value;
+}
+
+static void e500_pci_ctrl_write(void *opaque, hwaddr addr, uint64_t value,
+                                unsigned size)
+{
+    PPCE500PCIState *s = opaque;
+    hwaddr reg = addr + PCIE500_CTRL_BASE;
+
+    trace_e500_pci_reg_write(reg, value);
+
+    if (reg != PCIE500_BLOCK_REV1 && reg != PCIE500_BLOCK_REV2) {
+        s->ctrl[addr / 4] = value;
+    }
+}
+
+static const MemoryRegionOps e500_pci_ctrl_ops = {
+    .read = e500_pci_ctrl_read,
+    .write = e500_pci_ctrl_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+/* ATMU */
+
+static struct pci_inbound *e500_pci_inbound(PPCE500PCIState *pci, hwaddr win,
+                                            int *idx)
+{
+    if (win == PPCE500_PCI_IMSIW) {
+        *idx = -1;
+        return &pci->pmit;
+    }
+    if (win >= PPCE500_PCI_IW0 && win < PPCE500_PCI_IW_END) {
+        *idx = (win - PPCE500_PCI_IW0) / PPCE500_PCI_WIN_SIZE;
+        return &pci->pib[*idx];
+    }
+    return NULL;
+}
 
 static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
                               unsigned size)
 {
     PPCE500PCIState *pci = opaque;
-    unsigned long win;
-    uint32_t value = 0;
+    hwaddr win = addr & ~(hwaddr)(PPCE500_PCI_WIN_SIZE - 1);
     int idx;
+    struct pci_inbound *pib = e500_pci_inbound(pci, win, &idx);
+    uint32_t value = 0;
 
-    win = addr & 0xfe0;
-
-    switch (win) {
-    case PPCE500_PCI_OW1:
-    case PPCE500_PCI_OW2:
-    case PPCE500_PCI_OW3:
-    case PPCE500_PCI_OW4:
-        idx = (addr >> 5) & 0x7;
+    if (win < PPCE500_PCI_OW_END) {
+        idx = win / PPCE500_PCI_WIN_SIZE;
         switch (addr & 0x1F) {
         case PCI_POTAR:
             value = pci->pob[idx].potar;
@@ -151,40 +235,28 @@ static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
         default:
             break;
         }
-        break;
-
-    case PPCE500_PCI_IW3:
-    case PPCE500_PCI_IW2:
-    case PPCE500_PCI_IW1:
-        idx = ((addr >> 5) & 0x3) - 1;
+    } else if (pib) {
         switch (addr & 0x1F) {
         case PCI_PITAR:
-            value = pci->pib[idx].pitar;
+            value = pib->pitar;
             break;
         case PCI_PIWBAR:
-            value = pci->pib[idx].piwbar;
+            value = pib->piwbar;
             break;
         case PCI_PIWBEAR:
-            value = pci->pib[idx].piwbear;
+            value = pib->piwbear;
             break;
         case PCI_PIWAR:
-            value = pci->pib[idx].piwar;
+            value = pib->piwar;
             break;
         default:
             break;
-        };
-        break;
-
-    case PPCE500_PCI_GASKET_TIMR:
+        }
+    } else if (addr == PPCE500_PCI_GASKET_TIMR) {
         value = pci->gasket_time;
-        break;
-
-    default:
-        break;
     }
 
-    pci_debug("%s: win:%lx(addr:" HWADDR_FMT_plx ") -> value:%x\n", __func__,
-              win, addr, value);
+    trace_e500_pci_reg_read(addr + PCIE500_REG_BASE, value);
     return value;
 }
 
@@ -192,7 +264,8 @@ static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
 static void e500_update_piw(PPCE500PCIState *pci, int idx)
 {
     uint64_t tar = ((uint64_t)pci->pib[idx].pitar) << 12;
-    uint64_t wbar = ((uint64_t)pci->pib[idx].piwbar) << 12;
+    uint64_t wbar = deposit64((uint64_t)pci->pib[idx].piwbar << 12, 44, 20,
+                              pci->pib[idx].piwbear);
     uint64_t war = pci->pib[idx].piwar;
     uint64_t size = 2ULL << (war & PIWAR_SZ_MASK);
     MemoryRegion *address_space_mem = get_system_memory();
@@ -217,17 +290,23 @@ static void e500_update_piw(PPCE500PCIState *pci, int idx)
     memory_region_add_subregion_overlap(bm, wbar, mem, -1);
     g_free(name);
 
-    pci_debug("%s: Added window of size=%#lx from PCI=%#lx to CPU=%#lx\n",
-              __func__, size, wbar, tar);
+    trace_e500_pci_inbound_window(idx, wbar, tar, size);
 }
 
-/* BAR mapping */
+/*
+ * BAR mapping.  The read transaction type of a window tells whether it
+ * reaches the I/O or the memory space of the bus.  The default window,
+ * window 0, translates what misses all others and has no base address, so
+ * it is not mapped.
+ */
 static void e500_update_pow(PPCE500PCIState *pci, int idx)
 {
-    uint64_t tar = ((uint64_t)pci->pob[idx].potar) << 12;
+    uint64_t tar = deposit64((uint64_t)pci->pob[idx].potar << 12, 44, 20,
+                             pci->pob[idx].potear);
     uint64_t wbar = ((uint64_t)pci->pob[idx].powbar) << 12;
     uint64_t war = pci->pob[idx].powar;
     uint64_t size = 2ULL << (war & PIWAR_SZ_MASK);
+    bool io = (war & POWAR_RTT_MASK) == POWAR_RTT_IO;
     MemoryRegion *mem = &pci->pob[idx].mem;
     MemoryRegion *address_space_mem = get_system_memory();
     char *name;
@@ -238,94 +317,73 @@ static void e500_update_pow(PPCE500PCIState *pci, int idx)
         object_unparent(OBJECT(mem));
     }
 
-    if (!(war & PIWAR_EN)) {
+    if (idx == 0 || !(war & PIWAR_EN)) {
         /* Not enabled, nothing to do */
         return;
     }
 
     name = g_strdup_printf("PCI Outbound Window %d", idx);
-    memory_region_init_alias(mem, OBJECT(pci), name, &pci->busmem, tar,
-                             size);
+    memory_region_init_alias(mem, OBJECT(pci), name,
+                             io ? &pci->pio : &pci->busmem, tar, size);
     memory_region_add_subregion(address_space_mem, wbar, mem);
     g_free(name);
 
-    pci_debug("%s: Added window of size=%#lx from CPU=%#lx to PCI=%#lx\n",
-              __func__, size, wbar, tar);
+    trace_e500_pci_outbound_window(idx, wbar, tar, size, io);
 }
 
 static void pci_reg_write4(void *opaque, hwaddr addr,
                            uint64_t value, unsigned size)
 {
     PPCE500PCIState *pci = opaque;
-    unsigned long win;
+    hwaddr win = addr & ~(hwaddr)(PPCE500_PCI_WIN_SIZE - 1);
     int idx;
+    struct pci_inbound *pib = e500_pci_inbound(pci, win, &idx);
 
-    win = addr & 0xfe0;
+    trace_e500_pci_reg_write(addr + PCIE500_REG_BASE, value);
 
-    pci_debug("%s: value:%x -> win:%lx(addr:" HWADDR_FMT_plx ")\n",
-              __func__, (unsigned)value, win, addr);
-
-    switch (win) {
-    case PPCE500_PCI_OW1:
-    case PPCE500_PCI_OW2:
-    case PPCE500_PCI_OW3:
-    case PPCE500_PCI_OW4:
-        idx = (addr >> 5) & 0x7;
+    if (win < PPCE500_PCI_OW_END) {
+        idx = win / PPCE500_PCI_WIN_SIZE;
         switch (addr & 0x1F) {
         case PCI_POTAR:
             pci->pob[idx].potar = value;
-            e500_update_pow(pci, idx);
             break;
         case PCI_POTEAR:
             pci->pob[idx].potear = value;
-            e500_update_pow(pci, idx);
             break;
         case PCI_POWBAR:
             pci->pob[idx].powbar = value;
-            e500_update_pow(pci, idx);
             break;
         case PCI_POWAR:
             pci->pob[idx].powar = value;
-            e500_update_pow(pci, idx);
             break;
         default:
-            break;
-        };
-        break;
-
-    case PPCE500_PCI_IW3:
-    case PPCE500_PCI_IW2:
-    case PPCE500_PCI_IW1:
-        idx = ((addr >> 5) & 0x3) - 1;
+            return;
+        }
+        e500_update_pow(pci, idx);
+    } else if (pib) {
         switch (addr & 0x1F) {
         case PCI_PITAR:
-            pci->pib[idx].pitar = value;
-            e500_update_piw(pci, idx);
+            pib->pitar = value;
             break;
         case PCI_PIWBAR:
-            pci->pib[idx].piwbar = value;
-            e500_update_piw(pci, idx);
+            pib->piwbar = value;
             break;
         case PCI_PIWBEAR:
-            pci->pib[idx].piwbear = value;
-            e500_update_piw(pci, idx);
+            pib->piwbear = value;
             break;
         case PCI_PIWAR:
-            pci->pib[idx].piwar = value;
-            e500_update_piw(pci, idx);
+            pib->piwar = value;
             break;
         default:
-            break;
-        };
-        break;
-
-    case PPCE500_PCI_GASKET_TIMR:
+            return;
+        }
+        /* The inbound MSI window is kept as plain storage */
+        if (idx >= 0) {
+            e500_update_piw(pci, idx);
+        }
+    } else if (addr == PPCE500_PCI_GASKET_TIMR) {
         pci->gasket_time = value;
-        break;
-
-    default:
-        break;
-    };
+    }
 }
 
 static const MemoryRegionOps e500_pci_reg_ops = {
@@ -334,27 +392,19 @@ static const MemoryRegionOps e500_pci_reg_ops = {
     .endianness = DEVICE_BIG_ENDIAN,
 };
 
+/* INTx */
+
 static int mpc85xx_pci_map_irq(PCIDevice *pci_dev, int pin)
 {
-    int devno = PCI_SLOT(pci_dev->devfn);
-    int ret;
-
-    ret = ppce500_pci_map_irq_slot(devno, pin);
-
-    pci_debug("%s: devfn %x irq %d -> %d  devno:%x\n", __func__,
-           pci_dev->devfn, pin, ret, devno);
-
-    return ret;
+    return ppce500_pci_map_irq_slot(PCI_SLOT(pci_dev->devfn), pin);
 }
 
 static void mpc85xx_pci_set_irq(void *opaque, int pin, int level)
 {
     PPCE500PCIState *s = opaque;
-    qemu_irq *pic = s->irq;
 
-    pci_debug("%s: PCI irq %d, level:%d\n", __func__, pin , level);
-
-    qemu_set_irq(pic[pin], level);
+    trace_e500_pci_set_irq(pin, level);
+    qemu_set_irq(s->irq[pin], level);
 }
 
 static PCIINTxRoute e500_route_intx_pin_to_irq(void *opaque, int pin)
@@ -365,14 +415,13 @@ static PCIINTxRoute e500_route_intx_pin_to_irq(void *opaque, int pin)
     route.mode = PCI_INTX_ENABLED;
     route.irq = s->irq_num[pin];
 
-    pci_debug("%s: PCI irq-pin = %d, irq_num= %d\n", __func__, pin, route.irq);
     return route;
 }
 
 static const VMStateDescription vmstate_pci_outbound = {
     .name = "pci_outbound",
-    .version_id = 0,
-    .minimum_version_id = 0,
+    .version_id = 1,
+    .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(potar, struct pci_outbound),
         VMSTATE_UINT32(potear, struct pci_outbound),
@@ -384,8 +433,8 @@ static const VMStateDescription vmstate_pci_outbound = {
 
 static const VMStateDescription vmstate_pci_inbound = {
     .name = "pci_inbound",
-    .version_id = 0,
-    .minimum_version_id = 0,
+    .version_id = 1,
+    .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(pitar, struct pci_inbound),
         VMSTATE_UINT32(piwbar, struct pci_inbound),
@@ -395,25 +444,41 @@ static const VMStateDescription vmstate_pci_inbound = {
     }
 };
 
+static int e500_pci_post_load(void *opaque, int version_id)
+{
+    PPCE500PCIState *s = opaque;
+
+    for (int i = 0; i < PPCE500_PCI_NR_POBS; i++) {
+        e500_update_pow(s, i);
+    }
+    for (int i = 0; i < PPCE500_PCI_NR_PIBS; i++) {
+        e500_update_piw(s, i);
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate_ppce500_pci = {
     .name = "ppce500_pci",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
+    .post_load = e500_pci_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(pob, PPCE500PCIState, PPCE500_PCI_NR_POBS, 1,
                              vmstate_pci_outbound, struct pci_outbound),
         VMSTATE_STRUCT_ARRAY(pib, PPCE500PCIState, PPCE500_PCI_NR_PIBS, 1,
                              vmstate_pci_inbound, struct pci_inbound),
+        VMSTATE_STRUCT(pmit, PPCE500PCIState, 1, vmstate_pci_inbound,
+                       struct pci_inbound),
         VMSTATE_UINT32(gasket_time, PPCE500PCIState),
+        VMSTATE_UINT32_ARRAY(ctrl, PPCE500PCIState, PCIE500_CTRL_SIZE / 4),
         VMSTATE_END_OF_LIST()
     }
 };
 
-
 /*
- * BAR0 of the host bridge function maps the CCSR into PCI memory space
- * (PCICSRBAR), where bus masters reach e.g. the message registers of the
- * interrupt controller.
+ * BAR0 of the controller's own function maps the CCSR into PCI memory
+ * space (PCICSRBAR, or PEXCSRBAR on the PCIe controllers), where bus
+ * masters reach e.g. the message registers of the interrupt controller.
  * It is a 32 bit memory BAR, which software places right below 4 GiB.
  * QEMU's PCI core refuses to map 32 bit BARs that reach the top of the
  * address space, so map the window here whenever the BAR or the memory
@@ -510,13 +575,10 @@ static const PCIIOMMUOps ppce500_iommu_ops = {
 static void e500_pcihost_realize(DeviceState *dev, Error **errp)
 {
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
-    PCIHostState *h;
-    PPCE500PCIState *s;
+    PCIHostState *h = PCI_HOST_BRIDGE(dev);
+    PPCE500PCIState *s = PPC_E500_PCI_HOST_BRIDGE(dev);
     PCIBus *b;
     int i;
-
-    h = PCI_HOST_BRIDGE(dev);
-    s = PPC_E500_PCI_HOST_BRIDGE(dev);
 
     for (i = 0; i < ARRAY_SIZE(s->irq); i++) {
         sysbus_init_irq(sbd, &s->irq[i]);
@@ -528,9 +590,6 @@ static void e500_pcihost_realize(DeviceState *dev, Error **errp)
 
     memory_region_init(&s->pio, OBJECT(s), "pci-pio", PCIE500_PCI_IOLEN);
     memory_region_init(&s->busmem, OBJECT(s), "pci bus memory", UINT64_MAX);
-
-    /* PIO lives at the bottom of our bus space */
-    memory_region_add_subregion_overlap(&s->busmem, 0, &s->pio, -2);
 
     b = pci_register_root_bus(dev, NULL, mpc85xx_pci_set_irq,
                               mpc85xx_pci_map_irq, s, &s->busmem, &s->pio,
@@ -558,14 +617,40 @@ static void e500_pcihost_realize(DeviceState *dev, Error **errp)
                           "pci-conf-idx", 4);
     memory_region_init_io(&h->data_mem, OBJECT(h), &pci_host_data_le_ops, h,
                           "pci-conf-data", 4);
+    memory_region_init_io(&s->ctrlmem, OBJECT(s), &e500_pci_ctrl_ops, s,
+                          "pci.ctrl", PCIE500_CTRL_SIZE);
     memory_region_init_io(&s->iomem, OBJECT(s), &e500_pci_reg_ops, s,
                           "pci.reg", PCIE500_REG_SIZE);
     memory_region_add_subregion(&s->container, PCIE500_CFGADDR, &h->conf_mem);
     memory_region_add_subregion(&s->container, PCIE500_CFGDATA, &h->data_mem);
+    memory_region_add_subregion(&s->container, PCIE500_CTRL_BASE, &s->ctrlmem);
     memory_region_add_subregion(&s->container, PCIE500_REG_BASE, &s->iomem);
     sysbus_init_mmio(sbd, &s->container);
     pci_bus_set_route_irq_fn(b, e500_route_intx_pin_to_irq);
 }
+
+static const Property e500_pci_properties[] = {
+    DEFINE_PROP_UINT32("first_slot", PPCE500PCIState, first_slot, 0x11),
+    DEFINE_PROP_UINT32("first_pin_irq", PPCE500PCIState, first_pin_irq, 0x1),
+    DEFINE_PROP_LINK("ccsr", PPCE500PCIState, ccsr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
+};
+
+static void e500_pcihost_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+
+    rc->phases.hold = e500_pcihost_reset_hold;
+    dt->handle_device_tree_node_pre = e500_pcihost_handle_device_tree_node_pre;
+    dt->handle_device_tree_node_post = e500_pcihost_handle_device_tree_node_post;
+    dc->realize = e500_pcihost_realize;
+    dc->vmsd = &vmstate_ppce500_pci;
+    device_class_set_props(dc, e500_pci_properties);
+}
+
+/* Parallel PCI: the host bridge function */
 
 static void e500_host_bridge_config_write(PCIDevice *d, uint32_t addr,
                                           uint32_t val, int len)
@@ -591,27 +676,6 @@ static void e500_host_bridge_class_init(ObjectClass *klass, const void *data)
     dc->user_creatable = false;
 }
 
-static const Property e500_pci_properties[] = {
-    DEFINE_PROP_UINT32("first_slot", PPCE500PCIState, first_slot, 0x11),
-    DEFINE_PROP_UINT32("first_pin_irq", PPCE500PCIState, first_pin_irq, 0x1),
-    DEFINE_PROP_LINK("ccsr", PPCE500PCIState, ccsr, TYPE_MEMORY_REGION,
-                     MemoryRegion *),
-};
-
-static void e500_pcihost_class_init(ObjectClass *klass, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(klass);
-    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
-    ResettableClass *rc = RESETTABLE_CLASS(klass);
-
-    rc->phases.hold = e500_pcihost_reset_hold;
-    dt->handle_device_tree_node_pre = e500_pcihost_handle_device_tree_node_pre;
-    dt->handle_device_tree_node_post = e500_pcihost_handle_device_tree_node_post;
-    dc->realize = e500_pcihost_realize;
-    dc->vmsd = &vmstate_ppce500_pci;
-    device_class_set_props(dc, e500_pci_properties);
-}
-
 static const TypeInfo e500_pci_types[] = {
     {
         .name          = TYPE_PPC_E500_PCI_BRIDGE,
@@ -627,6 +691,7 @@ static const TypeInfo e500_pci_types[] = {
         .name          = TYPE_PPC_E500_PCI_HOST_BRIDGE,
         .parent        = TYPE_PCI_HOST_BRIDGE,
         .instance_size = sizeof(PPCE500PCIState),
+        .class_size    = sizeof(PPCE500PCIClass),
         .class_init    = e500_pcihost_class_init,
         .interfaces    = (InterfaceInfo[]) {
             { TYPE_DEVICE_DT_IF },
