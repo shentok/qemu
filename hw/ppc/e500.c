@@ -18,6 +18,7 @@
 #include <libfdt.h>
 #include "qemu/datadir.h"
 #include "qemu/units.h"
+#include "qemu/log.h"
 #include "qemu/guest-random.h"
 #include "exec/target_page.h"
 #include "qapi/error.h"
@@ -55,6 +56,7 @@
 #include "hw/nvram/eeprom_at24c.h"
 #include "qemu/bswap.h"
 #include "exec/cpu-common.h"
+#include "trace.h"
 
 #define EPAPR_MAGIC                (0x45504150)
 #define DTC_LOAD_PAD               0x1800000
@@ -1028,31 +1030,139 @@ static void ppce500_cpu_reset_sec(void *opaque)
     cs->exception_index = EXCP_HLT;
 }
 
-static void ppce500_boot_reset(PPCE500MachineState *pms, PowerPCCPU *cpu)
+/*
+ * The SoCs can boot from the SD card behind their eSDHC, which is the first
+ * drive not attached to a controller.
+ */
+static BlockBackend *ppce500_sd_boot_drive(void)
+{
+    DriveInfo *di = drive_get(IF_NONE, 0, 0);
+
+    return di ? blk_by_legacy_dinfo(di) : NULL;
+}
+
+/*
+ * The pre-boot loader (PBL) of the QorIQ SoCs reads the reset configuration
+ * word (RCW) and pre-boot initialization (PBI) commands from sector 8 of
+ * the card.  Each command writes 4 or 64 bytes of data to an offset into
+ * the CCSR or, if bit 31 is set, into the alternate configuration space,
+ * which the ALTCBAR registers at CCSR offset 0x10 place.  Its byte count
+ * also tells whether more commands follow; the last one carries a CRC.
+ * The RCW is a write to the RCWSR registers of the device configuration.
+ * PBI commands set up e.g. the CoreNet platform cache as SRAM and copy the
+ * firmware there, which the core then starts.
+ */
+#define PBL_OFFSET          0x1000
+#define PBL_MAX_SIZE        (1 * MiB)
+#define PBL_PREAMBLE        0xaa55aa55
+#define PBL_CMD_ACS         0x80000000
+#define PBL_CMD_CONT        0x01000000
+#define PBL_CMD_SIZE_4      0x08000000
+#define PBL_CMD_SIZE_MASK   0x7e000000
+#define PBL_CMD_ADDR_MASK   0x00ffffff
+#define PBL_ALTCBARH        0x000010
+#define PBL_ALTCBARL        0x000014
+#define PBL_RCWSR           0x0e0100
+#define PBL_RCWSR_END       (PBL_RCWSR + 16 * 4)
+
+static bool ppce500_has_pbl(BlockBackend *blk)
+{
+    uint32_t preamble;
+
+    return blk && blk_pread(blk, PBL_OFFSET, 4, &preamble, 0) >= 0 &&
+           be32_to_cpu(preamble) == PBL_PREAMBLE;
+}
+
+static void ppce500_pbl_boot(PowerPCCPU *cpu, BlockBackend *blk)
+{
+    AddressSpace *as = CPU(cpu)->as;
+    Object *law = object_resolve_type_unambiguous("fsl,corenet-law", NULL);
+    g_autofree uint8_t *pbl = g_malloc(PBL_MAX_SIZE);
+    hwaddr ccsr, alt = 0;
+    uint32_t pos = 4;
+    int commands = 0;
+
+    if (!law || blk_pread(blk, PBL_OFFSET, PBL_MAX_SIZE, pbl, 0) < 0) {
+        return;
+    }
+    /* The LAW registers start the CCSR, which is at its reset address */
+    ccsr = sysbus_mmio_get_region(SYS_BUS_DEVICE(law), 0)->container->addr;
+
+    while (pos + 4 <= PBL_MAX_SIZE) {
+        uint32_t cmd = ldl_be_p(pbl + pos);
+        uint32_t off = cmd & PBL_CMD_ADDR_MASK;
+        bool acs = cmd & PBL_CMD_ACS;
+        uint32_t size;
+
+        switch (cmd & PBL_CMD_SIZE_MASK) {
+        case 0:
+            size = 64;
+            break;
+        case PBL_CMD_SIZE_4:
+            size = 4;
+            break;
+        default:
+            qemu_log_mask(LOG_GUEST_ERROR, "PBL: unknown command 0x%08x\n",
+                          cmd);
+            return;
+        }
+        pos += 4;
+        if (pos + size > PBL_MAX_SIZE) {
+            return;
+        }
+
+        for (uint32_t i = 0; i < size; i += 4) {
+            uint32_t data = ldl_be_p(pbl + pos + i);
+            uint32_t reg = off + i;
+
+            if (!acs && reg >= PBL_RCWSR && reg < PBL_RCWSR_END) {
+                ppce500_guts_load_rcw((reg - PBL_RCWSR) / 4, data);
+                continue;
+            }
+            if (!acs && reg == PBL_ALTCBARH) {
+                alt = deposit64(alt, 32, 32, data);
+            } else if (!acs && reg == PBL_ALTCBARL) {
+                alt = deposit64(alt, 0, 32, data);
+            }
+            stl_be_phys(as, (acs ? alt : ccsr) + reg, data);
+        }
+        pos += size;
+        commands++;
+
+        if (!(cmd & PBL_CMD_CONT)) {
+            break;
+        }
+    }
+
+    trace_ppce500_pbl_done(commands);
+
+    /* The core starts at the reset vector, in what the PBL set up */
+    cpu->env.nip = 0xfffffffc;
+}
+
+/*
+ * The eSDHC boot of the PQ3 SoCs reads a block of configuration register
+ * writes and the firmware from the card, as its "BOOT" signature at 0x40
+ * says.
+ */
+static bool ppce500_has_boot_block(BlockBackend *blk)
+{
+    uint32_t boot_signature;
+
+    return blk && blk_pread(blk, 0x40, 4, &boot_signature, 0) >= 0 &&
+           ntohl(boot_signature) == 0x424f4f54; /* "BOOT" */
+}
+
+static void ppce500_boot_block_boot(PowerPCCPU *cpu, BlockBackend *blk)
 {
     AddressSpace *as = CPU(cpu)->as;
     ppcmas_tlb_t *tlb = booke206_get_tlbm(&cpu->env, 1, 0, 0);
-    DriveInfo *di = drive_get(IF_NONE, 0, 0);
-    BlockBackend *blk = di ? blk_by_legacy_dinfo(di) : NULL;
-    uint32_t boot_signature;
     uint32_t user_length;
     uint32_t source_address;
     uint32_t target_address;
     uint32_t execution_address;
     uint32_t num_config_entries;
     uint8_t buffer[0x100];
-
-    if (!blk || !ppce500_populate_from_dtb(MACHINE(pms))) {
-        return;
-    }
-
-    if (blk_pread(blk, 0x40, 4, &boot_signature, 0) < 0) {
-        return;
-    }
-
-    if (ntohl(boot_signature) != 0x424f4f54) { /* "BOOT" */
-        return;
-    }
 
     if (blk_pread(blk, 0x48, 4, &user_length, 0) < 0) {
         return;
@@ -1110,6 +1220,30 @@ static void ppce500_boot_reset(PPCE500MachineState *pms, PowerPCCPU *cpu)
     cpu->env.nip = execution_address;
     cpu->env.gpr[3] = 0;
     booke206_set_tlb(tlb, 0, 0, 4 * GiB);
+}
+
+/* Whether the SoC boots itself from the SD card */
+static bool ppce500_boots_from_sd(MachineState *machine)
+{
+    BlockBackend *blk = ppce500_sd_boot_drive();
+
+    return ppce500_populate_from_dtb(machine) && !machine->kernel_filename &&
+           (ppce500_has_pbl(blk) || ppce500_has_boot_block(blk));
+}
+
+static void ppce500_boot_reset(PPCE500MachineState *pms, PowerPCCPU *cpu)
+{
+    BlockBackend *blk = ppce500_sd_boot_drive();
+
+    if (!ppce500_boots_from_sd(MACHINE(pms))) {
+        return;
+    }
+
+    if (ppce500_has_pbl(blk)) {
+        ppce500_pbl_boot(cpu, blk);
+    } else {
+        ppce500_boot_block_boot(cpu, blk);
+    }
 }
 
 static void ppce500_cpu_reset(void *opaque)
@@ -1704,7 +1838,7 @@ void ppce500_init(MachineState *machine)
         }
     }
 
-    if (!ppce500_boots_from_flash(machine)) {
+    if (!ppce500_boots_from_flash(machine) && !ppce500_boots_from_sd(machine)) {
         /*
          * Smart firmware defaults ahead!
          *

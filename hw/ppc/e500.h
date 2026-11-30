@@ -62,6 +62,9 @@ void ppce500_init(MachineState *machine);
 /* Start a held secondary core at the reset vector, with PIR pir */
 void ppce500_release_cpu(CPUState *cs, uint32_t pir);
 
+/* Latch word @word of the reset configuration word, as the PBL does */
+void ppce500_guts_load_rcw(unsigned int word, uint32_t value);
+
 #define TYPE_PPCE500_MACHINE      "ppce500-base-machine"
 OBJECT_DECLARE_TYPE(PPCE500MachineState, PPCE500MachineClass, PPCE500_MACHINE)
 
