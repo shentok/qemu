@@ -241,6 +241,19 @@ static void guts_realize(DeviceState *dev, Error **errp)
     }
 }
 
+/*
+ * The pre-boot loader latches the reset configuration word that it reads
+ * from the boot medium, which then shows in RCWSR.
+ */
+void qoriq_guts_load_rcw(unsigned int word, uint32_t value)
+{
+    Object *obj = object_resolve_type_unambiguous(TYPE_FSL_GUTS, NULL);
+
+    if (obj && word < GUTS_NUM_RCWSR) {
+        FSL_GUTS(obj)->rcwsr[word] = value;
+    }
+}
+
 static void guts_reset_hold(Object *obj, ResetType type)
 {
     GutsState *s = FSL_GUTS(obj);

@@ -1612,6 +1612,7 @@ F: hw/misc/fsl_lbc.c
 F: hw/misc/fsl_ddr.c
 F: hw/misc/qoriq_clockgen.c
 F: hw/misc/qoriq_platform.c
+F: hw/misc/qoriq_pbl.c
 F: include/hw/misc/qoriq.h
 F: docs/system/ppc/ppce500.rst
 F: tests/functional/ppc64/test_e500.py

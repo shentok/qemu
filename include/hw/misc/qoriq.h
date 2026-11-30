@@ -14,7 +14,9 @@
 #ifndef HW_MISC_QORIQ_H
 #define HW_MISC_QORIQ_H
 
+#include "qemu/units.h"
 #include "qom/object.h"
+#include "system/memory.h"
 
 #define TYPE_QORIQ_PLATFORM "qoriq-platform"
 typedef struct QorIQPlatformClass QorIQPlatformClass;
@@ -48,5 +50,39 @@ void qoriq_platform_set_svr(uint32_t svr);
 void qoriq_platform_set_timer_freq(uint64_t hz);
 void qoriq_platform_hold_timers(uint32_t cpu_mask);
 void qoriq_platform_release_core(CPUState *cs, uint32_t pir);
+
+/* Latch word @word of the reset configuration word, as the PBL does */
+void qoriq_guts_load_rcw(unsigned int word, uint32_t value);
+
+/* The pre-boot loader, which reads a PBL image from the boot medium */
+#define QORIQ_PBL_PREAMBLE  0xaa55aa55
+#define QORIQ_PBL_MAX_SIZE  (1 * MiB)
+
+/**
+ * QorIQPblLayout: where the PBL of a SoC writes to
+ * @ccsr: the address of the CCSR, which the commands address
+ * @rcwsr: the CCSR offset of RCWSR1 of the device configuration
+ * @altcbar: the CCSR offset of the alternate configuration base address
+ * register, or of its lower half
+ * @altcbarh: the CCSR offset of its upper half, 0 for none
+ * @altcbar_shift: how far the address is shifted right in @altcbar
+ */
+typedef struct QorIQPblLayout {
+    hwaddr ccsr;
+    uint32_t rcwsr;
+    uint32_t altcbar;
+    uint32_t altcbarh;
+    unsigned int altcbar_shift;
+} QorIQPblLayout;
+
+/* Whether @image starts with a PBL image */
+bool qoriq_pbl_present(const void *image, size_t size);
+
+/*
+ * Run the commands of the PBL image @image through @as, and latch the RCW
+ * it carries.  Returns the number of commands, or -1 if it is no PBL image.
+ */
+int qoriq_pbl_run(AddressSpace *as, const void *image, size_t size,
+                  const QorIQPblLayout *layout);
 
 #endif

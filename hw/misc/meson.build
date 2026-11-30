@@ -189,5 +189,6 @@ system_ss.add(when: 'CONFIG_FSL_LBC', if_true: files('fsl_lbc.c'))
 system_ss.add(when: 'CONFIG_FSL_GUTS', if_true: files(
   'fsl_guts.c',
   'qoriq_clockgen.c',
+  'qoriq_pbl.c',
   'qoriq_platform.c',
 ))
