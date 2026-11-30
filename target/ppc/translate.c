@@ -1200,10 +1200,9 @@ void spr_read_thrm(DisasContext *ctx, int gprn, int sprn)
 #if !defined(CONFIG_USER_ONLY)
 void spr_write_e500_l1csr0(DisasContext *ctx, int sprn, int gprn)
 {
-    TCGv t0 = tcg_temp_new();
-
-    tcg_gen_andi_tl(t0, cpu_gpr[gprn], L1CSR0_DCE | L1CSR0_CPE);
-    gen_store_spr(sprn, t0);
+    gen_helper_store_e500_l1csr0(tcg_env, cpu_gpr[gprn]);
+    /* A lock flash clear may unmap locked lines */
+    ctx->base.is_jmp = DISAS_EXIT_UPDATE;
 }
 
 void spr_write_e500_l1csr1(DisasContext *ctx, int sprn, int gprn)
@@ -4209,6 +4208,14 @@ static bool trans_DCBLC(DisasContext *ctx, arg_X_th *a)
         !(ctx->insns_flags2 & PPC2_BOOKE206)) {
         return false;
     }
+#if !defined(CONFIG_USER_ONLY)
+    if (a->th == 0) {
+        gen_helper_dcblc(tcg_env, do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]),
+                         tcg_constant_i32(ctx->mem_idx));
+        /* Unlocking may unmap the lines */
+        ctx->base.is_jmp = DISAS_EXIT_UPDATE;
+    }
+#endif
     return true;
 }
 
@@ -4227,6 +4234,17 @@ static bool trans_DCBTLS(DisasContext *ctx, arg_X_th *a)
         !(ctx->insns_flags2 & PPC2_BOOKE206)) {
         return false;
     }
+
+#if !defined(CONFIG_USER_ONLY)
+    /* Lines of the L1 data cache */
+    if (a->th == 0) {
+        gen_helper_dcbtls(tcg_env, do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]),
+                          tcg_constant_i32(ctx->mem_idx));
+        /* Locking may map the lines */
+        ctx->base.is_jmp = DISAS_EXIT_UPDATE;
+        return true;
+    }
+#endif
 
     gen_load_spr(t0, SPR_Exxx_L1CSR0);
     tcg_gen_ori_tl(t0, t0, L1CSR0_CUL);
