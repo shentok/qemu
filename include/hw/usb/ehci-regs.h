@@ -58,6 +58,14 @@
  */
 #define PORTSC_RO_MASK       0x007001c0
 #define PORTSC_RWC_MASK      0x0000002a
+/*
+ * Port Speed of controllers with an embedded transaction translator, e.g.
+ * ChipIdea: the speed of the attached device
+ */
+#define PORTSC_PSPD          (3 << 26)
+#define PORTSC_PSPD_FULL     (0 << 26)
+#define PORTSC_PSPD_LOW      (1 << 26)
+#define PORTSC_PSPD_HIGH     (2 << 26)
 #define PORTSC_WKOC_E        (1 << 22)    // Wake on Over Current Enable
 #define PORTSC_WKDS_E        (1 << 21)    // Wake on Disconnect Enable
 #define PORTSC_WKCN_E        (1 << 20)    // Wake on Connect Enable
