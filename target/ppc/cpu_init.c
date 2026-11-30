@@ -7287,6 +7287,7 @@ static void ppc_cpu_reset_hold(Object *obj, ResetType type)
         if (env->mmu_model != POWERPC_MMU_REAL) {
             ppc_tlb_invalidate_all(env);
         }
+        ppc_e500_l1_lock_clear(cpu);
         pmu_mmcr01a_updated(env);
     }
 
