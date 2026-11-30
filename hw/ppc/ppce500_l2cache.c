@@ -23,6 +23,8 @@
  * has initialized the DRAM.  The cache itself is not modelled.
  *
  * The PQ3 SoCs (e500v2) have an L2 cache, which L2CTL and L2SRBAR set up.
+ * The QorIQ SoCs (e500mc and later) have a CoreNet platform cache (CPC),
+ * which CPCCSR0 and CPCSRCR0/1 set up.
  */
 
 #include "qemu/osdep.h"
@@ -167,6 +169,91 @@ static void ppce500_l2cache_reset(PPCE500L2CacheState *s)
         ppce500_l2cache_size_field(s->cache_size) << L2CTL_L2SIZ_SHIFT;
 }
 
+/* QorIQ CoreNet platform cache */
+
+#define CPCCSR0                    0x000
+#define CPCCFG0                    0x008
+#define CPCSRCR1                   0x100
+#define CPCSRCR0                   0x104
+
+#define CPC_CSR0_CE                0x80000000
+/* Flash invalidate, hardware flush and lock flash clear complete at once */
+#define CPC_CSR0_ACTIONS           0x00200c00
+#define CPC_SRCR0_SRBARL_MASK      0xffff8000
+#define CPC_SRCR0_SRAMSZ_SHIFT     1
+#define CPC_SRCR0_SRAMSZ_MASK      0x0000000e
+#define CPC_SRCR0_SRAMEN           0x00000001
+
+#define CPC_NUM_WAYS               8
+#define CPC_LINE_SIZE              64
+
+/* CPCCFG0: size in units of 64 KiB, ways - 1, line size / 32 - 1 */
+static uint32_t ppce500_cpc_cfg0(PPCE500L2CacheState *s)
+{
+    return (CPC_LINE_SIZE / 32 - 1) << 23 | (CPC_NUM_WAYS - 1) << 14 |
+           (s->cache_size / (64 * KiB));
+}
+
+/* The SRAM takes 2^SRAMSZ ways while the cache is enabled */
+static void ppce500_cpc_update_sram(PPCE500L2CacheState *s)
+{
+    uint32_t srcr0 = s->regs[CPCSRCR0 / 4];
+    uint32_t ways = 1u << ((srcr0 & CPC_SRCR0_SRAMSZ_MASK) >>
+                           CPC_SRCR0_SRAMSZ_SHIFT);
+    hwaddr base = deposit64(srcr0 & CPC_SRCR0_SRBARL_MASK, 32, 32,
+                            s->regs[CPCSRCR1 / 4]);
+
+    e500_l2cache_map_sram(s, (s->regs[CPCCSR0 / 4] & CPC_CSR0_CE) &&
+                             (srcr0 & CPC_SRCR0_SRAMEN),
+                          base, (uint64_t)ways * s->cache_size / CPC_NUM_WAYS);
+}
+
+static void ppce500_cpc_io_write(void *opaque, hwaddr addr, uint64_t data,
+                                 unsigned size)
+{
+    PPCE500L2CacheState *s = opaque;
+
+    trace_ppce500_l2cache_io_write(addr, data, size);
+
+    switch (addr) {
+    case CPCCSR0:
+        s->regs[addr / 4] = data & ~CPC_CSR0_ACTIONS;
+        ppce500_cpc_update_sram(s);
+        break;
+    case CPCCFG0:
+        break;
+    case CPCSRCR1:
+    case CPCSRCR0:
+        s->regs[addr / 4] = data;
+        ppce500_cpc_update_sram(s);
+        break;
+    default:
+        s->regs[addr / 4] = data;
+        break;
+    }
+}
+
+static uint64_t ppce500_cpc_io_read(void *opaque, hwaddr addr, unsigned size)
+{
+    PPCE500L2CacheState *s = opaque;
+    uint64_t ret = addr == CPCCFG0 ? ppce500_cpc_cfg0(s) : s->regs[addr / 4];
+
+    trace_ppce500_l2cache_io_read(addr, ret, size);
+    return ret;
+}
+
+static const MemoryRegionOps cpc_io_ops = {
+    .read = ppce500_cpc_io_read,
+    .write = ppce500_cpc_io_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static void ppce500_cpc_reset(PPCE500L2CacheState *s)
+{
+}
+
 /* Common */
 
 static void e500_l2cache_realize(DeviceState *dev, Error **errp)
@@ -219,6 +306,19 @@ static void ppce500_l2cache_class_init(ObjectClass *klass, const void *data)
     k->reset = ppce500_l2cache_reset;
 }
 
+/*
+ * The CPC SRAM is where the pre-boot loader puts the firmware that the core
+ * starts, below the boot window of the flash controller.
+ */
+static void ppce500_cpc_class_init(ObjectClass *klass, const void *data)
+{
+    PPCE500L2CacheClass *k = E500_L2CACHE_CLASS(klass);
+
+    k->ops = &cpc_io_ops;
+    k->reset = ppce500_cpc_reset;
+    k->sram_priority = 1;
+}
+
 static const TypeInfo types[] = {
     {
         .name          = TYPE_E500_L2CACHE,
@@ -240,6 +340,11 @@ static const TypeInfo types[] = {
     {
         .name          = "fsl,mpc8572-l2-cache-controller",
         .parent        = "fsl,p1020-l2-cache-controller",
+    },
+    {
+        .name          = "fsl,t1040-l3-cache-controller",
+        .parent        = TYPE_E500_L2CACHE,
+        .class_init    = ppce500_cpc_class_init,
     },
 };
 
