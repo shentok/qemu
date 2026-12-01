@@ -2027,8 +2027,14 @@ static bool object_create_early(const char *type)
 
 static void qemu_apply_machine_options(QDict *qdict)
 {
+    MachineClass *mc = MACHINE_GET_CLASS(current_machine);
+
     object_set_props_from_keyval(OBJECT(current_machine), qdict,
                                  false, &error_fatal);
+
+    if (mc->fixup_smp && !current_machine->smp_explicit) {
+        mc->fixup_smp(current_machine);
+    }
 
     if (semihosting_enabled(false) && !semihosting_get_argc()) {
         /* fall back to the -kernel/-append */
