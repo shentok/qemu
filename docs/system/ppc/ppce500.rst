@@ -36,8 +36,8 @@ The machine then creates its devices from the device tree instead of the
 built-in ones, so the tree may describe a real board, such as those in
 :doc:`amigang`.  QEMU patches the memory size from ``-m`` into the tree,
 and for a kernel it boots directly also the initrd location and the
-kernel command line.  The number of subnodes under the /cpus node should
-match QEMU's ``-smp`` option.
+kernel command line.  Unless ``-smp`` is given, the machine creates as
+many CPUs as the /cpus node lists.
 
 Both ``qemu-system-ppc`` and ``qemu-system-ppc64`` provide emulation for the
 following 32-bit PowerPC CPUs:
