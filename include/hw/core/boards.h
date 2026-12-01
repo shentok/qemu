@@ -275,6 +275,12 @@ struct MachineClass {
     const char *deprecation_reason;
 
     void (*init)(MachineState *state);
+    /*
+     * Called once the machine properties are set and before the
+     * accelerator is created, unless -smp was given, to derive the CPU
+     * topology from the properties, e.g. from a device tree.
+     */
+    void (*fixup_smp)(MachineState *state);
     void (*reset)(MachineState *state, ResetType type);
     void (*wakeup)(MachineState *state);
     int (*kvm_type)(MachineState *machine, const char *arg);
@@ -444,6 +450,8 @@ struct MachineState {
     AccelState *accelerator;
     CPUArchIdList *possible_cpus;
     CpuTopology smp;
+    /* Whether -smp (or -machine smp=) set @smp, not the machine defaults */
+    bool smp_explicit;
     SmpCache smp_cache;
     struct NVDIMMState *nvdimms_state;
     struct NumaState *numa_state;
