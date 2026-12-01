@@ -453,6 +453,11 @@ void spr_write_generic(DisasContext *ctx, int sprn, int gprn)
     spr_store_dump_spr(sprn);
 }
 
+/* Writes to registers that a core defines as read-only have no effect */
+void spr_write_ignore(DisasContext *ctx, int sprn, int gprn)
+{
+}
+
 void spr_write_generic32(DisasContext *ctx, int sprn, int gprn)
 {
 #ifdef TARGET_PPC64
