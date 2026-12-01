@@ -1823,10 +1823,62 @@ static void ppce500_reset(MachineState *ms, ResetType type)
     ppce500_boot_reset(pms, cpu);
 }
 
+/*
+ * A supplied device tree describes the cores of the board, so unless -smp
+ * says otherwise, create as many CPUs as it lists.
+ */
+static void ppce500_fixup_smp(MachineState *machine)
+{
+    MachineClass *mc = MACHINE_GET_CLASS(machine);
+    g_autofree char *filename = NULL;
+    g_autofree void *fdt = NULL;
+    unsigned int n = 0;
+    int size, cpus, node;
+
+    if (!ppce500_populate_from_dtb(machine)) {
+        return;
+    }
+    filename = qemu_find_file(QEMU_FILE_TYPE_DTB, machine->dtb);
+    if (filename) {
+        fdt = load_device_tree(filename, &size);
+    }
+    if (!fdt) {
+        /* ppce500_init() reports the missing device tree */
+        return;
+    }
+
+    cpus = fdt_path_offset(fdt, "/cpus");
+    if (cpus < 0) {
+        return;
+    }
+    fdt_for_each_subnode(node, fdt, cpus) {
+        const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+
+        if (type && !strcmp(type, "cpu")) {
+            n++;
+        }
+    }
+    if (!n) {
+        return;
+    }
+    if (n > mc->max_cpus) {
+        error_report("The device tree describes %u CPUs, but the machine "
+                     "supports at most %d", n, mc->max_cpus);
+        exit(1);
+    }
+
+    machine->smp.cpus = n;
+    machine->smp.max_cpus = n;
+    machine->smp.sockets = 1;
+    machine->smp.cores = n;
+    machine->smp.threads = 1;
+}
+
 static void ppce500_class_init(ObjectClass *klass, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(klass);
 
+    mc->fixup_smp = ppce500_fixup_smp;
     mc->reset = ppce500_reset;
 }
 
