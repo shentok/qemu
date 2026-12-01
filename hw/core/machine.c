@@ -916,6 +916,7 @@ static void machine_get_smp(Object *obj, Visitor *v, const char *name,
 static void machine_set_smp(Object *obj, Visitor *v, const char *name,
                             void *opaque, Error **errp)
 {
+    ERRP_GUARD();
     MachineState *ms = MACHINE(obj);
     g_autoptr(SMPConfiguration) config = NULL;
 
@@ -924,6 +925,9 @@ static void machine_set_smp(Object *obj, Visitor *v, const char *name,
     }
 
     machine_parse_smp_config(ms, config, errp);
+    if (!*errp) {
+        ms->smp_explicit = true;
+    }
 }
 
 static void machine_get_smp_cache(Object *obj, Visitor *v, const char *name,
