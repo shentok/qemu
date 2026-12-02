@@ -2070,6 +2070,16 @@ static sd_rsp_type_t sd_cmd_STOP_TRANSMISSION(SDState *sd, SDRequest req)
 {
     switch (sd->state) {
     case sd_sendingdata_state:
+    case sd_receivingdata_state:
+        /* The CMD23 block count ends with the transfer */
+        sd->multi_blk_cnt = 0;
+        break;
+    default:
+        break;
+    }
+
+    switch (sd->state) {
+    case sd_sendingdata_state:
         sd->state = sd_transfer_state;
         return sd_r1b;
     case sd_receivingdata_state:
@@ -2532,7 +2542,9 @@ static sd_rsp_type_t sd_normal_command(SDState *sd, SDRequest req)
 
     /* CMD23 (set block count) must be immediately followed by CMD18 or CMD25
      * if not, its effects are cancelled */
-    if (sd->multi_blk_cnt != 0 && !(req.cmd == 18 || req.cmd == 25)) {
+    if (sd->multi_blk_cnt != 0 && !(req.cmd == 18 || req.cmd == 25) &&
+        sd->state != sd_sendingdata_state &&
+        sd->state != sd_receivingdata_state) {
         sd->multi_blk_cnt = 0;
     }
 

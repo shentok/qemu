@@ -517,6 +517,35 @@ static void test_sd_other_rca_during_read(void)
     card_stop(&c);
 }
 
+/* A SET_BLOCK_COUNT transfer stops by itself, even after SEND_STATUS */
+static void test_sd_block_count(void)
+{
+    uint8_t buf[1024];
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+
+    g_assert(card_cmd(&c, 23, 2, RSP_48, NULL));
+    card_read_start(&c, 18, 0, 512, 2);
+    card_status(&c);
+    card_read_data(&c, buf, sizeof(buf));
+    assert_image_data(buf, 0, sizeof(buf));
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_TRANSFER);
+
+    /* What is left of a stopped count does not carry over */
+    g_assert(card_cmd(&c, 23, 3, RSP_48, NULL));
+    card_read_start(&c, 18, 0, 512, 1);
+    card_read_data(&c, buf, 512);
+    g_assert(card_cmd(&c, 12, 0, RSP_NONE, NULL));
+    card_read_start(&c, 18, 0, 512, 2);
+    card_read_data(&c, buf, sizeof(buf));
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_SENDING);
+    g_assert(card_cmd(&c, 12, 0, RSP_NONE, NULL));
+    card_stop(&c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -532,6 +561,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/status-during-read", test_sd_status_during_read);
     qtest_add_func("/sdcard/spi/migrate-transfer", test_spi_migrate_transfer);
     qtest_add_func("/sdcard/sd/other-rca-during-read", test_sd_other_rca_during_read);
+    qtest_add_func("/sdcard/sd/block-count", test_sd_block_count);
 
     return g_test_run();
 }
