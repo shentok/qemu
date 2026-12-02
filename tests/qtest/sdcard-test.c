@@ -570,6 +570,25 @@ static void test_spi_r2_errors(void)
     unlink(image);
 }
 
+/* GO_IDLE_STATE cancels a power-up started by an enquiry ACMD41 */
+static void test_sd_reset_cancels_power_up(void)
+{
+    uint32_t ocr;
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    card_cmd(&c, 0, 0, RSP_NONE, NULL);
+    g_assert(card_cmd(&c, 55, 0, RSP_48, NULL));
+    g_assert(card_cmd(&c, 41, 0, RSP_48, &ocr));
+    g_assert(!(ocr & (1u << 31)));
+    card_cmd(&c, 0, 0, RSP_NONE, NULL);
+    qtest_clock_step(c.qts, 1000 * 1000);
+    g_assert(card_cmd(&c, 55, 0, RSP_48, NULL));
+    g_assert(card_cmd(&c, 41, 0, RSP_48, &ocr));
+    g_assert(!(ocr & (1u << 31)));
+    card_stop(&c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -587,6 +606,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/other-rca-during-read", test_sd_other_rca_during_read);
     qtest_add_func("/sdcard/sd/block-count", test_sd_block_count);
     qtest_add_func("/sdcard/spi/r2-errors", test_spi_r2_errors);
+    qtest_add_func("/sdcard/sd/reset-cancels-power-up", test_sd_reset_cancels_power_up);
 
     return g_test_run();
 }

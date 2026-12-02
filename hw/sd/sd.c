@@ -947,6 +947,7 @@ static void sd_reset(DeviceState *dev)
     /* card registers */
     sd->rca = sd_is_emmc(sd) ? 0x0001 : 0x0000;
     sd->size = size;
+    timer_del(sd->ocr_power_timer);
     sd_set_ocr(sd);
     sd_set_scr(sd);
     sc->set_cid(sd);
