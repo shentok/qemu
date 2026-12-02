@@ -130,9 +130,31 @@ static void test_emmc_sleep_reset(void)
     card_stop(&c);
 }
 
+static uint32_t card_status(Card *c)
+{
+    uint32_t status;
+
+    g_assert(card_cmd(c, 13, c->rca << 16, RSP_48, &status));
+    return status;
+}
+
 static void card_select(Card *c)
 {
     g_assert(card_cmd(c, 7, c->rca << 16, RSP_48_BUSY, NULL));
+}
+
+/* SLEEP/AWAKE (CMD5) wakes a sleeping eMMC up */
+static void test_emmc_sleep_awake(void)
+{
+    Card c;
+
+    card_start(&c, "emmc", 1 * MiB, NULL);
+    emmc_identify(&c);
+    g_assert(card_cmd(&c, 5, c.rca << 16 | 1 << 15, RSP_48_BUSY, NULL));
+    g_assert(card_cmd(&c, 5, c.rca << 16, RSP_48_BUSY, NULL));
+    card_select(&c);
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_TRANSFER);
+    card_stop(&c);
 }
 
 /* SD identification, up to stand-by state */
@@ -239,6 +261,7 @@ int main(int argc, char **argv)
 
     qtest_add_func("/sdcard/sd/write-protect", test_sd_write_protect);
     qtest_add_func("/sdcard/emmc/sleep-reset", test_emmc_sleep_reset);
+    qtest_add_func("/sdcard/emmc/sleep-awake", test_emmc_sleep_awake);
 
     return g_test_run();
 }
