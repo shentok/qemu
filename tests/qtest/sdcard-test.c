@@ -653,6 +653,13 @@ static void test_emmc_bad_boot_partition_size(void)
                        "Invalid boot partition size: 1 B");
 }
 
+/* An invalid RPMB partition size stops realize before the key check */
+static void test_emmc_bad_rpmb_partition_size(void)
+{
+    assert_start_fails("-device emmc,rpmb-partition-size=1,auth-key=0",
+                       "Invalid RPMB partition size");
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -675,6 +682,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/emmc/switch-gp-partition", test_emmc_switch_gp_partition);
     qtest_add_func("/sdcard/emmc/bad-boot-partition-size",
                    test_emmc_bad_boot_partition_size);
+    qtest_add_func("/sdcard/emmc/bad-rpmb-partition-size",
+                   test_emmc_bad_rpmb_partition_size);
 
     return g_test_run();
 }

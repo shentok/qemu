@@ -3387,6 +3387,7 @@ static void sd_realize(DeviceState *dev, Error **errp)
         error_append_hint(errp,
                           "The RPMB partition size must be multiples of 128K"
                           "and not larger than 16384K.\n");
+        return;
     }
     if (sd_is_emmc(sd) && sd->preset_auth_key) {
         if (strlen(sd->preset_auth_key) != 64) {
