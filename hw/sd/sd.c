@@ -880,7 +880,7 @@ static uint32_t sd_blk_len(SDState *sd)
  * partitions is the "boot-partition-size" property, the one of the RPMB
  * partition is 'rpmb-partition-size'.
  */
-static uint32_t sd_part_offset(SDState *sd)
+static uint64_t sd_part_offset(SDState *sd)
 {
     unsigned partition_access;
 
@@ -891,8 +891,6 @@ static uint32_t sd_part_offset(SDState *sd)
     partition_access = sd->ext_csd[EXT_CSD_PART_CONFIG]
                                  & EXT_CSD_PART_CONFIG_ACC_MASK;
     switch (partition_access) {
-    case EXT_CSD_PART_CONFIG_ACC_DEFAULT:
-        return sd->boot_part_size * 2 + sd->rpmb_part_size;
     case EXT_CSD_PART_CONFIG_ACC_BOOT1:
         return 0;
     case EXT_CSD_PART_CONFIG_ACC_BOOT2:
@@ -900,7 +898,8 @@ static uint32_t sd_part_offset(SDState *sd)
     case EXT_CSD_PART_CONFIG_ACC_RPMB:
         return sd->boot_part_size * 2;
     default:
-         g_assert_not_reached();
+        /* User area; general purpose partitions are not modelled */
+        return sd->boot_part_size * 2 + sd->rpmb_part_size;
     }
 }
 
@@ -1605,7 +1604,8 @@ static void emmc_function_switch(SDState *sd, uint32_t arg)
 
         if (((part == EXT_CSD_PART_CONFIG_ACC_BOOT1 ||
               part == EXT_CSD_PART_CONFIG_ACC_BOOT2) && !sd->boot_part_size) ||
-            (part == EXT_CSD_PART_CONFIG_ACC_RPMB && !sd->rpmb_part_size)) {
+            (part == EXT_CSD_PART_CONFIG_ACC_RPMB && !sd->rpmb_part_size) ||
+            part > EXT_CSD_PART_CONFIG_ACC_RPMB) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "MMC switching to illegal partition\n");
             sd->card_status |= R_CSR_SWITCH_ERROR_MASK;

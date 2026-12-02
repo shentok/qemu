@@ -610,6 +610,25 @@ static void test_emmc_small_image(void)
     card_stop(&c);
 }
 
+/* SWITCH refuses the general purpose partitions, which are not modelled */
+static void test_emmc_switch_gp_partition(void)
+{
+    uint8_t buf[512];
+    uint32_t r1;
+    Card c;
+
+    card_start(&c, "emmc,boot-partition-size=131072",
+               2 * 128 * KiB + 1 * MiB, NULL);
+    emmc_identify(&c);
+    card_select(&c);
+    g_assert(card_cmd(&c, 6, 3 << 24 | 179 << 16 | 4 << 8, RSP_48_BUSY, &r1));
+    g_assert(r1 & R1_SWITCH_ERROR);
+    card_read_start(&c, 17, 0, sizeof(buf), 1);
+    card_read_data(&c, buf, sizeof(buf));
+    assert_image_data(buf, 2 * 128 * KiB, sizeof(buf));
+    card_stop(&c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -629,6 +648,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/spi/r2-errors", test_spi_r2_errors);
     qtest_add_func("/sdcard/sd/reset-cancels-power-up", test_sd_reset_cancels_power_up);
     qtest_add_func("/sdcard/emmc/small-image", test_emmc_small_image);
+    qtest_add_func("/sdcard/emmc/switch-gp-partition", test_emmc_switch_gp_partition);
 
     return g_test_run();
 }
