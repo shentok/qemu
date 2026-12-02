@@ -667,6 +667,28 @@ static void test_emmc_rpmb_partition_size_error(void)
                        "Invalid RPMB partition size: 1 B");
 }
 
+/* The log of an APP_CMD with an illegal RCA names that RCA */
+static void test_sd_app_cmd_illegal_rca_log(void)
+{
+    g_autofree char *log = NULL;
+    g_autofree char *extra = NULL;
+    g_autofree char *text = NULL;
+    int fd = g_file_open_tmp("sdcard-test-log-XXXXXX", &log, NULL);
+    Card c;
+
+    g_assert(fd >= 0);
+    close(fd);
+    extra = g_strdup_printf("-d guest_errors -D %s", log);
+    card_start(&c, "sd-card", 1 * MiB, extra);
+    card_cmd(&c, 0, 0, RSP_NONE, NULL);
+    g_assert(!card_cmd(&c, 55, 0x1234 << 16, RSP_48, NULL));
+    card_stop(&c);
+
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert(strstr(text, "illegal RCA 0x1234 for APP_CMD"));
+    unlink(log);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -693,6 +715,7 @@ int main(int argc, char **argv)
                    test_emmc_bad_rpmb_partition_size);
     qtest_add_func("/sdcard/emmc/rpmb-partition-size-error",
                    test_emmc_rpmb_partition_size_error);
+    qtest_add_func("/sdcard/sd/app-cmd-illegal-rca-log", test_sd_app_cmd_illegal_rca_log);
 
     return g_test_run();
 }
