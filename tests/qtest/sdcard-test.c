@@ -500,6 +500,23 @@ static void test_spi_migrate_transfer(void)
     unlink(image);
 }
 
+/* A command for another card does not rewind a transfer */
+static void test_sd_other_rca_during_read(void)
+{
+    uint8_t buf[1024];
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+    card_read_start(&c, 18, 1024, 512, 2);
+    g_assert(!card_cmd(&c, 13, (c.rca + 1) << 16, RSP_48, NULL));
+    card_read_data(&c, buf, sizeof(buf));
+    assert_image_data(buf, 1024, sizeof(buf));
+    g_assert(card_cmd(&c, 12, 0, RSP_NONE, NULL));
+    card_stop(&c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -514,6 +531,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/lock-unlock", test_sd_lock_unlock);
     qtest_add_func("/sdcard/sd/status-during-read", test_sd_status_during_read);
     qtest_add_func("/sdcard/spi/migrate-transfer", test_spi_migrate_transfer);
+    qtest_add_func("/sdcard/sd/other-rca-during-read", test_sd_other_rca_during_read);
 
     return g_test_run();
 }

@@ -2773,8 +2773,11 @@ send_response:
          * Invalid state transition, reset implementation
          * fields to avoid OOB abuse.
          */
-        sd->data_start = 0;
-        sd->data_offset = 0;
+        if (sd->state != sd_sendingdata_state &&
+            sd->state != sd_receivingdata_state) {
+            sd->data_start = 0;
+            sd->data_offset = 0;
+        }
         /* fall-through */
     case sd_illegal:
         if (sd_is_spi(sd)) {
