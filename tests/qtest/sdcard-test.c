@@ -342,11 +342,163 @@ static void test_sd_lock_unlock(void)
     card_stop(&c);
 }
 
+static void assert_image_data(const uint8_t *buf, size_t offset, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        g_assert_cmphex(buf[i], ==, image_byte(offset + i));
+    }
+}
+
+/* SEND_STATUS during READ_MULTIPLE_BLOCK does not disturb the transfer */
+static void test_sd_status_during_read(void)
+{
+    uint8_t buf[1024];
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+    /* The controller buffers the first block right away */
+    card_read_start(&c, 18, 0, 512, 2);
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_SENDING);
+    card_read_data(&c, buf, sizeof(buf));
+    assert_image_data(buf, 0, sizeof(buf));
+    g_assert(card_cmd(&c, 12, 0, RSP_NONE, NULL));
+    card_stop(&c);
+}
+
 #define SSI0_BASE   0x40008000      /* lm3s6965evb SSI0, with ssi-sd */
 #define GPIOD_BASE  0x40007000      /* D0 is the chip select of ssi-sd */
 #define SSP_CR0     0x00
 #define SSP_CR1     0x04
 #define SSP_DR      0x08
+
+static QTestState *spi_boot(const char *image, const char *extra)
+{
+    return qtest_initf("-machine lm3s6965evb "
+                       "-drive if=sd,index=0,file=%s,format=raw,"
+                       "file.locking=off %s",
+                       image, extra ? extra : "");
+}
+
+static QTestState *spi_start(const char *image)
+{
+    QTestState *qts = spi_boot(image, NULL);
+
+    qtest_writel(qts, GPIOD_BASE + 0x400, 1);       /* D0 is an output */
+    /* The board raised D0 behind the PL061's back: toggle it */
+    qtest_writel(qts, GPIOD_BASE + (1 << 2), 1);
+    qtest_writel(qts, GPIOD_BASE + (1 << 2), 0);    /* select the card */
+    qtest_writel(qts, SSI0_BASE + SSP_CR0, 7);      /* 8-bit frames */
+    qtest_writel(qts, SSI0_BASE + SSP_CR1, 2);      /* enable */
+    return qts;
+}
+
+static uint8_t spi_xfer(QTestState *qts, uint8_t val)
+{
+    qtest_writel(qts, SSI0_BASE + SSP_DR, val);
+    return qtest_readl(qts, SSI0_BASE + SSP_DR);
+}
+
+/* Send a command; returns R1, the rest of the response goes to @rest */
+static uint8_t spi_cmd(QTestState *qts, uint8_t cmd, uint32_t arg,
+                       uint8_t *rest, int nrest)
+{
+    uint8_t r1 = 0xff;
+
+    spi_xfer(qts, 0xff);
+    spi_xfer(qts, 0x40 | cmd);
+    for (int i = 24; i >= 0; i -= 8) {
+        spi_xfer(qts, arg >> i);
+    }
+    spi_xfer(qts, 0x95);
+    for (int i = 0; i < 8 && r1 == 0xff; i++) {
+        r1 = spi_xfer(qts, 0xff);
+    }
+    for (int i = 0; i < nrest; i++) {
+        rest[i] = spi_xfer(qts, 0xff);
+    }
+    return r1;
+}
+
+static void spi_read_block(QTestState *qts, uint8_t *buf, int len)
+{
+    int i;
+
+    for (i = 0; i < 8 && spi_xfer(qts, 0xff) != 0xfe; i++) {
+        /* wait for the start block token */
+    }
+    g_assert_cmpint(i, <, 8);
+    for (i = 0; i < len; i++) {
+        buf[i] = spi_xfer(qts, 0xff);
+    }
+    spi_xfer(qts, 0xff);    /* CRC16 */
+    spi_xfer(qts, 0xff);
+}
+
+/* SPI identification; reads the CSD, which leaves the card in transfer */
+static void spi_identify(QTestState *qts, uint8_t *csd)
+{
+    g_assert_cmphex(spi_cmd(qts, 0, 0, NULL, 0), ==, 0x01);
+    g_assert_cmphex(spi_cmd(qts, 55, 0, NULL, 0), ==, 0x01);
+    g_assert_cmphex(spi_cmd(qts, 41, 0, NULL, 0), ==, 0x00);
+    g_assert_cmphex(spi_cmd(qts, 9, 0, NULL, 0), ==, 0x00);
+    spi_read_block(qts, csd, 16);
+}
+
+static const char *qmp_status(QTestState *qts, const char *cmd, QDict **rsp)
+{
+    *rsp = qtest_qmp(qts, "{'execute': %s}", cmd);
+    g_assert(qdict_haskey(*rsp, "return"));
+    return qdict_get_str(qdict_get_qdict(*rsp, "return"), "status");
+}
+
+/* A transfer survives migration */
+static void test_spi_migrate_transfer(void)
+{
+    g_autofree char *image = make_image(1 * MiB);
+    g_autofree char *state = NULL;
+    g_autofree char *uri = NULL;
+    g_autofree char *incoming = NULL;
+    uint8_t csd[16], got[16];
+    QTestState *src, *dst;
+    QDict *rsp;
+    int fd;
+
+    fd = g_file_open_tmp("sdcard-test-vm-XXXXXX", &state, NULL);
+    g_assert(fd >= 0);
+    close(fd);
+    uri = g_strdup_printf("file:%s", state);
+
+    src = spi_start(image);
+    spi_identify(src, csd);
+    /* The CSD is pending on the DAT lines when the VM migrates */
+    g_assert_cmphex(spi_cmd(src, 9, 0, NULL, 0), ==, 0x00);
+    qtest_qmp_assert_success(src, "{'execute': 'migrate',"
+                             " 'arguments': {'uri': %s}}", uri);
+    while (strcmp(qmp_status(src, "query-migrate", &rsp), "completed")) {
+        g_assert(strcmp(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                      "status"), "failed"));
+        qobject_unref(rsp);
+        g_usleep(10 * 1000);
+    }
+    qobject_unref(rsp);
+
+    incoming = g_strdup_printf("-incoming %s", uri);
+    dst = spi_boot(image, incoming);
+    while (strcmp(qmp_status(dst, "query-status", &rsp), "running")) {
+        qobject_unref(rsp);
+        g_usleep(10 * 1000);
+    }
+    qobject_unref(rsp);
+    spi_read_block(dst, got, sizeof(got));
+    g_assert(!memcmp(got, csd, sizeof(csd)));
+
+    qtest_quit(src);
+    qtest_quit(dst);
+    unlink(state);
+    unlink(image);
+}
 
 int main(int argc, char **argv)
 {
@@ -360,6 +512,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/lock-unlock-length",
                    test_sd_lock_unlock_length);
     qtest_add_func("/sdcard/sd/lock-unlock", test_sd_lock_unlock);
+    qtest_add_func("/sdcard/sd/status-during-read", test_sd_status_during_read);
+    qtest_add_func("/sdcard/spi/migrate-transfer", test_spi_migrate_transfer);
 
     return g_test_run();
 }

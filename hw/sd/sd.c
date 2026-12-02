@@ -186,6 +186,8 @@ struct SDState {
     uint32_t pwd_len;
     uint8_t function_group[6];
     uint8_t current_cmd;
+    /* Command that started the data transfer in progress */
+    uint8_t data_cmd;
     const char *last_cmd_name;
     /* True if we will handle the next command as an ACMD. Note that this does
      * *not* track the APP_CMD status bit!
@@ -962,6 +964,8 @@ static void sd_reset(DeviceState *dev)
     sd->dat_lines = 0xf;
     sd->cmd_line = true;
     sd->multi_blk_cnt = 0;
+    sd->data_cmd = 0;
+    sd->data_size = 0;
 }
 
 static bool sd_get_inserted(SDState *sd)
@@ -1026,6 +1030,66 @@ static const VMStateDescription sd_data_size_vmstate = {
         VMSTATE_END_OF_LIST()
     },
 };
+
+static bool sd_data_cmd_vmstate_needed(void *opaque)
+{
+    SDState *sd = opaque;
+
+    /* Otherwise the transfer belongs to the last valid command */
+    return sd_data_size_vmstate_needed(opaque) &&
+           sd->data_cmd != sd->current_cmd;
+}
+
+static const VMStateDescription sd_data_cmd_vmstate = {
+    .name = "sd-card/data-cmd",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sd_data_cmd_vmstate_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(data_cmd, SDState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/* Transfer size for streams without the data-size subsection */
+static uint32_t sd_data_size_for_cmd(SDState *sd, uint8_t cmd)
+{
+    if (sd->state == sd_sendingdata_state) {
+        switch (cmd) {
+        case 6:
+        case 13:
+        case 19:
+            return 64;
+        case 8:
+            return sizeof(sd->ext_csd);
+        case 9:
+        case 10:
+            return 16;
+        case 17:
+            return sd_blk_len(sd);
+        case 22:
+        case 30:
+            return 4;
+        case 51:
+            return sizeof(sd->scr);
+        case 56:
+            return sd->blk_len;
+        }
+    } else if (sd->state == sd_receivingdata_state) {
+        switch (cmd) {
+        case 24:
+            return sd_blk_len(sd);
+        case 26:
+            return sizeof(sd->cid);
+        case 27:
+            return sizeof(sd->csd);
+        case 42:
+        case 56:
+            return sd->blk_len;
+        }
+    }
+    return sizeof(sd->data);
+}
 
 static const VMStateDescription sd_ocr_vmstate = {
     .name = "sd-card/ocr-state",
@@ -1098,10 +1162,12 @@ static int sd_vmstate_pre_load(void *opaque)
         sd_ocr_powerup(sd);
     }
     /*
-     * The data size is not included by older versions: assume the
-     * whole buffer. Replaced by the state restore when included.
+     * Older versions include neither the data size nor the data command,
+     * which is the last valid command unless sent: mark them as absent,
+     * post_load derives them.
      */
-    sd->data_size = sizeof(sd->data);
+    sd->data_size = UINT32_MAX;
+    sd->data_cmd = UINT8_MAX;
 
     return 0;
 }
@@ -1109,6 +1175,13 @@ static int sd_vmstate_pre_load(void *opaque)
 static bool sd_vmstate_post_load(void *opaque, int version_id, Error **errp)
 {
     SDState *sd = opaque;
+
+    if (sd->data_cmd == UINT8_MAX) {
+        sd->data_cmd = sd->current_cmd;
+    }
+    if (sd->data_size == UINT32_MAX) {
+        sd->data_size = sd_data_size_for_cmd(sd, sd->data_cmd);
+    }
 
     /* Values used to access the data and password buffers */
     if (sd->data_offset > sizeof(sd->data)) {
@@ -1119,7 +1192,7 @@ static bool sd_vmstate_post_load(void *opaque, int version_id, Error **errp)
         error_setg(errp, "sd-card: invalid data_size %u", sd->data_size);
         return false;
     }
-    if (sd->blk_len > sizeof(sd->data)) {
+    if (sd->blk_len == 0 || sd->blk_len > sizeof(sd->data)) {
         error_setg(errp, "sd-card: invalid blk_len %u", sd->blk_len);
         return false;
     }
@@ -1132,7 +1205,7 @@ static bool sd_vmstate_post_load(void *opaque, int version_id, Error **errp)
         || sd->state == sd_receivingdata_state) {
         uint32_t limit = sd->data_size;
 
-        if (sd->current_cmd == 18 || sd->current_cmd == 25) {
+        if (sd->data_cmd == 18 || sd->data_cmd == 25) {
             /* CMD18/CMD25 are bounded by the effective block length */
             limit = sd_blk_len(sd);
         }
@@ -1198,6 +1271,7 @@ static const VMStateDescription sd_vmstate = {
     .subsections = (const VMStateDescription * const []) {
         &sd_ocr_vmstate,
         &sd_data_size_vmstate,
+        &sd_data_cmd_vmstate,
         &emmc_extcsd_vmstate,
         &emmc_rpmb_vmstate,
         NULL
@@ -1721,6 +1795,7 @@ static sd_rsp_type_t sd_cmd_to_receivingdata(SDState *sd, SDRequest req,
     }
     assert(size > 0 && size <= sizeof(sd->data));
     sd->state = sd_receivingdata_state;
+    sd->data_cmd = req.cmd;
     sd->data_start = start;
     sd->data_offset = 0;
     /* sd->data[] used as receive buffer */
@@ -1739,6 +1814,7 @@ static sd_rsp_type_t sd_cmd_to_sendingdata(SDState *sd, SDRequest req,
 
     assert(size > 0 && size <= sizeof(sd->data));
     sd->state = sd_sendingdata_state;
+    sd->data_cmd = req.cmd;
     sd->data_start = start;
     sd->data_offset = 0;
     if (data) {
@@ -2482,6 +2558,7 @@ static sd_rsp_type_t sd_normal_command(SDState *sd, SDRequest req)
             }
 
             sd->state = sd_sendingdata_state;
+            sd->data_cmd = req.cmd;
             sd->data_start = addr;
             sd->data_offset = 0;
             return sd_r1;
@@ -2503,6 +2580,7 @@ static sd_rsp_type_t sd_normal_command(SDState *sd, SDRequest req)
             }
 
             sd->state = sd_receivingdata_state;
+            sd->data_cmd = req.cmd;
             sd->data_start = addr;
             sd->data_offset = 0;
             sd->blk_written = 0;
@@ -2793,8 +2871,8 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
     blk_len = sd_blk_len(sd);
     sdcard_write_data_dump(sd->proto->name,
                            sd->last_cmd_name,
-                           sd->current_cmd, sd->data_offset, buf, length);
-    switch (sd->current_cmd) {
+                           sd->data_cmd, sd->data_offset, buf, length);
+    switch (sd->data_cmd) {
     case 24:  /* CMD24:  WRITE_SINGLE_BLOCK */
         if (sd_generic_write_data(sd, buf, &length)) {
             if (sd_wp_violation(sd, sd->data_start)) {
@@ -2950,9 +3028,9 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
     blk_len = sd_blk_len(sd);
 
     trace_sdcard_read_data(sd->proto->name,
-                           sd->last_cmd_name, sd->current_cmd,
+                           sd->last_cmd_name, sd->data_cmd,
                            sd->data_offset, sd->data_size, blk_len);
-    switch (sd->current_cmd) {
+    switch (sd->data_cmd) {
     case 6:  /* CMD6:   SWITCH_FUNCTION */
     case 8:  /* CMD8:   SEND_EXT_CSD */
     case 9:  /* CMD9:   SEND_CSD */
