@@ -311,6 +311,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdcard"
+version = "0.1.0"
+dependencies = [
+ "block",
+ "bql",
+ "common",
+ "hwcore",
+ "migration",
+ "qom",
+ "sdcard-core",
+ "trace",
+ "util",
+]
+
+[[package]]
 name = "sdcard-core"
 version = "0.1.0"
 

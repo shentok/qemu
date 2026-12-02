@@ -1,0 +1,2 @@
+config X_SD_RUST
+    bool

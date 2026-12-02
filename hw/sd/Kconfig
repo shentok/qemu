@@ -9,6 +9,11 @@ config SSI_SD
 
 config SD
     bool
+    select SD_C if !HAVE_RUST
+    select X_SD_RUST if HAVE_RUST
+
+config SD_C
+    bool
 
 config SDHCI
     bool
