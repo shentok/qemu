@@ -817,18 +817,21 @@ static void sd_response_r1_make(SDState *sd, uint8_t *response)
 
 static void spi_response_r2_make(SDState *sd, uint8_t *resp)
 {
+    /* R1 clears the "clear on read" bits, so sample the status first */
+    uint32_t status = sd->card_status;
+
     /* Prepend R1 */
     sd_response_r1_make(sd, resp);
 
-    resp[1]  = FIELD_EX32(sd->card_status, CSR, CARD_IS_LOCKED) << 0;
-    resp[1] |= (FIELD_EX32(sd->card_status, CSR, LOCK_UNLOCK_FAILED)
-                || FIELD_EX32(sd->card_status, CSR, WP_ERASE_SKIP)) << 1;
-    resp[1] |= FIELD_EX32(sd->card_status, CSR, ERROR) << 2;
-    resp[1] |= FIELD_EX32(sd->card_status, CSR, CC_ERROR) << 3;
-    resp[1] |= FIELD_EX32(sd->card_status, CSR, CARD_ECC_FAILED) << 4;
-    resp[1] |= FIELD_EX32(sd->card_status, CSR, WP_VIOLATION) << 5;
-    resp[1] |= FIELD_EX32(sd->card_status, CSR, ERASE_PARAM) << 6;
-    resp[1] |= FIELD_EX32(sd->card_status, CSR, OUT_OF_RANGE) << 7;
+    resp[1]  = FIELD_EX32(status, CSR, CARD_IS_LOCKED) << 0;
+    resp[1] |= (FIELD_EX32(status, CSR, LOCK_UNLOCK_FAILED)
+                || FIELD_EX32(status, CSR, WP_ERASE_SKIP)) << 1;
+    resp[1] |= FIELD_EX32(status, CSR, ERROR) << 2;
+    resp[1] |= FIELD_EX32(status, CSR, CC_ERROR) << 3;
+    resp[1] |= FIELD_EX32(status, CSR, CARD_ECC_FAILED) << 4;
+    resp[1] |= FIELD_EX32(status, CSR, WP_VIOLATION) << 5;
+    resp[1] |= FIELD_EX32(status, CSR, ERASE_PARAM) << 6;
+    resp[1] |= FIELD_EX32(status, CSR, OUT_OF_RANGE) << 7;
 }
 
 static void sd_response_r3_make(SDState *sd, uint8_t *response)

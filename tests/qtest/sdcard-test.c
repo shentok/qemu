@@ -546,6 +546,30 @@ static void test_sd_block_count(void)
     card_stop(&c);
 }
 
+/* The SPI R2 response reports errors from the data phase */
+static void test_spi_r2_errors(void)
+{
+    g_autofree char *image = make_image(1 * MiB);
+    uint8_t csd[16], r2;
+    QTestState *qts = spi_start(image);
+
+    spi_identify(qts, csd);
+    g_assert_cmphex(spi_cmd(qts, 16, 2, NULL, 0), ==, 0x00);
+    g_assert_cmphex(spi_cmd(qts, 42, 0, NULL, 0), ==, 0x00);
+    spi_xfer(qts, 0xff);
+    spi_xfer(qts, 0xfe);    /* start block token */
+    spi_xfer(qts, 0x00);    /* unlock an unlocked card: fails */
+    spi_xfer(qts, 0x00);
+    spi_xfer(qts, 0xff);    /* CRC16 */
+    spi_xfer(qts, 0xff);
+    g_assert_cmphex(spi_xfer(qts, 0xff) & 0x1f, ==, 0x05);    /* accepted */
+    g_assert_cmphex(spi_cmd(qts, 13, 0, &r2, 1), ==, 0x00);
+    g_assert(r2 & 0x02);    /* LOCK_UNLOCK_FAILED */
+
+    qtest_quit(qts);
+    unlink(image);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -562,6 +586,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/spi/migrate-transfer", test_spi_migrate_transfer);
     qtest_add_func("/sdcard/sd/other-rca-during-read", test_sd_other_rca_during_read);
     qtest_add_func("/sdcard/sd/block-count", test_sd_block_count);
+    qtest_add_func("/sdcard/spi/r2-errors", test_spi_r2_errors);
 
     return g_test_run();
 }
