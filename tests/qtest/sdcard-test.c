@@ -629,6 +629,30 @@ static void test_emmc_switch_gp_partition(void)
     card_stop(&c);
 }
 
+/* QEMU fails to start with an error message containing @msg */
+static void assert_start_fails(const char *args, const char *msg)
+{
+    g_autofree char *cmd = g_strdup_printf("%s -machine kudo-bmc -display none"
+                                           " -S %s", qtest_qemu_binary(NULL),
+                                           args);
+    g_autofree char *out = NULL;
+    g_autofree char *err = NULL;
+    int status;
+
+    g_assert(g_spawn_command_line_sync(cmd, &out, &err, &status, NULL));
+    g_assert(WIFEXITED(status));
+    g_assert_cmpint(WEXITSTATUS(status), ==, 1);
+    g_assert(strstr(err, msg));
+}
+
+/* An invalid boot partition size stops realize before other checks */
+static void test_emmc_bad_boot_partition_size(void)
+{
+    assert_start_fails("-device emmc,boot-partition-size=1,"
+                       "rpmb-partition-size=1",
+                       "Invalid boot partition size: 1 B");
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -649,6 +673,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/reset-cancels-power-up", test_sd_reset_cancels_power_up);
     qtest_add_func("/sdcard/emmc/small-image", test_emmc_small_image);
     qtest_add_func("/sdcard/emmc/switch-gp-partition", test_emmc_switch_gp_partition);
+    qtest_add_func("/sdcard/emmc/bad-boot-partition-size",
+                   test_emmc_bad_boot_partition_size);
 
     return g_test_run();
 }

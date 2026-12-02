@@ -3376,6 +3376,7 @@ static void sd_realize(DeviceState *dev, Error **errp)
         error_append_hint(errp,
                           "The boot partition size must be multiples of 128K"
                           "and not larger than 32640K.\n");
+        return;
     }
     if (!QEMU_IS_ALIGNED(sd->rpmb_part_size, 128 * KiB) ||
         sd->rpmb_part_size > 128 * 128 * KiB) {
