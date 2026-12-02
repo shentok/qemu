@@ -1719,11 +1719,12 @@ static sd_rsp_type_t sd_cmd_to_receivingdata(SDState *sd, SDRequest req,
     if (sd->state != sd_transfer_state) {
         return sd_invalid_state_for_cmd(sd, req);
     }
+    assert(size > 0 && size <= sizeof(sd->data));
     sd->state = sd_receivingdata_state;
     sd->data_start = start;
     sd->data_offset = 0;
     /* sd->data[] used as receive buffer */
-    sd->data_size = size ?: sizeof(sd->data);
+    sd->data_size = size;
     return sd_r1;
 }
 
@@ -1736,16 +1737,14 @@ static sd_rsp_type_t sd_cmd_to_sendingdata(SDState *sd, SDRequest req,
         return sd_invalid_state_for_cmd(sd, req);
     }
 
+    assert(size > 0 && size <= sizeof(sd->data));
     sd->state = sd_sendingdata_state;
     sd->data_start = start;
     sd->data_offset = 0;
     if (data) {
-        assert(size > 0 && size <= sizeof(sd->data));
         memcpy(sd->data, data, size);
     }
-    if (size) {
-        sd->data_size = size;
-    }
+    sd->data_size = size;
     return sd_r1;
 }
 
