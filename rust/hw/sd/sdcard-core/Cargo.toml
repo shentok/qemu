@@ -1,0 +1,19 @@
+[package]
+name = "sdcard-core"
+version = "0.1.0"
+description = "SD/SPI-SD/eMMC card state machine (QEMU-independent core)"
+resolver = "2"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "sdcard_core"
+
+[lints]
+workspace = true
