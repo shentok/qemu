@@ -301,6 +301,26 @@ static void test_sd_gen_cmd_length(void)
     card_stop(&c);
 }
 
+/* LOCK_UNLOCK data blocks are blk_len bytes long */
+static void test_sd_lock_unlock_length(void)
+{
+    static const uint8_t lock[8] = { 0x05, 6, 's', 'e', 'c', 'r', 'e', 't' };
+    uint32_t status;
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+    g_assert(card_cmd(&c, 16, sizeof(lock), RSP_48, NULL));
+
+    /* Set a password and lock */
+    card_write(&c, 42, 0, lock, sizeof(lock), 1);
+    status = card_status(&c);
+    g_assert_cmpuint(R1_CURRENT_STATE(status), ==, STATE_TRANSFER);
+    g_assert(status & R1_CARD_IS_LOCKED);
+    card_stop(&c);
+}
+
 #define SSI0_BASE   0x40008000      /* lm3s6965evb SSI0, with ssi-sd */
 #define GPIOD_BASE  0x40007000      /* D0 is the chip select of ssi-sd */
 #define SSP_CR0     0x00
@@ -316,6 +336,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/emmc/sleep-awake", test_emmc_sleep_awake);
     qtest_add_func("/sdcard/sd/send-if-cond", test_sd_send_if_cond);
     qtest_add_func("/sdcard/sd/gen-cmd-length", test_sd_gen_cmd_length);
+    qtest_add_func("/sdcard/sd/lock-unlock-length",
+                   test_sd_lock_unlock_length);
 
     return g_test_run();
 }
