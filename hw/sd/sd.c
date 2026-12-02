@@ -937,7 +937,9 @@ static void sd_reset(DeviceState *dev)
     }
     size = sect << HWBLOCK_SHIFT;
     if (sd_is_emmc(sd)) {
-        size -= sd->boot_part_size * 2 + sd->rpmb_part_size;
+        uint64_t parts = sd->boot_part_size * 2 + sd->rpmb_part_size;
+
+        size = size > parts ? size - parts : 0;
     }
 
     sect = sd_addr_to_wpnum(size) + 1;

@@ -589,6 +589,27 @@ static void test_sd_reset_cancels_power_up(void)
     card_stop(&c);
 }
 
+/* An image smaller than the boot partitions has no user area */
+static void test_emmc_small_image(void)
+{
+    uint32_t r1;
+    Card c;
+
+    c.image = make_image(64 * KiB);
+    c.qts = qtest_init("-machine kudo-bmc -drive id=card0,if=none "
+                       "-device emmc,id=mmc0,drive=card0,"
+                       "boot-partition-size=131072");
+    sdhci_init(c.qts);
+    qtest_qmp_assert_success(c.qts, "{'execute': 'blockdev-change-medium',"
+                             " 'arguments': {'id': 'mmc0', 'filename': %s,"
+                             " 'format': 'raw'}}", c.image);
+    emmc_identify(&c);
+    card_select(&c);
+    g_assert(card_cmd(&c, 17, 0, RSP_48, &r1));
+    g_assert(r1 & R1_ADDRESS_ERROR);
+    card_stop(&c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -607,6 +628,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/block-count", test_sd_block_count);
     qtest_add_func("/sdcard/spi/r2-errors", test_spi_r2_errors);
     qtest_add_func("/sdcard/sd/reset-cancels-power-up", test_sd_reset_cancels_power_up);
+    qtest_add_func("/sdcard/emmc/small-image", test_emmc_small_image);
 
     return g_test_run();
 }
