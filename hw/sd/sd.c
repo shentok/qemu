@@ -3380,7 +3380,7 @@ static void sd_realize(DeviceState *dev, Error **errp)
     }
     if (!QEMU_IS_ALIGNED(sd->rpmb_part_size, 128 * KiB) ||
         sd->rpmb_part_size > 128 * 128 * KiB) {
-        char *size_str = size_to_str(sd->boot_part_size);
+        char *size_str = size_to_str(sd->rpmb_part_size);
 
         error_setg(errp, "Invalid RPMB partition size: %s", size_str);
         g_free(size_str);

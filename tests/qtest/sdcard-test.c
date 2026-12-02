@@ -660,6 +660,13 @@ static void test_emmc_bad_rpmb_partition_size(void)
                        "Invalid RPMB partition size");
 }
 
+/* The RPMB partition size error names the RPMB partition size */
+static void test_emmc_rpmb_partition_size_error(void)
+{
+    assert_start_fails("-device emmc,rpmb-partition-size=1",
+                       "Invalid RPMB partition size: 1 B");
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -684,6 +691,8 @@ int main(int argc, char **argv)
                    test_emmc_bad_boot_partition_size);
     qtest_add_func("/sdcard/emmc/bad-rpmb-partition-size",
                    test_emmc_bad_rpmb_partition_size);
+    qtest_add_func("/sdcard/emmc/rpmb-partition-size-error",
+                   test_emmc_rpmb_partition_size_error);
 
     return g_test_run();
 }
