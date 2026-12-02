@@ -1920,7 +1920,7 @@ static sd_rsp_type_t sd_cmd_SEND_IF_COND(SDState *sd, SDRequest req)
     sd->vhs = 0;
 
     /* No response if not exactly one VHS bit is set.  */
-    if (!(req.arg >> 8) || (req.arg >> (ctz32(req.arg & ~0xff) + 1))) {
+    if (!(req.arg >> 8) || !is_power_of_2(req.arg & ~0xff)) {
         return sd_is_spi(sd) ? sd_r7 : sd_r0;
     }
 

@@ -157,6 +157,19 @@ static void test_emmc_sleep_awake(void)
     card_stop(&c);
 }
 
+/* SEND_IF_COND accepts a single voltage supplied bit, even bit 31 */
+static void test_sd_send_if_cond(void)
+{
+    Card c;
+    uint32_t r7;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    card_cmd(&c, 0, 0, RSP_NONE, NULL);
+    g_assert(card_cmd(&c, 8, 0x80000000, RSP_48, &r7));
+    g_assert_cmphex(r7, ==, 0x80000000);
+    card_stop(&c);
+}
+
 /* SD identification, up to stand-by state */
 static void sd_identify(Card *c)
 {
@@ -262,6 +275,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/write-protect", test_sd_write_protect);
     qtest_add_func("/sdcard/emmc/sleep-reset", test_emmc_sleep_reset);
     qtest_add_func("/sdcard/emmc/sleep-awake", test_emmc_sleep_awake);
+    qtest_add_func("/sdcard/sd/send-if-cond", test_sd_send_if_cond);
 
     return g_test_run();
 }
