@@ -262,6 +262,45 @@ static void test_sd_write_protect(void)
     card_stop(&c);
 }
 
+/* Start a read data command of @blkcnt blocks of @blksize bytes */
+static void card_read_start(Card *c, uint8_t cmd, uint32_t arg,
+                            uint16_t blksize, uint16_t blkcnt)
+{
+    uint16_t trnmod = SDHC_TRNS_READ;
+
+    if (blkcnt > 1) {
+        trnmod |= SDHC_TRNS_MULTI | SDHC_TRNS_BLK_CNT_EN;
+    }
+    sdhci_cmd_regs(c->qts, SDHCI_BASE, blksize, blkcnt, arg, trnmod,
+                   (cmd << 8) | RSP_48 | SDHC_CMD_DATA_PRESENT);
+}
+
+static void card_read_data(Card *c, uint8_t *buf, size_t len)
+{
+    for (size_t i = 0; i < len; i += 4) {
+        stl_le_p(buf + i, qtest_readl(c->qts, SDHCI_BASE + SDHC_BDATA));
+    }
+}
+
+/* GEN_CMD data blocks are blk_len bytes long */
+static void test_sd_gen_cmd_length(void)
+{
+    uint8_t buf[8] = { 0 };
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+    g_assert(card_cmd(&c, 16, sizeof(buf), RSP_48, NULL));
+
+    card_write(&c, 56, 0, buf, sizeof(buf), 1);
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_TRANSFER);
+    card_read_start(&c, 56, 1, sizeof(buf), 1);
+    card_read_data(&c, buf, sizeof(buf));
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_TRANSFER);
+    card_stop(&c);
+}
+
 #define SSI0_BASE   0x40008000      /* lm3s6965evb SSI0, with ssi-sd */
 #define GPIOD_BASE  0x40007000      /* D0 is the chip select of ssi-sd */
 #define SSP_CR0     0x00
@@ -276,6 +315,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/emmc/sleep-reset", test_emmc_sleep_reset);
     qtest_add_func("/sdcard/emmc/sleep-awake", test_emmc_sleep_awake);
     qtest_add_func("/sdcard/sd/send-if-cond", test_sd_send_if_cond);
+    qtest_add_func("/sdcard/sd/gen-cmd-length", test_sd_gen_cmd_length);
 
     return g_test_run();
 }

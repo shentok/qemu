@@ -2312,9 +2312,9 @@ static sd_rsp_type_t sd_cmd_GEN_CMD(SDState *sd, SDRequest req)
     /* Vendor specific command: our model is RAZ/WI */
     if (req.arg & 1) {
         memset(sd->data, 0, sizeof(sd->data));
-        return sd_cmd_to_sendingdata(sd, req, 0, NULL, 0);
+        return sd_cmd_to_sendingdata(sd, req, 0, NULL, sd->blk_len);
     } else {
-        return sd_cmd_to_receivingdata(sd, req, 0, 0);
+        return sd_cmd_to_receivingdata(sd, req, 0, sd->blk_len);
     }
 }
 
