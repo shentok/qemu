@@ -85,6 +85,7 @@ enum SDCardModes {
     sd_inactive,
     sd_card_identification_mode,
     sd_data_transfer_mode,
+    sd_other_mode,          /* eMMC sleep, bus test and wait-irq states */
 };
 
 enum SDCardStates {
@@ -241,6 +242,7 @@ static const char *sd_mode_name(enum SDCardModes mode)
         [sd_inactive]                   = "inactive",
         [sd_card_identification_mode]   = "identification",
         [sd_data_transfer_mode]         = "transfer",
+        [sd_other_mode]                 = "other",
     };
     assert(mode < ARRAY_SIZE(mode_name));
     return mode_name[mode];
@@ -360,6 +362,10 @@ static enum SDCardModes sd_mode(SDState *sd)
     case sd_programming_state:
     case sd_disconnect_state:
         return sd_data_transfer_mode;
+    case sd_waitirq_state:
+    case sd_bus_test_state:
+    case sd_sleep_state:
+        return sd_other_mode;
     default:
         g_assert_not_reached();
     }
