@@ -756,56 +756,56 @@ unsafe impl ObjectType for Object {
 
 /// A reference-counted pointer to a QOM object.
 ///
-/// `Owned<T>` wraps `T` with automatic reference counting.  It increases the
-/// reference count when created via [`Owned::from`] or cloned, and decreases
+/// `Ref<T>` wraps `T` with automatic reference counting.  It increases the
+/// reference count when created via [`Ref::from`] or cloned, and decreases
 /// it when dropped.  This ensures that the reference count remains elevated
-/// as long as any `Owned<T>` references to it exist.
+/// as long as any `Ref<T>` references to it exist.
 ///
-/// `Owned<T>` can be used for two reasons:
+/// `Ref<T>` can be used for two reasons:
 /// * because the lifetime of the QOM object is unknown and someone else could
 ///   take a reference (similar to `Arc<T>`, for example): in this case, the
-///   object can escape and outlive the Rust struct that contains the `Owned<T>`
+///   object can escape and outlive the Rust struct that contains the `Ref<T>`
 ///   field;
 ///
 /// * to ensure that the object stays alive until after `Drop::drop` is called
 ///   on the Rust struct: in this case, the object will always die together with
-///   the Rust struct that contains the `Owned<T>` field.
+///   the Rust struct that contains the `Ref<T>` field.
 ///
 /// Child properties are an example of the second case: in C, an object that
 /// is created with `object_initialize_child` will die *before*
 /// `instance_finalize` is called, whereas Rust expects the struct to have valid
 /// contents when `Drop::drop` is called.  Therefore Rust structs that have
 /// child properties need to keep a reference to the child object.  Right now
-/// this can be done with `Owned<T>`; in the future one might have a separate
+/// this can be done with `Ref<T>`; in the future one might have a separate
 /// `Child<'parent, T>` smart pointer that keeps a reference to a `T`, like
-/// `Owned`, but does not allow cloning.
+/// `Ref`, but does not allow cloning.
 ///
-/// Note that dropping an `Owned<T>` requires the big QEMU lock to be taken.
+/// Note that dropping a `Ref<T>` requires the big QEMU lock to be taken.
 #[repr(transparent)]
 #[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Owned<T: ObjectType>(NonNull<T>);
+pub struct Ref<T: ObjectType>(NonNull<T>);
 
 // The following rationale for safety is taken from Linux's kernel::sync::Arc.
 
-// SAFETY: It is safe to send `Owned<T>` to another thread when the underlying
+// SAFETY: It is safe to send `Ref<T>` to another thread when the underlying
 // `T` is `Sync` because it effectively means sharing `&T` (which is safe
 // because `T` is `Sync`); additionally, it needs `T` to be `Send` because any
-// thread that has an `Owned<T>` may ultimately access `T` using a
+// thread that has a `Ref<T>` may ultimately access `T` using a
 // mutable reference when the reference count reaches zero and `T` is dropped.
-unsafe impl<T: ObjectType + Send + Sync> Send for Owned<T> {}
+unsafe impl<T: ObjectType + Send + Sync> Send for Ref<T> {}
 
-// SAFETY: It is safe to send `&Owned<T>` to another thread when the underlying
+// SAFETY: It is safe to send `&Ref<T>` to another thread when the underlying
 // `T` is `Sync` because it effectively means sharing `&T` (which is safe
 // because `T` is `Sync`); additionally, it needs `T` to be `Send` because any
-// thread that has a `&Owned<T>` may clone it and get an `Owned<T>` on that
+// thread that has a `&Ref<T>` may clone it and get a `Ref<T>` on that
 // thread, so the thread may ultimately access `T` using a mutable reference
 // when the reference count reaches zero and `T` is dropped.
-unsafe impl<T: ObjectType + Sync + Send> Sync for Owned<T> {}
+unsafe impl<T: ObjectType + Sync + Send> Sync for Ref<T> {}
 
-impl<T: ObjectType> Owned<T> {
+impl<T: ObjectType> Ref<T> {
     /// Convert a raw C pointer into an owned reference to the QOM
     /// object it points to.  The object's reference count will be
-    /// decreased when the `Owned` is dropped.
+    /// decreased when the `Ref` is dropped.
     ///
     /// # Panics
     ///
@@ -817,21 +817,21 @@ impl<T: ObjectType> Owned<T> {
     /// The object must not be embedded in another unless the outer
     /// object is guaranteed to have a longer lifetime.
     ///
-    /// A raw pointer obtained via [`Owned::into_raw()`] can always be passed
-    /// back to `from_raw()` (assuming the original `Owned` was valid!),
+    /// A raw pointer obtained via [`Ref::into_raw()`] can always be passed
+    /// back to `from_raw()` (assuming the original `Ref` was valid!),
     /// since the owned reference remains there between the calls to
     /// `into_raw()` and `from_raw()`.
     pub unsafe fn from_raw(ptr: *const T) -> Self {
         // SAFETY NOTE: while NonNull requires a mutable pointer, only
         // Deref is implemented so the pointer passed to from_raw
         // remains const
-        Owned(NonNull::new(ptr.cast_mut()).unwrap())
+        Ref(NonNull::new(ptr.cast_mut()).unwrap())
     }
 
     /// Obtain a raw C pointer from a reference.  `src` is consumed
     /// and the reference is leaked.
     #[allow(clippy::missing_const_for_fn)]
-    pub fn into_raw(src: Owned<T>) -> *mut T {
+    pub fn into_raw(src: Ref<T>) -> *mut T {
         let src = ManuallyDrop::new(src);
         src.0.as_ptr()
     }
@@ -850,47 +850,47 @@ impl<T: ObjectType> Owned<T> {
             // SAFETY NOTE: while NonNull requires a mutable pointer, only
             // Deref is implemented so the reference passed to from_raw
             // remains shared
-            Owned(NonNull::new_unchecked(obj.as_mut_ptr()))
+            Ref(NonNull::new_unchecked(obj.as_mut_ptr()))
         }
     }
 }
 
-impl<T: ObjectType> Clone for Owned<T> {
+impl<T: ObjectType> Clone for Ref<T> {
     fn clone(&self) -> Self {
         // SAFETY: creation method is unsafe; whoever calls it has
         // responsibility that the pointer is valid, and remains valid
-        // throughout the lifetime of the `Owned<T>` and its clones.
-        unsafe { Owned::from(self.deref()) }
+        // throughout the lifetime of the `Ref<T>` and its clones.
+        unsafe { Ref::from(self.deref()) }
     }
 }
 
-impl<T: ObjectType> Deref for Owned<T> {
+impl<T: ObjectType> Deref for Ref<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
         // SAFETY: creation method is unsafe; whoever calls it has
         // responsibility that the pointer is valid, and remains valid
-        // throughout the lifetime of the `Owned<T>` and its clones.
+        // throughout the lifetime of the `Ref<T>` and its clones.
         // With that guarantee, reference counting ensures that
         // the object remains alive.
         unsafe { &*self.0.as_ptr() }
     }
 }
-impl<T: ObjectType> ObjectDeref for Owned<T> {}
+impl<T: ObjectType> ObjectDeref for Ref<T> {}
 
-impl<T: ObjectType> Drop for Owned<T> {
+impl<T: ObjectType> Drop for Ref<T> {
     fn drop(&mut self) {
         assert!(bql::is_locked());
         // SAFETY: creation method is unsafe, and whoever calls it has
         // responsibility that the pointer is valid, and remains valid
-        // throughout the lifetime of the `Owned<T>` and its clones.
+        // throughout the lifetime of the `Ref<T>` and its clones.
         unsafe {
             object_unref(self.as_object_mut_ptr().cast::<c_void>());
         }
     }
 }
 
-impl<T: IsA<Object>> fmt::Debug for Owned<T> {
+impl<T: IsA<Object>> fmt::Debug for Ref<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         self.deref().debug_fmt(f)
     }
@@ -903,14 +903,14 @@ impl<T: IsA<Object>> fmt::Debug for Owned<T> {
 /// which guarantees safety via `IsA`
 pub trait ObjectClassMethods: IsA<Object> {
     /// Return a new reference counted instance of this class
-    fn new() -> Owned<Self> {
+    fn new() -> Ref<Self> {
         assert!(bql::is_locked());
         // SAFETY: the object created by object_new is allocated on
         // the heap and has a reference count of 1
         unsafe {
             let raw_obj = object_new(Self::TYPE_NAME.as_ptr());
             let obj = Object::from_raw(raw_obj).unsafe_cast::<Self>();
-            Owned::from_raw(obj)
+            Ref::from_raw(obj)
         }
     }
 }
@@ -958,4 +958,4 @@ where
 impl<T> ObjectClassMethods for T where T: IsA<Object> {}
 impl<R: ObjectDeref> ObjectMethods for R where R::Target: IsA<Object> {}
 
-impl_vmstate_pointer!(Owned<T> where T: VMState + ObjectType);
+impl_vmstate_pointer!(Ref<T> where T: VMState + ObjectType);

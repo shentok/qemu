@@ -78,7 +78,7 @@
 //!
 //! ```ignore
 //! # use bql::BqlRefCell;
-//! # use qom::{Owned, ParentField};
+//! # use qom::{Ref, ParentField};
 //! # use system::{InterruptSource, IRQState, SysBusDevice};
 //! # const N_GPIOS: usize = 8;
 //! # struct PL061Registers { /* ... */ }

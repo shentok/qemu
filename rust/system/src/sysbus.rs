@@ -96,10 +96,10 @@ where
         }
     }
 
-    // Owned<> is used here because sysbus_connect_irq (via
+    // Ref<> is used here because sysbus_connect_irq (via
     // object_property_set_link) adds a reference to the IRQState,
     // which can prolong its life
-    fn connect_irq(&self, id: u32, irq: &Owned<IRQState>) {
+    fn connect_irq(&self, id: u32, irq: &Ref<IRQState>) {
         assert!(bql::is_locked());
         let id: i32 = id.try_into().unwrap();
         let irq: &IRQState = irq;

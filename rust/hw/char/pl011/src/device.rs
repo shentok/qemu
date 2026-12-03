@@ -116,7 +116,7 @@ pub struct PL011State {
     #[doc(alias = "irq")]
     pub interrupts: [InterruptSource; IRQMASK.len()],
     #[doc(alias = "clk")]
-    pub clock: Owned<Clock>,
+    pub clock: Ref<Clock>,
     #[doc(alias = "migrate_clk")]
     #[property(rename = "migrate-clk", default = true)]
     pub migrate_clock: bool,
@@ -683,12 +683,12 @@ pub unsafe extern "C" fn pl011_create(
     chr: *mut Chardev,
 ) -> *mut DeviceState {
     // SAFETY: The callers promise that they have owned references.
-    // They do not gift them to pl011_create, so use `Owned::from`.
-    let irq = unsafe { Owned::<IRQState>::from(&*irq) };
+    // They do not gift them to pl011_create, so use `Ref::from`.
+    let irq = unsafe { Ref::<IRQState>::from(&*irq) };
 
     let dev = PL011State::new();
     if !chr.is_null() {
-        let chr = unsafe { Owned::<Chardev>::from(&*chr) };
+        let chr = unsafe { Ref::<Chardev>::from(&*chr) };
         dev.prop_set_chr("chardev", &chr);
     }
     dev.sysbus_realize().unwrap_fatal();

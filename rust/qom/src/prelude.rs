@@ -10,7 +10,7 @@ pub use crate::qom::ObjectDeref;
 pub use crate::qom::ObjectImpl;
 pub use crate::qom::ObjectMethods;
 pub use crate::qom::ObjectType;
-pub use crate::qom::Owned;
+pub use crate::qom::Ref;
 pub use crate::qom::ParentField;
 pub use crate::qom::ParentInit;
 

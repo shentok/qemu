@@ -301,7 +301,7 @@ impl DeviceState {
         name: &str,
         _cb: &F,
         events: ClockEvent,
-    ) -> Owned<Clock>
+    ) -> Ref<Clock>
     where
         T::ParentType: IsA<DeviceState>,
     {
@@ -310,11 +310,11 @@ impl DeviceState {
             name: &str,
             cb: Option<unsafe extern "C" fn(*mut c_void, ClockEvent)>,
             events: ClockEvent,
-        ) -> Owned<Clock> {
+        ) -> Ref<Clock> {
             assert!(bql::is_locked());
 
             // SAFETY: the clock is heap allocated, but qdev_init_clock_in()
-            // does not gift the reference to its caller; so use Owned::from to
+            // does not gift the reference to its caller; so use Ref::from to
             // add one.  The callback is disabled automatically when the clock
             // is unparented, which happens before the device is finalized.
             unsafe {
@@ -328,7 +328,7 @@ impl DeviceState {
                 );
 
                 let clk: &Clock = Clock::from_raw(clk);
-                Owned::from(clk)
+                Ref::from(clk)
             }
         }
 
@@ -357,7 +357,7 @@ impl DeviceState {
     /// which Rust code has a reference to a child object) it would be
     /// possible for this function to return a `&Clock` too.
     #[inline]
-    pub fn init_clock_out<T: DeviceImpl>(this: &mut ParentInit<T>, name: &str) -> Owned<Clock>
+    pub fn init_clock_out<T: DeviceImpl>(this: &mut ParentInit<T>, name: &str) -> Ref<Clock>
     where
         T::ParentType: IsA<DeviceState>,
     {
@@ -367,7 +367,7 @@ impl DeviceState {
             let clk = bindings::qdev_init_clock_out(dev.0.as_mut_ptr(), cstr.as_ptr());
 
             let clk: &Clock = Clock::from_raw(clk);
-            Owned::from(clk)
+            Ref::from(clk)
         }
     }
 }
@@ -381,7 +381,7 @@ pub trait DeviceMethods: ObjectDeref
 where
     Self::Target: IsA<DeviceState>,
 {
-    fn prop_set_chr(&self, propname: &str, chr: &Owned<Chardev>) {
+    fn prop_set_chr(&self, propname: &str, chr: &Ref<Chardev>) {
         assert!(bql::is_locked());
         let c_propname = CString::new(propname).unwrap();
         let chr: &Chardev = chr;
