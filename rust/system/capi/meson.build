@@ -18,6 +18,7 @@ _system_capi_obj = custom_target('system-capi.o',
   command: [find_program('../../../scripts/rust/localize-staticlib.sh'),
             find_program('objcopy'), '@OUTPUT@', '@INPUT@',
             'sysbus_*', 'foreach_dynamic_sysbus_device', 'qemu_machine_*',
+            'current_machine',
             '--'] + meson.get_compiler('c').cmd_array())
 
 # Linked as an object, as it registers its types from a constructor.

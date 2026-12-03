@@ -7,10 +7,13 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/core/boards.h"
 #include "hw/core/qdev.h"
 #include "qom/object.h"
 #include "system/memory-internal.h"
 #include "system/system.h"
+
+MachineState *current_machine;
 
 static void qemu_create_machine_containers(Object *machine)
 {
@@ -29,6 +32,7 @@ Object *qemu_machine_create(ObjectClass *class)
 {
     Object *machine = object_new_with_class(class);
 
+    current_machine = MACHINE(machine);
     object_property_add_child(object_get_root(), "machine", machine);
     qemu_create_machine_containers(machine);
     object_property_add_child(machine_get_container("unattached"),

@@ -235,8 +235,6 @@ GlobalProperty hw_compat_4_2[] = {
 };
 const size_t hw_compat_4_2_len = G_N_ELEMENTS(hw_compat_4_2);
 
-MachineState *current_machine;
-
 static char *machine_get_kernel(Object *obj, Error **errp)
 {
     MachineState *ms = MACHINE(obj);

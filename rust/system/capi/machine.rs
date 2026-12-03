@@ -25,6 +25,10 @@ unsafe extern "C" {
 
 static MACHINE: Mutex<Option<Ref<Object>>> = Mutex::new(None);
 
+/// The C-visible global.  Only this module writes it.
+#[no_mangle]
+pub static mut current_machine: *mut QomObject = std::ptr::null_mut();
+
 /// Create the machine and take ownership of its QOM reference.
 ///
 /// The machine is added to the QOM root, which takes another reference.
@@ -41,8 +45,11 @@ pub unsafe extern "C" fn qemu_machine_create(class: *mut ObjectClass) -> *mut Qo
 
     let ptr = machine.as_mut_ptr::<Object>().cast::<QomObject>();
 
-    // SAFETY: the machine is a newly created QOM object.
+    // SAFETY: `ptr` is the newly created machine.  Publish it before
+    // initializing its containers and guest memory, which may consult the
+    // current machine.
     unsafe {
+        current_machine = ptr;
         object_property_add_child(object_get_root(), c"machine".as_ptr(), ptr);
     }
 
@@ -69,7 +76,12 @@ pub unsafe extern "C" fn qemu_machine_create(class: *mut ObjectClass) -> *mut Qo
     ptr
 }
 
-/// Remove the machine from the QOM root and release the Rust-owned reference.
+/// Detach the machine from the QOM root and keep it alive until process exit.
+///
+/// QOM device finalization queues RCU callbacks that can run after
+/// `qemu_cleanup()` has returned.  Those callbacks dereference
+/// `current_machine` through `current_accel()`, so releasing the last machine
+/// reference here is not safe: QEMU's teardown does not quiesce them.
 ///
 /// The caller must hold the BQL.
 #[no_mangle]
@@ -77,12 +89,16 @@ pub unsafe extern "C" fn qemu_machine_destroy() {
     let machine = MACHINE.lock().unwrap().take();
 
     if let Some(machine) = machine {
+        let ptr = machine.as_mut_ptr::<Object>().cast::<QomObject>();
+
         // SAFETY: the machine was added to the QOM root in
         // qemu_machine_create().
         unsafe {
-            object_unparent(machine.as_mut_ptr::<Object>().cast::<QomObject>());
+            object_unparent(ptr);
         }
-        // `machine` is dropped here, releasing the reference returned by
-        // object_new_with_class().
+
+        // Keep `current_machine` and the machine allocation valid for RCU
+        // callbacks that outlive the main thread.
+        std::mem::forget(machine);
     }
 }

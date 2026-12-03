@@ -2209,7 +2209,7 @@ static bool qemu_create_machine(QDict *qdict)
         }
     }
 
-    current_machine = MACHINE(qemu_machine_create(OBJECT_CLASS(machine_class)));
+    qemu_machine_create(OBJECT_CLASS(machine_class));
 
     /*
      * Get the default machine options from the machine if it is not already
