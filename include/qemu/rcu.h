@@ -120,6 +120,10 @@ static inline void rcu_read_unlock(void)
 
 void synchronize_rcu(void);
 
+/* Out-of-line versions of rcu_read_lock and rcu_read_unlock, for Rust */
+void rcu_read_lock_outlined(void);
+void rcu_read_unlock_outlined(void);
+
 /*
  * Reader thread registration.
  */
