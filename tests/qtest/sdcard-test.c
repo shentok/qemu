@@ -4,6 +4,10 @@
  * The cards sit on the SDHCI of the kudo-bmc board, or behind ssi-sd on the
  * SPI bus of the Stellaris lm3s6965evb board.
  *
+ * The migration tests take the source and destination binaries from
+ * QTEST_QEMU_BINARY_SRC and QTEST_QEMU_BINARY_DST, if set, so that two
+ * builds of the card can be checked against each other.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -37,6 +41,7 @@ enum {
 typedef struct Card {
     QTestState *qts;
     char *image;
+    char *args;         /* the command line, for a migration destination */
     uint16_t rca;
 } Card;
 
@@ -76,11 +81,12 @@ static void card_start(Card *c, const char *dev, size_t size,
                        const char *extra)
 {
     c->image = make_image(size);
-    c->qts = qtest_initf("-machine kudo-bmc "
-                         "-device %s,drive=card0 "
-                         "-drive id=card0,if=none,file=%s,format=raw,"
-                         "auto-read-only=off %s",
-                         dev, c->image, extra ? extra : "");
+    c->args = g_strdup_printf("-machine kudo-bmc "
+                              "-device %s,drive=card0 "
+                              "-drive id=card0,if=none,file=%s,format=raw,"
+                              "auto-read-only=off,file.locking=off %s",
+                              dev, c->image, extra ? extra : "");
+    c->qts = qtest_init_ext("QTEST_QEMU_BINARY_SRC", c->args, NULL, true);
     c->rca = 0;
     sdhci_init(c->qts);
 }
@@ -90,6 +96,7 @@ static void card_stop(Card *c)
     qtest_quit(c->qts);
     unlink(c->image);
     g_free(c->image);
+    g_free(c->args);
 }
 
 /* Send a command; returns whether the card responded */
@@ -373,17 +380,21 @@ static void test_sd_status_during_read(void)
 #define SSP_CR1     0x04
 #define SSP_DR      0x08
 
-static QTestState *spi_boot(const char *image, const char *extra)
+static QTestState *spi_boot(const char *var, const char *image,
+                            const char *extra)
 {
-    return qtest_initf("-machine lm3s6965evb "
-                       "-drive if=sd,index=0,file=%s,format=raw,"
-                       "file.locking=off %s",
-                       image, extra ? extra : "");
+    g_autofree char *args =
+        g_strdup_printf("-machine lm3s6965evb "
+                        "-drive if=sd,index=0,file=%s,format=raw,"
+                        "file.locking=off %s",
+                        image, extra ? extra : "");
+
+    return qtest_init_ext(var, args, NULL, true);
 }
 
 static QTestState *spi_start(const char *image)
 {
-    QTestState *qts = spi_boot(image, NULL);
+    QTestState *qts = spi_boot("QTEST_QEMU_BINARY_SRC", image, NULL);
 
     qtest_writel(qts, GPIOD_BASE + 0x400, 1);       /* D0 is an output */
     /* The board raised D0 behind the PL061's back: toggle it */
@@ -485,7 +496,7 @@ static void test_spi_migrate_transfer(void)
     qobject_unref(rsp);
 
     incoming = g_strdup_printf("-incoming %s", uri);
-    dst = spi_boot(image, incoming);
+    dst = spi_boot("QTEST_QEMU_BINARY_DST", image, incoming);
     while (strcmp(qmp_status(dst, "query-status", &rsp), "running")) {
         qobject_unref(rsp);
         g_usleep(10 * 1000);
@@ -498,6 +509,155 @@ static void test_spi_migrate_transfer(void)
     qtest_quit(dst);
     unlink(state);
     unlink(image);
+}
+
+/* Migrate the machine of @c to a new destination machine, which @c then uses */
+static void card_migrate(Card *c)
+{
+    g_autofree char *state = NULL;
+    g_autofree char *uri = NULL;
+    g_autofree char *args = NULL;
+    QTestState *dst;
+    QDict *rsp;
+    int fd;
+
+    fd = g_file_open_tmp("sdcard-test-vm-XXXXXX", &state, NULL);
+    g_assert(fd >= 0);
+    close(fd);
+    uri = g_strdup_printf("file:%s", state);
+
+    qtest_qmp_assert_success(c->qts, "{'execute': 'migrate',"
+                             " 'arguments': {'uri': %s}}", uri);
+    while (strcmp(qmp_status(c->qts, "query-migrate", &rsp), "completed")) {
+        g_assert(strcmp(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                      "status"), "failed"));
+        qobject_unref(rsp);
+        g_usleep(10 * 1000);
+    }
+    qobject_unref(rsp);
+
+    args = g_strdup_printf("%s -incoming %s", c->args, uri);
+    dst = qtest_init_ext("QTEST_QEMU_BINARY_DST", args, NULL, true);
+    while (strcmp(qmp_status(dst, "query-status", &rsp), "running")) {
+        qobject_unref(rsp);
+        g_usleep(10 * 1000);
+    }
+    qobject_unref(rsp);
+
+    qtest_quit(c->qts);
+    c->qts = dst;
+    unlink(state);
+}
+
+/* A multiple block read survives migration, with a status in between */
+static void test_sd_migrate_read(void)
+{
+    uint8_t buf[4 * 512];
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+    card_read_start(&c, 18, 512, 512, 4);
+    card_read_data(&c, buf, 512 + 256);
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_SENDING);
+    card_migrate(&c);
+    card_read_data(&c, buf + 512 + 256, sizeof(buf) - 512 - 256);
+    assert_image_data(buf, 512, sizeof(buf));
+    g_assert(card_cmd(&c, 12, 0, RSP_NONE, NULL));
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_TRANSFER);
+    card_stop(&c);
+}
+
+/* A multiple block write survives migration */
+static void test_sd_migrate_write(void)
+{
+    g_autofree char *data = NULL;
+    uint8_t buf[4 * 512];
+    Card c;
+
+    for (size_t i = 0; i < sizeof(buf); i++) {
+        buf[i] = i * 3 + 1;
+    }
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    sd_identify(&c);
+    card_select(&c);
+    sdhci_cmd_regs(c.qts, SDHCI_BASE, 512, 4, 1024,
+                   SDHC_TRNS_WRITE | SDHC_TRNS_MULTI | SDHC_TRNS_BLK_CNT_EN,
+                   (25 << 8) | RSP_48 | SDHC_CMD_DATA_PRESENT);
+    for (size_t i = 0; i < 2 * 512; i += 4) {
+        qtest_writel(c.qts, SDHCI_BASE + SDHC_BDATA, ldl_le_p(buf + i));
+    }
+    card_migrate(&c);
+    for (size_t i = 2 * 512; i < sizeof(buf); i += 4) {
+        qtest_writel(c.qts, SDHCI_BASE + SDHC_BDATA, ldl_le_p(buf + i));
+    }
+    g_assert(card_cmd(&c, 12, 0, RSP_48_BUSY, NULL));
+    g_assert_cmpuint(R1_CURRENT_STATE(card_status(&c)), ==, STATE_TRANSFER);
+
+    g_assert(g_file_get_contents(c.image, &data, NULL, NULL));
+    g_assert(!memcmp(data + 1024, buf, sizeof(buf)));
+    assert_image_unchanged(&c, 0, 1024);
+    assert_image_unchanged(&c, 1024 + sizeof(buf), 512);
+    card_stop(&c);
+}
+
+/* The partition access and the RPMB result survive migration */
+static void test_emmc_migrate_rpmb(void)
+{
+    uint8_t frame[512] = { 0 };
+    uint8_t got[512];
+    uint32_t r1;
+    Card c;
+
+    card_start(&c, "emmc,boot-partition-size=131072,"
+               "rpmb-partition-size=131072,auth-key="
+               "000102030405060708090a0b0c0d0e0f"
+               "101112131415161718191a1b1c1d1e1f",
+               3 * 128 * KiB + 1 * MiB, NULL);
+    emmc_identify(&c);
+    card_select(&c);
+
+    /* Read the write counter: request, then fetch the result frame */
+    g_assert(card_cmd(&c, 6, 3 << 24 | 179 << 16 | 3 << 8, RSP_48_BUSY, &r1));
+    g_assert(!(r1 & R1_SWITCH_ERROR));
+    for (int i = 0; i < 16; i++) {
+        frame[484 + i] = 0x40 + i;                  /* nonce */
+    }
+    stw_be_p(frame + 510, 0x0002);                  /* READ_WRITE_COUNTER */
+    card_write(&c, 25, 0, frame, 512, 1);
+    g_assert(card_cmd(&c, 12, 0, RSP_48_BUSY, NULL));
+
+    card_migrate(&c);
+    card_read_start(&c, 18, 0, 512, 1);
+    card_read_data(&c, got, sizeof(got));
+    g_assert(card_cmd(&c, 12, 0, RSP_NONE, NULL));
+    g_assert(!memcmp(got + 484, frame + 484, 16));
+    g_assert_cmphex(lduw_be_p(got + 508), ==, 0);   /* result OK */
+    g_assert_cmphex(lduw_be_p(got + 510), ==, 0x0200);
+    card_stop(&c);
+}
+
+/* A power-up pending after an enquiry ACMD41 survives migration */
+static void test_sd_migrate_power_up(void)
+{
+    uint32_t ocr;
+    Card c;
+
+    card_start(&c, "sd-card", 1 * MiB, NULL);
+    card_cmd(&c, 0, 0, RSP_NONE, NULL);
+    g_assert(card_cmd(&c, 55, 0, RSP_48, NULL));
+    g_assert(card_cmd(&c, 41, 0, RSP_48, &ocr));
+    g_assert(!(ocr & (1u << 31)));
+    card_migrate(&c);
+    g_assert(card_cmd(&c, 55, 0, RSP_48, NULL));
+    g_assert(card_cmd(&c, 41, 0, RSP_48, &ocr));
+    g_assert(!(ocr & (1u << 31)));
+    qtest_clock_step(c.qts, 1000 * 1000);
+    g_assert(card_cmd(&c, 55, 0, RSP_48, NULL));
+    g_assert(card_cmd(&c, 41, 0, RSP_48, &ocr));
+    g_assert(ocr & (1u << 31));
+    card_stop(&c);
 }
 
 /* A command for another card does not rewind a transfer */
@@ -703,6 +863,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/sd/lock-unlock", test_sd_lock_unlock);
     qtest_add_func("/sdcard/sd/status-during-read", test_sd_status_during_read);
     qtest_add_func("/sdcard/spi/migrate-transfer", test_spi_migrate_transfer);
+    qtest_add_func("/sdcard/sd/migrate-read", test_sd_migrate_read);
+    qtest_add_func("/sdcard/sd/migrate-write", test_sd_migrate_write);
+    qtest_add_func("/sdcard/sd/migrate-power-up", test_sd_migrate_power_up);
+    qtest_add_func("/sdcard/emmc/migrate-rpmb", test_emmc_migrate_rpmb);
     qtest_add_func("/sdcard/sd/other-rca-during-read", test_sd_other_rca_during_read);
     qtest_add_func("/sdcard/sd/block-count", test_sd_block_count);
     qtest_add_func("/sdcard/spi/r2-errors", test_spi_r2_errors);
