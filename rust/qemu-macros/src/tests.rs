@@ -115,6 +115,7 @@ fn test_derive_device() {
             }
         },
         quote! {
+            #[allow(unsafe_code)]
             unsafe impl ::hwcore::DevicePropertiesImpl for DummyState {
                 const PROPERTIES: &'static [::hwcore::bindings::Property] = &[
                     ::hwcore::bindings::Property {
@@ -143,6 +144,7 @@ fn test_derive_device() {
             }
         },
         quote! {
+            #[allow(unsafe_code)]
             unsafe impl ::hwcore::DevicePropertiesImpl for DummyState {
                 const PROPERTIES: &'static [::hwcore::bindings::Property] = &[
                     ::hwcore::bindings::Property {
@@ -173,6 +175,7 @@ fn test_derive_device() {
             }
         },
         quote! {
+            #[allow(unsafe_code)]
             unsafe impl ::hwcore::DevicePropertiesImpl for DummyState {
                 const PROPERTIES: &'static [::hwcore::bindings::Property] = &[
                     ::hwcore::bindings::Property {
@@ -204,6 +207,7 @@ fn test_derive_device() {
             }
         },
         quote! {
+            #[allow(unsafe_code)]
             unsafe impl ::hwcore::DevicePropertiesImpl for DummyState {
                 const PROPERTIES: &'static [::hwcore::bindings::Property] = &[
                     ::hwcore::bindings::Property {
@@ -235,6 +239,7 @@ fn test_derive_device() {
             }
         },
         quote! {
+            #[allow(unsafe_code)]
             unsafe impl ::hwcore::DevicePropertiesImpl for DummyState {
                 const PROPERTIES: &'static [::hwcore::bindings::Property] = &[
                     ::hwcore::bindings::Property {

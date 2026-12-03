@@ -296,7 +296,11 @@ fn derive_device_or_error(input: DeriveInput) -> Result<proc_macro2::TokenStream
         });
     }
 
+    // The impl is sound because every property's PropertyInfo comes from
+    // the QDevProp implementation of its field type, so it may appear in
+    // modules that deny unsafe code.
     Ok(quote_spanned! {input.span() =>
+        #[allow(unsafe_code)]
         unsafe impl ::hwcore::DevicePropertiesImpl for #name {
             const PROPERTIES: &'static [::hwcore::bindings::Property] = &[
                 #(#properties_expanded),*
