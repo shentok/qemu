@@ -93,15 +93,15 @@
 //! without incurring into violations of orphan rules for traits.
 
 use std::{
-    ffi::{c_void, CStr},
+    ffi::{c_void, CStr, CString},
     fmt,
     marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit},
+    mem::{size_of, ManuallyDrop, MaybeUninit},
     ops::{Deref, DerefMut},
     ptr::NonNull,
 };
 
-use common::Opaque;
+use common::{uninit::MaybeUninitField, Opaque};
 use migration::{impl_vmstate_pointer, impl_vmstate_transparent};
 
 use crate::bindings::{
@@ -771,14 +771,11 @@ unsafe impl ObjectType for Object {
 ///   on the Rust struct: in this case, the object will always die together with
 ///   the Rust struct that contains the `Ref<T>` field.
 ///
-/// Child properties are an example of the second case: in C, an object that
-/// is created with `object_initialize_child` will die *before*
-/// `instance_finalize` is called, whereas Rust expects the struct to have valid
-/// contents when `Drop::drop` is called.  Therefore Rust structs that have
-/// child properties need to keep a reference to the child object.  Right now
-/// this can be done with `Ref<T>`; in the future one might have a separate
-/// `Child<'parent, T>` smart pointer that keeps a reference to a `T`, like
-/// `Ref`, but does not allow cloning.
+/// Child objects that are allocated on the heap, such as clocks, are an
+/// example of the second case: the child property drops its reference
+/// before `instance_finalize` is called, whereas Rust expects the struct to
+/// have valid contents when `Drop::drop` is called.  Children embedded in
+/// the struct use [`Child<T>`] instead.
 ///
 /// Note that dropping a `Ref<T>` requires the big QEMU lock to be taken.
 #[repr(transparent)]
@@ -891,6 +888,77 @@ impl<T: ObjectType> Drop for Ref<T> {
 }
 
 impl<T: IsA<Object>> fmt::Debug for Ref<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.deref().debug_fmt(f)
+    }
+}
+
+/// An object embedded in its parent, like those created by C
+/// `object_initialize_child`.
+///
+/// The parent's `child<>` property owns the child: it is finalized when
+/// the parent's properties are released, which happens before the
+/// parent's `instance_finalize` and thus before the parent struct is
+/// dropped.  The child therefore must not be used from the `Drop`
+/// implementation of its parent; dropping the `Child<T>` checks that the
+/// child was finalized, and aborts if a reference to it was leaked.
+#[repr(transparent)]
+pub struct Child<T: ObjectType>(ManuallyDrop<T>);
+impl_vmstate_transparent!(Child<T> where T: VMState + ObjectType);
+
+impl<T: ObjectImpl> Child<T> {
+    /// Initialize the child in `field` as an object of type `T`, and add it
+    /// to the struct containing `field` as the child property `name`.
+    ///
+    /// # Safety
+    ///
+    /// Must be called from the `instance_init` of the parent, after its
+    /// parent types were initialized; for example:
+    ///
+    /// ```ignore
+    /// Child::init(&mut uninit_field_mut!(*this, timer), "timer");
+    /// ```
+    pub unsafe fn init<P: ObjectType>(field: &mut MaybeUninitField<'_, P, Self>, name: &str) {
+        let parent = MaybeUninitField::parent_mut(field).cast::<bindings::Object>();
+        let name = CString::new(name).unwrap();
+        // SAFETY: the field lies within the parent, which is an object being
+        // initialized; the property holds the reference that the object
+        // starts with
+        unsafe {
+            bindings::object_initialize_child_internal(
+                parent,
+                name.as_ptr(),
+                field.as_mut_ptr().cast::<c_void>(),
+                size_of::<T>(),
+                T::TYPE_NAME.as_ptr(),
+            );
+        }
+    }
+}
+
+impl<T: ObjectType> Deref for Child<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: ObjectType> ObjectDeref for Child<T> {}
+
+impl<T: ObjectType> Drop for Child<T> {
+    fn drop(&mut self) {
+        let obj = self.0.as_object_ptr();
+        // SAFETY: the memory holds the object header, finalized by now
+        let (count, parent) = unsafe { ((*obj).ref_, (*obj).parent) };
+        if count != 0 || !parent.is_null() {
+            eprintln!("embedded child {obj:p} outlives its parent: {count} references left");
+            std::process::abort();
+        }
+    }
+}
+
+impl<T: IsA<Object>> fmt::Debug for Child<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         self.deref().debug_fmt(f)
     }
