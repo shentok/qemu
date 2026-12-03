@@ -49,7 +49,7 @@ impl SdCardClassRs {
             self.kind = kind;
         }
         let dc = &mut self.parent_class.parent_class;
-        if let Some(desc) = T::DESC {
+        if let Some(desc) = <T as SdCardImpl>::DESC {
             dc.desc = desc.as_ptr();
         }
         dc.class_init::<T>();

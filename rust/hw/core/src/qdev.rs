@@ -5,7 +5,7 @@
 //! Bindings to create devices and access device functionality from Rust.
 
 use std::{
-    ffi::{c_char, c_int, c_void, CStr, CString},
+    ffi::{c_char, c_int, c_ulong, c_void, CStr, CString},
     ptr::{addr_of, NonNull},
 };
 
@@ -15,7 +15,7 @@ use migration::{impl_vmstate_c_struct, VMStateDescription};
 use qom::{prelude::*, ObjectClass};
 use util::{Error, Result};
 
-pub use crate::bindings::{ClockEvent, ResetType};
+pub use crate::bindings::{ClockEvent, DeviceCategory, ResetType};
 use crate::{
     bindings::{self, qdev_init_gpio_in, qdev_init_gpio_out, DeviceClass, Property},
     irq::InterruptSource,
@@ -203,10 +203,37 @@ pub trait DeviceImpl:
     /// with the function pointed to by `REALIZE`.
     const REALIZE: Option<fn(&Self) -> Result<()>> = None;
 
+    /// Undoes what `REALIZE` did; called when the device is unrealized,
+    /// for example after hot unplug.
+    ///
+    /// If not `None`, the parent class's `unrealize` method is overridden
+    /// with the function pointed to by `UNREALIZE`.
+    const UNREALIZE: Option<fn(&Self)> = None;
+
     /// A `VMStateDescription` providing the migration format for the device
     /// Not a `const` because referencing statics in constants is unstable
     /// until Rust 1.83.0.
     const VMSTATE: Option<VMStateDescription<Self>> = None;
+
+    /// The type of bus the device plugs into.  `None` inherits the
+    /// parent class's bus type.
+    const BUS_TYPE: Option<&'static CStr> = None;
+
+    /// A description of the device for `-device help`.  `None` inherits
+    /// the parent class's description.
+    const DESC: Option<&'static CStr> = None;
+
+    /// The categories `-device help` lists the device under, in addition
+    /// to those of the parent class.
+    const CATEGORIES: &'static [DeviceCategory] = &[];
+
+    /// Whether `-device` and `device_add` can create the device.  `None`
+    /// inherits the parent class's setting.
+    const USER_CREATABLE: Option<bool> = None;
+
+    /// Whether the device can be plugged and unplugged at run time.
+    /// `None` inherits the parent class's setting.
+    const HOTPLUGGABLE: Option<bool> = None;
 }
 
 /// # Safety
@@ -225,6 +252,18 @@ unsafe extern "C" fn rust_realize_fn<T: DeviceImpl>(
     unsafe {
         Error::ok_or_propagate(result, errp);
     }
+}
+
+/// # Safety
+///
+/// This function is only called through the QOM machinery and
+/// used by `DeviceClass::class_init`.
+/// We expect the FFI user of this function to pass a valid pointer that
+/// can be downcasted to type `T`. We also expect the device is
+/// readable/writeable from one thread at any time.
+unsafe extern "C" fn rust_unrealize_fn<T: DeviceImpl>(dev: *mut bindings::DeviceState) {
+    let state = NonNull::new(dev).unwrap().cast::<T>();
+    T::UNREALIZE.unwrap()(unsafe { state.as_ref() });
 }
 
 #[repr(transparent)]
@@ -260,8 +299,29 @@ impl DeviceClassExt for DeviceClass {
         if <T as DeviceImpl>::REALIZE.is_some() {
             self.realize = Some(rust_realize_fn::<T>);
         }
+        if <T as DeviceImpl>::UNREALIZE.is_some() {
+            self.unrealize = Some(rust_unrealize_fn::<T>);
+        }
         if let Some(ref vmsd) = <T as DeviceImpl>::VMSTATE {
             self.vmsd = vmsd.as_ref();
+        }
+        if let Some(bus_type) = <T as DeviceImpl>::BUS_TYPE {
+            self.bus_type = bus_type.as_ptr();
+        }
+        if let Some(desc) = <T as DeviceImpl>::DESC {
+            self.desc = desc.as_ptr();
+        }
+        for &category in <T as DeviceImpl>::CATEGORIES {
+            // set_bit(category, dc->categories)
+            let bit = category as usize;
+            let bits = c_ulong::BITS as usize;
+            self.categories[bit / bits] |= 1 << (bit % bits);
+        }
+        if let Some(user_creatable) = <T as DeviceImpl>::USER_CREATABLE {
+            self.user_creatable = user_creatable;
+        }
+        if let Some(hotpluggable) = <T as DeviceImpl>::HOTPLUGGABLE {
+            self.hotpluggable = hotpluggable;
         }
         let prop = <T as DevicePropertiesImpl>::PROPERTIES;
         if !prop.is_empty() {

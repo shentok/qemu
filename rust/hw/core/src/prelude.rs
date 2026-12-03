@@ -2,6 +2,7 @@
 
 pub use crate::qdev::Clock;
 
+pub use crate::qdev::DeviceCategory;
 pub use crate::qdev::DeviceClassExt;
 pub use crate::qdev::DeviceState;
 pub use crate::qdev::DeviceImpl;
