@@ -10,12 +10,12 @@
 //!
 //! Release callbacks may add or delete properties of the object being
 //! released.  The table therefore never lends out a reference across a
-//! callback, and iterators work by position.
+//! callback, and walks that call back into C code either restart after
+//! each callback or work on a copy of the list.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     ffi::{c_char, c_void, CStr},
-    hash::{Hash, Hasher},
     ptr,
 };
 
@@ -31,44 +31,34 @@ use crate::{
     types::{class_parent, type_of_object},
 };
 
-/// The name of a property, compared by contents.  Points into the
-/// property it belongs to.
+/// The properties of a class or an object.
+///
+/// The properties live in a `GHashTable` keyed by name, as in C: the order
+/// of the table is that of iteration, which is visible to guests through
+/// the order in which boards enumerate their children (for example the
+/// host bridges in the ACPI CEDT).  The table owns its properties, and
+/// frees them when they are deleted or the table is dropped.
 #[derive(Clone, Copy)]
-struct Key(*const c_char);
+pub struct PropertyTable(*mut glib_sys::GHashTable);
 
-impl Key {
-    fn as_cstr(&self) -> &CStr {
-        // SAFETY: keys point to the name of a live property
-        unsafe { cstr(self.0) }
-    }
-}
-
-impl PartialEq for Key {
-    fn eq(&self, other: &Key) -> bool {
-        self.as_cstr() == other.as_cstr()
-    }
-}
-
-impl Eq for Key {}
-
-impl Hash for Key {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_cstr().hash(state);
-    }
-}
-
-/// The properties of a class or an object, in the order they were added.
-#[derive(Default)]
-pub struct PropertyTable {
-    order: Vec<*mut ObjectProperty>,
-    index: HashMap<Key, *mut ObjectProperty>,
+unsafe extern "C" fn drop_property(p: glib_sys::gpointer) {
+    // SAFETY: values come from Box::into_raw in insert
+    free_property(unsafe { Box::from_raw(p.cast::<ObjectProperty>()) });
 }
 
 impl PropertyTable {
-    /// A new table, as a pointer to store in the `properties` field of a
-    /// class or object.
+    /// A new table, to store in the `properties` field of a class or
+    /// object.
     pub(crate) fn new_raw() -> *mut glib_sys::GHashTable {
-        Box::into_raw(Box::<PropertyTable>::default()).cast()
+        // SAFETY: plain allocation
+        unsafe {
+            glib_sys::g_hash_table_new_full(
+                Some(glib_sys::g_str_hash),
+                Some(glib_sys::g_str_equal),
+                None,
+                Some(drop_property),
+            )
+        }
     }
 
     /// Free a table created by [`new_raw`](Self::new_raw) and its
@@ -78,7 +68,9 @@ impl PropertyTable {
     ///
     /// `table` must come from `new_raw`, and no longer be used.
     pub(crate) unsafe fn free_raw(table: *mut glib_sys::GHashTable) {
-        drop(unsafe { Box::from_raw(table.cast::<PropertyTable>()) });
+        unsafe {
+            glib_sys::g_hash_table_unref(table);
+        }
     }
 
     /// The table stored at `p`, or `None` for an object that is being
@@ -86,55 +78,60 @@ impl PropertyTable {
     ///
     /// # Safety
     ///
-    /// `p` must be NULL or come from `new_raw`.  The result must not be
-    /// kept across callbacks that may change the table.
-    unsafe fn from_raw<'a>(p: *mut glib_sys::GHashTable) -> Option<&'a mut PropertyTable> {
-        unsafe { p.cast::<PropertyTable>().as_mut() }
+    /// `p` must be NULL or come from `new_raw`, and stay valid while the
+    /// result is used.
+    unsafe fn from_raw(p: *mut glib_sys::GHashTable) -> Option<PropertyTable> {
+        (!p.is_null()).then_some(PropertyTable(p))
     }
 
     pub fn len(&self) -> usize {
-        self.order.len()
+        // SAFETY: the table is valid
+        unsafe { glib_sys::g_hash_table_size(self.0) as usize }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
-    }
-
-    fn get(&self, pos: usize) -> Option<*mut ObjectProperty> {
-        self.order.get(pos).copied()
+        self.len() == 0
     }
 
     fn find(&self, name: &CStr) -> Option<*mut ObjectProperty> {
-        self.index.get(&Key(name.as_ptr())).copied()
+        // SAFETY: the table is valid
+        let p = unsafe { glib_sys::g_hash_table_lookup(self.0, name.as_ptr().cast()) };
+        (!p.is_null()).then_some(p.cast())
     }
 
-    fn insert(&mut self, prop: Box<ObjectProperty>) -> *mut ObjectProperty {
+    fn insert(&self, prop: Box<ObjectProperty>) -> *mut ObjectProperty {
         let prop = Box::into_raw(prop);
         // SAFETY: the name lives as long as the property
-        let old = self.index.insert(Key(unsafe { (*prop).name }), prop);
-        assert!(old.is_none());
-        self.order.push(prop);
+        let added =
+            unsafe { glib_sys::g_hash_table_insert(self.0, (*prop).name.cast(), prop.cast()) };
+        assert!(added != 0);
         prop
     }
 
     /// Take `prop` out of the table; the caller frees it.
-    fn remove(&mut self, prop: *mut ObjectProperty) -> Box<ObjectProperty> {
+    fn remove(&self, prop: *mut ObjectProperty) -> Box<ObjectProperty> {
         // SAFETY: prop is in the table
-        self.index.remove(&Key(unsafe { (*prop).name }));
-        let pos = self.order.iter().position(|&p| p == prop).unwrap();
-        self.order.remove(pos);
+        let stolen = unsafe { glib_sys::g_hash_table_steal(self.0, (*prop).name.cast()) };
+        assert!(stolen != 0);
         // SAFETY: from Box::into_raw in insert
         unsafe { Box::from_raw(prop) }
     }
-}
 
-impl Drop for PropertyTable {
-    fn drop(&mut self) {
-        self.index.clear();
-        for prop in self.order.drain(..) {
-            // SAFETY: from Box::into_raw in insert
-            free_property(unsafe { Box::from_raw(prop) });
+    /// The properties, in the order of the table.
+    fn to_vec(self) -> Vec<*mut ObjectProperty> {
+        let mut v = Vec::with_capacity(self.len());
+        let mut iter = std::mem::MaybeUninit::<glib_sys::GHashTableIter>::uninit();
+        let mut value = ptr::null_mut();
+        // SAFETY: the table is valid and not changed while iterating
+        unsafe {
+            glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), self.0);
+            while glib_sys::g_hash_table_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &mut value)
+                != 0
+            {
+                v.push(value.cast());
+            }
         }
+        v
     }
 }
 
@@ -177,14 +174,14 @@ fn new_property(
 /// # Safety
 ///
 /// `obj` must be a valid object.
-unsafe fn instance_table<'a>(obj: *mut Object) -> Option<&'a mut PropertyTable> {
+unsafe fn instance_table(obj: *mut Object) -> Option<PropertyTable> {
     unsafe { PropertyTable::from_raw((*obj).properties) }
 }
 
 /// # Safety
 ///
 /// `class` must be a class created by this crate.
-unsafe fn class_table<'a>(class: *mut ObjectClass) -> &'a mut PropertyTable {
+unsafe fn class_table(class: *mut ObjectClass) -> PropertyTable {
     unsafe { PropertyTable::from_raw((*class).properties) }.unwrap()
 }
 
@@ -397,33 +394,39 @@ pub unsafe fn object_property_del(obj: *mut Object, name: &CStr) {
 
 /// Iterates the properties of an object, then those of its class and its
 /// ancestors, nearest first; or only those of a class and its ancestors.
+/// Like a `GHashTableIter`, it must not outlive changes to the table it is
+/// iterating.
+#[repr(C)]
 pub struct PropertyIter {
-    table: *mut glib_sys::GHashTable,
-    pos: usize,
     next_class: *mut ObjectClass,
+    iter: glib_sys::GHashTableIter,
 }
 
 impl PropertyIter {
+    fn start(table: *mut glib_sys::GHashTable, next_class: *mut ObjectClass) -> Self {
+        let mut iter = std::mem::MaybeUninit::<glib_sys::GHashTableIter>::uninit();
+        // SAFETY: table is a valid table
+        unsafe {
+            glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), table);
+            PropertyIter {
+                next_class,
+                iter: iter.assume_init(),
+            }
+        }
+    }
+
     /// # Safety
     ///
     /// `obj` must be a valid object that outlives the iterator.
     pub unsafe fn new(obj: *mut Object) -> Self {
-        PropertyIter {
-            table: unsafe { (*obj).properties },
-            pos: 0,
-            next_class: unsafe { (*obj).class },
-        }
+        unsafe { Self::start((*obj).properties, (*obj).class) }
     }
 
     /// # Safety
     ///
     /// `class` must be a class created by this crate.
     pub unsafe fn new_class(class: *mut ObjectClass) -> Self {
-        PropertyIter {
-            table: unsafe { (*class).properties },
-            pos: 0,
-            next_class: unsafe { class_parent(class) },
-        }
+        unsafe { Self::start((*class).properties, class_parent(class)) }
     }
 }
 
@@ -431,23 +434,20 @@ impl Iterator for PropertyIter {
     type Item = *mut ObjectProperty;
 
     fn next(&mut self) -> Option<*mut ObjectProperty> {
-        loop {
-            // SAFETY: the table belongs to the object or a class
-            let table = unsafe { PropertyTable::from_raw(self.table) };
-            if let Some(prop) = table.and_then(|t| t.get(self.pos)) {
-                self.pos += 1;
-                return Some(prop);
-            }
-            if self.next_class.is_null() {
-                return None;
-            }
-            // SAFETY: classes created by this crate
-            unsafe {
-                self.table = (*self.next_class).properties;
+        let mut value = ptr::null_mut();
+        // SAFETY: the iterator was initialized on a valid table, and the
+        // classes were created by this crate
+        unsafe {
+            while glib_sys::g_hash_table_iter_next(&mut self.iter, ptr::null_mut(), &mut value) == 0
+            {
+                if self.next_class.is_null() {
+                    return None;
+                }
+                glib_sys::g_hash_table_iter_init(&mut self.iter, (*self.next_class).properties);
                 self.next_class = class_parent(self.next_class);
             }
-            self.pos = 0;
         }
+        Some(value.cast())
     }
 }
 
@@ -628,9 +628,8 @@ pub unsafe fn is_child(prop: *const ObjectProperty) -> bool {
 pub(crate) unsafe fn child_properties(obj: *mut Object) -> Vec<*mut ObjectProperty> {
     unsafe { instance_table(obj) }
         .map(|t| {
-            t.order
-                .iter()
-                .copied()
+            t.to_vec()
+                .into_iter()
                 .filter(|&p| unsafe { is_child(p) })
                 .collect()
         })

@@ -38,6 +38,37 @@ fn log(s: impl Into<String>) {
     LOG.with(|l| l.borrow_mut().push(s.into()));
 }
 
+/// The order in which C iterates a property table holding `names`, added
+/// in that order: that of a `GHashTable` of strings.
+fn hash_order<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let keys: Vec<std::ffi::CString> = names
+        .iter()
+        .map(|n| std::ffi::CString::new(*n).unwrap())
+        .collect();
+    let mut order = Vec::new();
+    // SAFETY: the keys outlive the table
+    unsafe {
+        let table =
+            glib_sys::g_hash_table_new(Some(glib_sys::g_str_hash), Some(glib_sys::g_str_equal));
+        for (i, k) in keys.iter().enumerate() {
+            glib_sys::g_hash_table_insert(
+                table,
+                k.as_ptr().cast_mut().cast(),
+                ptr::without_provenance_mut(i + 1),
+            );
+        }
+        let mut iter = std::mem::MaybeUninit::uninit();
+        let mut value = ptr::null_mut();
+        glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), table);
+        while glib_sys::g_hash_table_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &mut value) != 0
+        {
+            order.push(names[value.addr() - 1]);
+        }
+        glib_sys::g_hash_table_unref(table);
+    }
+    order
+}
+
 fn take_log() -> String {
     LOG.with(|l| l.borrow_mut().drain(..).collect::<Vec<_>>().join(" "))
 }
@@ -331,7 +362,9 @@ unsafe extern "C" fn release_deletes_p2(
     }
 }
 
-/// A release may delete other properties; each is released exactly once.
+/// A release may delete other properties.  Release does not remove a
+/// property from the table, so one that was released already is released
+/// again when deleted, as in C.
 #[test]
 fn release_changes_table() {
     reg_leaf(c"rc-leaf");
@@ -363,7 +396,12 @@ fn release_changes_table() {
     }
     take_releases();
     drop(obj);
-    assert_eq!(take_releases(), ["p1", "p2"]);
+    let expected: &[&str] = if hash_order(&["p1", "p2"])[0] == "p1" {
+        &["p1", "p2"]
+    } else {
+        &["p2", "p1", "p2"]
+    };
+    assert_eq!(take_releases(), expected);
     take_log();
 }
 
@@ -469,10 +507,16 @@ fn children_finalized_first() {
 
     take_log();
     drop(parent);
-    assert_eq!(
-        take_log(),
-        "unparent(cf-leaf) fin-a(cf-leaf) unparent(cf-embedded) fin-c(cf-embedded) fin-b(cf-parent)"
-    );
+    // The children go in the order of the table.
+    let mut expected: Vec<&str> = hash_order(&["heap", "embedded"])
+        .into_iter()
+        .map(|c| match c {
+            "heap" => "unparent(cf-leaf) fin-a(cf-leaf)",
+            _ => "unparent(cf-embedded) fin-c(cf-embedded)",
+        })
+        .collect();
+    expected.push("fin-b(cf-parent)");
+    assert_eq!(take_log(), expected.join(" "));
 }
 
 /// A Child that is dropped while still alive aborts; a finalized one is
@@ -660,7 +704,7 @@ fn interface_cast() {
 }
 
 /// Instance properties come first, then class properties from the type up
-/// to the root.
+/// to the root; each table in the order of a `GHashTable`.
 #[test]
 fn property_iteration_order() {
     reg_abc(c"io-a", c"io-b", c"io-c");
@@ -681,7 +725,10 @@ fn property_iteration_order() {
         let names: Vec<String> = PropertyIter::new(o)
             .map(|p| cstr((*p).name).to_str().unwrap().to_owned())
             .collect();
-        assert_eq!(names, ["inst", "val", "counted", "type"]);
+        let mut expected = vec!["inst"];
+        expected.extend(hash_order(&["val", "counted"]));
+        expected.push("type");
+        assert_eq!(names, expected);
     }
     drop(obj);
     take_releases();
@@ -771,4 +818,76 @@ fn paths() {
         object_unparent(Ref::as_ptr(&y));
     }
     take_log();
+}
+
+/// Children are visited in the order of a `GHashTable`, which boards make
+/// guest-visible, such as in ACPI tables.
+#[test]
+fn child_order() {
+    reg_leaf(c"co-leaf");
+    let parent = Ref::new(c"co-leaf");
+    let p = Ref::as_ptr(&parent);
+    let names: Vec<String> = (0..24).map(|i| format!("child{i}")).collect();
+    let cnames: Vec<std::ffi::CString> = names
+        .iter()
+        .map(|n| std::ffi::CString::new(n.as_str()).unwrap())
+        .collect();
+    unsafe {
+        for n in &cnames {
+            let child = object_new(c"co-leaf");
+            object_property_try_add_child(p, n, child, ptr::null_mut());
+            object_unref(child);
+        }
+        for n in &cnames[3..9] {
+            object_property_del(p, n);
+        }
+    }
+    let mut kept: Vec<&str> = names.iter().map(String::as_str).collect();
+    let deleted: Vec<&str> = kept.drain(3..9).collect();
+    // Replay the same insertions and deletions on a plain table.
+    let mut expected = Vec::new();
+    unsafe {
+        let table =
+            glib_sys::g_hash_table_new(Some(glib_sys::g_str_hash), Some(glib_sys::g_str_equal));
+        for n in &cnames {
+            glib_sys::g_hash_table_insert(
+                table,
+                n.as_ptr().cast_mut().cast(),
+                n.as_ptr().cast_mut().cast(),
+            );
+        }
+        for n in &cnames[3..9] {
+            glib_sys::g_hash_table_remove(table, n.as_ptr().cast());
+        }
+        let mut iter = std::mem::MaybeUninit::uninit();
+        let mut value = ptr::null_mut();
+        glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), table);
+        while glib_sys::g_hash_table_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &mut value) != 0
+        {
+            expected.push(cstr(value.cast()).to_str().unwrap().to_owned());
+        }
+        glib_sys::g_hash_table_unref(table);
+    }
+    assert_eq!(expected.len(), kept.len());
+    assert!(deleted.iter().all(|d| !expected.iter().any(|e| e == d)));
+
+    let mut visited = Vec::new();
+    unsafe {
+        crate::object::child_foreach(p, false, &mut |child| {
+            visited.push(canonical_name(child));
+            0
+        });
+    }
+    assert_eq!(visited, expected);
+    drop(parent);
+    take_log();
+}
+
+fn canonical_name(child: *mut Object) -> String {
+    // SAFETY: child is a valid child
+    unsafe { crate::property::canonical_path_component(child) }
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
 }
