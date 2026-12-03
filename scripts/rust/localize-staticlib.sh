@@ -22,12 +22,14 @@ shift
 
 # COMDAT groups, such as DW.ref.rust_eh_personality, would be merged with
 # those of the other Rust code in the binary, while the symbols that refer
-# to them are now local.  Give them names of their own.
+# to them are now local.  Give them names of their own, unique to this
+# object, as there can be several such objects in one binary.
+tag=$(basename "$out" | tr -c 'A-Za-z0-9_\n' '_')
 redefine=
 groups=$(readelf -gW "$out.tmp" |
          sed -n "s/^COMDAT group section .*\[\(.*\)\] contains.*/\1/p")
 for sig in $groups; do
-    redefine="$redefine --redefine-sym=$sig=localized.$sig"
+    redefine="$redefine --redefine-sym=$sig=localized.$tag.$sig"
 done
 "$objcopy" --wildcard $keep $redefine "$out.tmp" "$out"
 rm -f "$out.tmp"
