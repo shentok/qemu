@@ -5,7 +5,7 @@
 //! Bindings to create devices and access device functionality from Rust.
 
 use std::{
-    ffi::{c_int, c_void, CStr, CString},
+    ffi::{c_char, c_int, c_void, CStr, CString},
     ptr::{addr_of, NonNull},
 };
 
@@ -159,6 +159,26 @@ impl_qdev_prop!(i32, qdev_prop_int32);
 impl_qdev_prop!(i64, qdev_prop_int64);
 impl_qdev_prop!(chardev::CharFrontend, qdev_prop_chr);
 impl_qdev_prop!(block::BlockBackendRef, qdev_prop_drive);
+impl_qdev_prop!(PropString, qdev_prop_string);
+
+/// An optional string, the target of a string property
+/// (`DEFINE_PROP_STRING` in C).  qdev owns and frees it.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct PropString(*mut c_char);
+
+// SAFETY: set by qdev before realize and only read afterwards, with the
+// BQL held.
+unsafe impl Send for PropString {}
+unsafe impl Sync for PropString {}
+
+impl PropString {
+    /// The string, or `None` if the property is unset.
+    pub fn as_c_str(&self) -> Option<&CStr> {
+        // SAFETY: qdev stores NULL or a valid, owned C string.
+        (!self.0.is_null()).then(|| unsafe { CStr::from_ptr(self.0) })
+    }
+}
 
 /// Trait to define device properties.
 ///
@@ -403,6 +423,12 @@ where
             rust_irq_handler::<Self::Target, F>;
 
         do_init_gpio_in(self.upcast(), num_lines, gpio_in_cb);
+    }
+
+    /// The bus the device sits on, or `None` if it is not on a bus.
+    fn parent_bus(&self) -> Option<NonNull<bindings::BusState>> {
+        // SAFETY: the device is valid; the bus outlives it.
+        NonNull::new(unsafe { bindings::qdev_get_parent_bus(self.upcast().as_mut_ptr()) })
     }
 
     fn init_gpio_out(&self, pins: &[InterruptSource]) {
