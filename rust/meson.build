@@ -12,10 +12,10 @@ subdir('qemu-macros')
 
 subdir('common')
 subdir('bindings')
+subdir('qom-core')
 subdir('bits')
 
 subdir('util')
-subdir('qom-core')
 subdir('bql')
 subdir('migration')
 subdir('qom')

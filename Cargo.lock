@@ -295,6 +295,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "qom-core-capi"
+version = "0.1.0"
+dependencies = [
+ "qom-core",
+]
+
+[[package]]
 name = "qom-sys"
 version = "0.1.0"
 dependencies = [

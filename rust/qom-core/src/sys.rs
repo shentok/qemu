@@ -16,6 +16,7 @@ pub use qom_sys::{
     OBJ_PROP_LINK_CLASS, OBJ_PROP_LINK_DIRECT, OBJ_PROP_LINK_STRONG,
 };
 pub use util_sys::{Error, QObject, Visitor};
+pub use {glib_sys, qom_sys, util_sys};
 
 extern "C" {
     pub static str_type_info: QAPITypeInfo;

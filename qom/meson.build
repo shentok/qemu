@@ -1,11 +1,13 @@
 qom_ss.add(genh)
 qom_ss.add(files(
   'container.c',
-  'object.c',
   'object-helpers.c',
   'object_interfaces.c',
   'qom-qobject.c',
 ))
+if not rust_qom
+  qom_ss.add(files('object.c'))
+endif
 if have_system
   qom_ss.add(files('compat-properties.c'))
 endif

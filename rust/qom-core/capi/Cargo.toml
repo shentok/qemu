@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "qom-core-capi"
+version = "0.1.0"
+description = "The C API of the QEMU Object Model core"
+resolver = "2"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "qom_core_capi"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+qom-core = { path = ".." }
+
+[lints]
+workspace = true

@@ -232,7 +232,7 @@ impl TypeDesc {
         self.initialize()
     }
 
-    pub(crate) fn as_type_impl(&'static self) -> *mut TypeImpl {
+    pub fn as_type_impl(&'static self) -> *mut TypeImpl {
         ptr::from_ref(self).cast_mut().cast()
     }
 
