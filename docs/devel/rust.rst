@@ -318,6 +318,20 @@ Rust crates for devices (``qom``, ``hwcore``, ``system``) do not link the
 ``capi`` crates; they keep using QOM, qdev and sysbus through the C API, so
 that there is only one type registry and one main system bus.
 
+The machine object is also owned by ``rust/system/capi``.  ``system/vl.c``
+still selects the machine class and applies the default ``-machine`` options,
+but ``qemu_machine_create()`` takes the QOM reference, publishes
+``current_machine``, creates the machine containers, attaches the default
+system bus, fixes the target page size, and initializes guest memory.
+``qemu_machine_destroy()`` detaches the machine from the QOM root during
+cleanup.  It intentionally keeps the allocation alive until process exit:
+QOM device finalization queues RCU callbacks that can run after
+``qemu_cleanup()`` and dereference ``current_machine`` through
+``current_accel()``.
+
+When Rust is disabled, ``system/machine.c`` provides the C implementation
+and keeps the machine alive for the process lifetime, as before.
+
 The property tables of objects and classes are ``GHashTable``\ s, as in C,
 because their iteration order is visible to the guest: for example, ACPI
 tables list devices in the order in which ``object_child_foreach`` finds them.
