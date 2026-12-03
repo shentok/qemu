@@ -6,6 +6,7 @@ bindgen_dirs = [
   'migration-sys',
   'qom-sys',
   'chardev-sys',
+  'block-sys',
   'hwcore-sys',
   'system-sys',
 ]
@@ -33,5 +34,6 @@ subdir('util-sys')
 subdir('migration-sys')
 subdir('qom-sys')
 subdir('chardev-sys')
+subdir('block-sys')
 subdir('hwcore-sys')
 subdir('system-sys')

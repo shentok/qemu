@@ -37,6 +37,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "block"
+version = "0.1.0"
+dependencies = [
+ "block-sys",
+ "common",
+ "util",
+]
+
+[[package]]
+name = "block-sys"
+version = "0.1.0"
+dependencies = [
+ "common",
+ "glib-sys",
+ "qom-sys",
+ "util-sys",
+]
+
+[[package]]
 name = "bql"
 version = "0.1.0"
 dependencies = [
@@ -141,6 +160,7 @@ dependencies = [
 name = "hwcore"
 version = "0.1.0"
 dependencies = [
+ "block",
  "bql",
  "chardev",
  "common",
@@ -156,6 +176,7 @@ dependencies = [
 name = "hwcore-sys"
 version = "0.1.0"
 dependencies = [
+ "block-sys",
  "chardev-sys",
  "common",
  "glib-sys",

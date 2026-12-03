@@ -19,6 +19,7 @@
     clippy::too_many_arguments
 )]
 
+use block_sys::BlockBackend;
 use chardev_sys::Chardev;
 use common::Zeroable;
 use glib_sys::GSList;

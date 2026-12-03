@@ -17,6 +17,7 @@ path = "lib.rs"
 [dependencies]
 glib-sys = { workspace = true }
 common = { path = "../../common" }
+block-sys = { path = "../block-sys" }
 chardev-sys = { path = "../chardev-sys" }
 qom-sys = { path = "../qom-sys" }
 migration-sys = { path = "../migration-sys" }
@@ -29,3 +30,4 @@ workspace = true
 header = "wrapper.h"
 rustified-enum = ["DeviceCategory", "GpioPolarity", "MachineInitPhase", "ResetType"]
 bitfield-enum = ["ClockEvent"]
+blocklist-type = ["BlockBackend"]

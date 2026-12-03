@@ -158,6 +158,7 @@ impl_qdev_prop!(usize, qdev_prop_usize);
 impl_qdev_prop!(i32, qdev_prop_int32);
 impl_qdev_prop!(i64, qdev_prop_int64);
 impl_qdev_prop!(chardev::CharFrontend, qdev_prop_chr);
+impl_qdev_prop!(block::BlockBackendRef, qdev_prop_drive);
 
 /// Trait to define device properties.
 ///

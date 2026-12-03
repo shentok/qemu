@@ -1,0 +1,29 @@
+[package]
+name = "block-sys"
+version = "0.1.0"
+description = "Rust sys bindings for QEMU/block"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+glib-sys = { workspace = true }
+common = { path = "../../common" }
+qom-sys = { path = "../qom-sys" }
+util-sys = { path = "../util-sys" }
+
+[lints]
+workspace = true
+
+[package.metadata.bindgen]
+header = "wrapper.h"
+# Device attachment is left to hwcore, which owns DeviceState.
+blocklist-function = ["blk_attach_dev", "blk_detach_dev", "blk_get_attached_dev"]

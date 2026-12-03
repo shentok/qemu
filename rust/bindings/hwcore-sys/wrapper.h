@@ -15,7 +15,6 @@ typedef struct IRQState *qemu_irq;
 typedef void (*qemu_irq_handler)(void *opaque, int n, int level);
 
 /* Once bindings exist, these could move to a different *-sys crate.  */
-typedef struct BlockBackend BlockBackend;
 typedef struct Monitor Monitor;
 typedef struct NetClientState NetClientState;
 
