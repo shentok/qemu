@@ -510,8 +510,6 @@ impl<T> BqlRefCell<T> {
                 self.borrowed_at.set(Some(std::panic::Location::caller()));
             }
 
-            crate::block_unlock(true);
-
             // SAFETY: `BorrowRef` ensures that there is only immutable access
             // to the value while borrowed.
             let value = unsafe { NonNull::new_unchecked(self.value.get()) };
@@ -563,9 +561,6 @@ impl<T> BqlRefCell<T> {
             {
                 self.borrowed_at.set(Some(std::panic::Location::caller()));
             }
-
-            // SAFETY: this only adjusts a counter
-            crate::block_unlock(true);
 
             // SAFETY: `BorrowRefMut` guarantees unique access.
             let value = unsafe { NonNull::new_unchecked(self.value.get()) };
@@ -715,6 +710,7 @@ impl<'b> BorrowRef<'b> {
             // 2. It was > 0 and < isize::MAX, i.e. there were read borrows, and isize is
             //    large enough to represent having one more read borrow
             borrow.set(b);
+            crate::block_unlock(true);
             Some(BorrowRef { borrow })
         }
     }
@@ -768,6 +764,18 @@ impl<'b, T> BqlRef<'b, T> {
     /// `BqlRef::clone(...)`. A `Clone` implementation or a method would
     /// interfere with the widespread use of `r.borrow().clone()` to clone
     /// the contents of a `BqlRefCell`.
+    ///
+    /// ```
+    /// # use bql::{BqlRef, BqlRefCell};
+    /// # bql::start_test();
+    /// let c = BqlRefCell::new(5);
+    /// let first = c.borrow();
+    /// let second = BqlRef::clone(&first);
+    /// drop(first);
+    /// assert_eq!(*second, 5);
+    /// drop(second);
+    /// let _ = c.borrow_mut();
+    /// ```
     #[must_use]
     #[inline]
     #[allow(clippy::should_implement_trait)]
@@ -803,6 +811,7 @@ impl<'b> BorrowRefMut<'b> {
         match borrow.get() {
             UNUSED => {
                 borrow.set(UNUSED - 1);
+                crate::block_unlock(true);
                 Some(BorrowRefMut { borrow })
             }
             _ => None,
