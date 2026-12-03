@@ -12,6 +12,8 @@ pub use crate::ToMigrationState;
 // Commonly used macros
 pub use crate::impl_vmstate_forward;
 pub use crate::impl_vmstate_struct;
+pub use crate::vmstate_bitmap;
+pub use crate::vmstate_buffer;
 pub use crate::vmstate_fields;
 pub use crate::vmstate_of;
 pub use crate::vmstate_subsections;

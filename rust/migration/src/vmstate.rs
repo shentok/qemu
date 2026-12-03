@@ -298,15 +298,81 @@ unsafe impl<T: VMState, const N: usize> VMState for [T; N] {
     const BASE: VMStateField = <T as VMState>::BASE.with_array_flag(N);
 }
 
+/// Return a `VMStateField` that skips `$size` bytes of the stream, for a
+/// field that is no longer used.  With `version_id`, the bytes are only
+/// present in streams of that version or newer.
 #[doc(alias = "VMSTATE_UNUSED")]
+#[doc(alias = "VMSTATE_UNUSED_V")]
 #[macro_export]
 macro_rules! vmstate_unused {
-    ($size:expr) => {{
+    ($size:expr) => {
+        $crate::vmstate_unused!($size, version_id = 0)
+    };
+    ($size:expr, version_id = $version:expr $(,)?) => {{
         $crate::bindings::VMStateField {
             name: c"unused".as_ptr(),
             size: $size,
+            version_id: $version,
             info: unsafe { ::core::ptr::addr_of!($crate::bindings::vmstate_info_unused_buffer) },
             flags: $crate::bindings::VMStateFlags::VMS_BUFFER,
+            ..::common::Zeroable::ZERO
+        }
+    }};
+}
+
+/// Return a `VMStateField` that migrates the bytes of a field as an opaque
+/// buffer, whatever its type.  The field must be visible in the current
+/// scope.
+#[doc(alias = "VMSTATE_BUFFER")]
+#[macro_export]
+macro_rules! vmstate_buffer {
+    ($struct_name:ty, $($field_name:ident).+ $(,)?) => {
+        $crate::bindings::VMStateField {
+            name: ::core::concat!(::core::stringify!($($field_name).+), "\0")
+                .as_bytes()
+                .as_ptr()
+                .cast::<::std::os::raw::c_char>(),
+            offset: ::std::mem::offset_of!($struct_name, $($field_name).+),
+            size: $crate::size_of_field_type!($struct_name, $($field_name).+),
+            info: unsafe { ::core::ptr::addr_of!($crate::bindings::vmstate_info_buffer) },
+            flags: $crate::bindings::VMStateFlags::VMS_BUFFER,
+            ..::common::Zeroable::ZERO
+        }
+    };
+}
+
+/// Internal utility function to check the type of a bitmap field; used by
+/// [`vmstate_bitmap!`](crate::vmstate_bitmap).
+pub const fn vmstate_bitmap_check(_: PhantomData<*mut std::os::raw::c_ulong>) {}
+
+/// Return a `VMStateField` for a bitmap, as created by `bitmap_new()`.  The
+/// field is the `*mut c_ulong` pointer to the bitmap, `$bits` the field
+/// that holds the number of bits.  Both must be visible in the current
+/// scope.
+#[doc(alias = "VMSTATE_BITMAP")]
+#[macro_export]
+macro_rules! vmstate_bitmap {
+    ($struct_name:ty, $($field_name:ident).+, $($bits:ident).+ $(,)?) => {{
+        $crate::call_func_with_field!(
+            $crate::vmstate::vmstate_bitmap_check,
+            $struct_name,
+            $($field_name).+
+        );
+        $crate::bindings::VMStateField {
+            name: ::core::concat!(::core::stringify!($($field_name).+), "\0")
+                .as_bytes()
+                .as_ptr()
+                .cast::<::std::os::raw::c_char>(),
+            offset: ::std::mem::offset_of!($struct_name, $($field_name).+),
+            size_indirect: $crate::vmstate::VMStateStructMember {
+                offset: ::std::mem::offset_of!($struct_name, $($bits).+) as u32,
+                size: $crate::size_of_field_type!($struct_name, $($bits).+) as u8,
+            },
+            info: unsafe { ::core::ptr::addr_of!($crate::bindings::vmstate_info_bitmap) },
+            flags: $crate::bindings::VMStateFlags(
+                $crate::bindings::VMStateFlags::VMS_VBUFFER.0
+                    | $crate::bindings::VMStateFlags::VMS_POINTER.0,
+            ),
             ..::common::Zeroable::ZERO
         }
     }};

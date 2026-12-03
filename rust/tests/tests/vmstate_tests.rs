@@ -13,8 +13,9 @@ use bql::prelude::*;
 use common::Opaque;
 use migration::{
     bindings::{
-        vmstate_info_bool, vmstate_info_int32, vmstate_info_int64, vmstate_info_int8,
-        vmstate_info_uint64, vmstate_info_uint8, vmstate_info_unused_buffer, VMStateFlags,
+        vmstate_info_bitmap, vmstate_info_bool, vmstate_info_buffer, vmstate_info_int32,
+        vmstate_info_int64, vmstate_info_int8, vmstate_info_uint64, vmstate_info_uint8,
+        vmstate_info_unused_buffer, VMStateFlags,
     },
     prelude::*,
     vmstate::VMStateField,
@@ -481,5 +482,84 @@ fn test_vmstate_validate() {
     assert!(unsafe { foo_fields[2].field_exists.unwrap()(foo_d_p, 2) });
 
     // The last VMStateField in VMSTATE_FOOD.
+    assert_eq!(foo_fields[3].flags, VMStateFlags::VMS_END);
+}
+
+// =========================== Test VMSTATE_FOOE ===========================
+// Test the use cases of the vmstate macro, corresponding to the following C
+// macro variants:
+//   * VMSTATE_FOOE:
+//     - VMSTATE_PARTIAL_BUFFER, on a nested field
+//     - VMSTATE_BITMAP
+//     - VMSTATE_UNUSED_V
+#[repr(C)]
+#[derive(Default)]
+struct FooEInner {
+    buf: [u8; 3],
+}
+
+#[repr(C)]
+struct FooE {
+    inner: FooEInner,
+    bits: i32,
+    bmap: *mut std::os::raw::c_ulong,
+}
+
+// SAFETY: only used to build a VMStateDescription.
+unsafe impl Sync for FooE {}
+
+static VMSTATE_FOOE: VMStateDescription<FooE> = VMStateDescriptionBuilder::<FooE>::new()
+    .name(c"foo_e")
+    .version_id(2)
+    .minimum_version_id(1)
+    .fields(vmstate_fields! {
+        vmstate_buffer!(FooE, inner.buf),
+        vmstate_bitmap!(FooE, bmap, bits),
+        vmstate_unused!(16, version_id = 2),
+    })
+    .build();
+
+#[test]
+fn test_vmstate_buffer_bitmap_unused_v() {
+    let foo_fields: &[VMStateField] =
+        unsafe { slice::from_raw_parts(VMSTATE_FOOE.as_ref().fields, 4) };
+
+    // 1st VMStateField ("inner.buf") in VMSTATE_FOOE (corresponding to
+    // VMSTATE_PARTIAL_BUFFER)
+    assert_eq!(
+        unsafe { CStr::from_ptr(foo_fields[0].name) }.to_bytes_with_nul(),
+        b"inner.buf\0"
+    );
+    assert_eq!(foo_fields[0].offset, 0);
+    assert_eq!(foo_fields[0].info, unsafe { &vmstate_info_buffer });
+    assert_eq!(foo_fields[0].size, 3);
+    assert_eq!(foo_fields[0].flags, VMStateFlags::VMS_BUFFER);
+
+    // 2nd VMStateField ("bmap") in VMSTATE_FOOE (corresponding to
+    // VMSTATE_BITMAP)
+    assert_eq!(
+        unsafe { CStr::from_ptr(foo_fields[1].name) }.to_bytes_with_nul(),
+        b"bmap\0"
+    );
+    assert_eq!(foo_fields[1].offset, 8);
+    assert_eq!(foo_fields[1].size_indirect.offset, 4);
+    assert_eq!(foo_fields[1].size_indirect.size, 4);
+    assert_eq!(foo_fields[1].info, unsafe { &vmstate_info_bitmap });
+    assert_eq!(
+        foo_fields[1].flags.0,
+        VMStateFlags::VMS_VBUFFER.0 | VMStateFlags::VMS_POINTER.0
+    );
+
+    // 3rd VMStateField ("unused") in VMSTATE_FOOE (corresponding to
+    // VMSTATE_UNUSED_V)
+    assert_eq!(
+        unsafe { CStr::from_ptr(foo_fields[2].name) }.to_bytes_with_nul(),
+        b"unused\0"
+    );
+    assert_eq!(foo_fields[2].info, unsafe { &vmstate_info_unused_buffer });
+    assert_eq!(foo_fields[2].version_id, 2);
+    assert_eq!(foo_fields[2].size, 16);
+    assert_eq!(foo_fields[2].flags, VMStateFlags::VMS_BUFFER);
+
     assert_eq!(foo_fields[3].flags, VMStateFlags::VMS_END);
 }
