@@ -465,6 +465,72 @@ static void test_property_iteration_order(void)
     g_string_truncate(lc_log, 0);
 }
 
+static int lc_collect_child(Object *child, void *opaque)
+{
+    GPtrArray *names = opaque;
+
+    const char *name = object_get_canonical_path_component(child);
+
+    g_ptr_array_add(names, g_strdup(name));
+    return 0;
+}
+
+/*
+ * Children are visited in the order of a GHashTable of their names, and
+ * so released when their parent is finalized.  Boards make that order
+ * guest-visible, for example in the ACPI CEDT, which lists the CXL host
+ * bridges in the order they are found.
+ */
+static void test_child_order(void)
+{
+    g_autoptr(GHashTable) replay =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_autoptr(GPtrArray) expected = g_ptr_array_new();
+    g_autoptr(GPtrArray) visited = g_ptr_array_new_with_free_func(g_free);
+    Object *parent = object_new(TYPE_LC_A);
+    ObjectPropertyIterator iter;
+    ObjectProperty *prop;
+    GHashTableIter hiter;
+    gpointer key;
+    int i;
+
+    for (i = 0; i < 24; i++) {
+        g_autofree char *name = g_strdup_printf("child%d", i);
+        Object *child = object_new(TYPE_LC_LEAF);
+
+        object_property_add_child(parent, name, child);
+        object_unref(child);
+        g_hash_table_add(replay, g_steal_pointer(&name));
+    }
+    for (i = 3; i < 9; i++) {
+        g_autofree char *name = g_strdup_printf("child%d", i);
+
+        object_property_del(parent, name);
+        g_hash_table_remove(replay, name);
+    }
+
+    g_hash_table_iter_init(&hiter, replay);
+    while (g_hash_table_iter_next(&hiter, &key, NULL)) {
+        g_ptr_array_add(expected, key);
+    }
+    g_assert_cmpuint(expected->len, ==, 18);
+
+    object_child_foreach(parent, lc_collect_child, visited);
+    g_assert_cmpuint(visited->len, ==, expected->len);
+    for (i = 0; i < expected->len; i++) {
+        g_assert_cmpstr(visited->pdata[i], ==, expected->pdata[i]);
+    }
+
+    /* The property iterator walks the same table first */
+    object_property_iter_init(&iter, parent);
+    for (i = 0; i < expected->len; i++) {
+        prop = object_property_iter_next(&iter);
+        g_assert_cmpstr(prop->name, ==, expected->pdata[i]);
+    }
+
+    object_unref(parent);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -493,6 +559,7 @@ int main(int argc, char **argv)
     g_test_add_func("/qom/lifecycle/interface-cast", test_interface_cast);
     g_test_add_func("/qom/lifecycle/property-iteration-order",
                     test_property_iteration_order);
+    g_test_add_func("/qom/lifecycle/child-order", test_child_order);
 
     return g_test_run();
 }
