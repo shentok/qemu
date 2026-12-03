@@ -105,7 +105,11 @@ void qemu_boot_set(const char *boot_order, Error **errp);
 
 bool defaults_enabled(void);
 
-/* Implemented in Rust; the caller must hold the BQL. */
+/*
+ * Implemented in Rust; the caller must hold the BQL.
+ * qemu_machine_create() also initializes the machine containers, attaches
+ * the default system bus, and initializes guest memory.
+ */
 Object *qemu_machine_create(ObjectClass *class);
 void qemu_machine_destroy(void);
 

@@ -143,7 +143,6 @@
 #include "system/iothread.h"
 #include "qemu/guest-random.h"
 #include "qemu/keyval.h"
-#include "memory-internal.h"
 
 #define MAX_VIRTIO_CONSOLES 1
 
@@ -2189,19 +2188,6 @@ static void parse_memory_options(void)
     loc_pop(&loc);
 }
 
-static void qemu_create_machine_containers(Object *machine)
-{
-    static const char *const containers[] = {
-        "unattached",
-        "peripheral",
-        "peripheral-anon",
-    };
-
-    for (unsigned i = 0; i < ARRAY_SIZE(containers); i++) {
-        object_property_add_new_container(machine, containers[i]);
-    }
-}
-
 static bool qemu_create_machine(QDict *qdict)
 {
     Error *local_err = NULL;
@@ -2214,11 +2200,6 @@ static bool qemu_create_machine(QDict *qdict)
         return false;
     }
 
-    current_machine = MACHINE(qemu_machine_create(OBJECT_CLASS(machine_class)));
-    qemu_create_machine_containers(OBJECT(current_machine));
-    object_property_add_child(machine_get_container("unattached"),
-                              "sysbus", OBJECT(sysbus_get_default()));
-
     if (machine_class->minimum_page_bits) {
         if (!set_preferred_target_page_bits(machine_class->minimum_page_bits)) {
             /* This would be a board error: specifying a minimum smaller than
@@ -2228,7 +2209,7 @@ static bool qemu_create_machine(QDict *qdict)
         }
     }
 
-    machine_memory_init();
+    current_machine = MACHINE(qemu_machine_create(OBJECT_CLASS(machine_class)));
 
     /*
      * Get the default machine options from the machine if it is not already
