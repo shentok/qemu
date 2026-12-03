@@ -177,9 +177,6 @@ pub struct Card {
     pub(crate) cmd_line: bool,
 }
 
-/// Bytes a multiple block transfer (CMD18, CMD25) moves per call.
-const BLOCK_RUN_STEP: usize = 1;
-
 /// Commands accepted while the card is locked (besides class 0 and 7).
 #[inline]
 fn valid_while_locked(spec: &CmdSpec, cmd: u8, app_cmd: bool) -> bool {
@@ -1782,17 +1779,15 @@ impl Card {
                 // The block is checked again on each access, which reports
                 // the error again.
                 let _ = self.address_in_range(h, "READ_MULTIPLE_BLOCK", run.addr, run.blk_len);
-                let n = min(out.len(), BLOCK_RUN_STEP);
-                out[..n].fill(0);
-                return (n, CardState::Sending(tx));
+                out.fill(0);
+                return (out.len(), CardState::Sending(tx));
             }
         };
         if let Some(run) = run.as_ref().filter(|_| tx.off == 0) {
             if !self.address_in_range(h, "READ_MULTIPLE_BLOCK", run.addr, run.blk_len) {
-                let n = min(out.len(), BLOCK_RUN_STEP);
-                out[..n].fill(0);
+                out.fill(0);
                 tx.src = TxSrc::Failed(*run);
-                return (n, CardState::Sending(tx));
+                return (out.len(), CardState::Sending(tx));
             }
             if self.rpmb_selected() {
                 self.rpmb_read(h, run.left_count());
@@ -1802,12 +1797,7 @@ impl Card {
         }
 
         let off = tx.off as usize;
-        let step = if run.is_some() {
-            BLOCK_RUN_STEP
-        } else {
-            usize::MAX
-        };
-        let n = min(total as usize - off, min(out.len(), step));
+        let n = min(total as usize - off, out.len());
         out[..n].copy_from_slice(&self.buf[off..off + n]);
         tx.off += n as u32;
         if tx.off < total {
@@ -1866,15 +1856,14 @@ impl Card {
                 // The block is checked again on each access, which reports
                 // the error again.
                 let _ = self.block_writable(h, &run);
-                (min(data.len(), BLOCK_RUN_STEP), CardState::Receiving(rx))
+                (data.len(), CardState::Receiving(rx))
             }
             RxDst::Blocks(mut run) => {
                 if rx.off == 0 && !self.block_writable(h, &run) {
                     rx.dst = RxDst::Discard(run);
-                    return (min(data.len(), BLOCK_RUN_STEP), CardState::Receiving(rx));
+                    return (data.len(), CardState::Receiving(rx));
                 }
-                let step = min(data.len(), BLOCK_RUN_STEP);
-                let n = self.fill_buf(&mut rx, run.blk_len, &data[..step]);
+                let n = self.fill_buf(&mut rx, run.blk_len, data);
                 if rx.off < run.blk_len {
                     return (n, CardState::Receiving(rx));
                 }
