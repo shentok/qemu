@@ -849,6 +849,32 @@ static void test_sd_app_cmd_illegal_rca_log(void)
     unlink(log);
 }
 
+/* The cards are listed as storage devices on the SD bus, with their desc */
+static void test_device_help(void)
+{
+    QTestState *qts = qtest_init("-machine none");
+    g_autofree char *out = qtest_hmp(qts, "device_add help");
+    g_auto(GStrv) parts = g_strsplit(out, "\r", -1);
+    g_autofree char *help = g_strjoinv("", parts);
+    const char *storage = strstr(help, "Storage devices:\n");
+    const char *end;
+    g_autofree char *section = NULL;
+
+    g_assert_nonnull(storage);
+    end = strstr(storage, "\n\n");
+    section = g_strndup(storage, end ? end - storage : strlen(storage));
+
+    g_assert_nonnull(strstr(section,
+                            "\nname \"sd-card\", bus sd-bus\n"));
+    g_assert_nonnull(strstr(section,
+                            "\nname \"sd-card-spi\", bus sd-bus, "
+                            "desc \"SD SPI\"\n"));
+    g_assert_nonnull(strstr(section,
+                            "\nname \"emmc\", bus sd-bus, desc \"eMMC\"\n"));
+
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -880,6 +906,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sdcard/emmc/rpmb-partition-size-error",
                    test_emmc_rpmb_partition_size_error);
     qtest_add_func("/sdcard/sd/app-cmd-illegal-rca-log", test_sd_app_cmd_illegal_rca_log);
+    qtest_add_func("/sdcard/device-help", test_device_help);
 
     return g_test_run();
 }
