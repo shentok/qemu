@@ -169,6 +169,7 @@ if have_system
     }
   endif
   tests += {'test-qdev': [qom, hwcore]}
+  tests += {'test-qdev-lifecycle': [qom, hwcore]}
 endif
 
 if have_ga and host_os in ['freebsd', 'linux']
