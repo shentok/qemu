@@ -928,6 +928,12 @@ static void test_device_lookup(void)
     g_assert(qdev_get_child_bus(host, "lc.0") == bus);
     g_assert_null(qdev_get_child_bus(host, "lc.1"));
 
+    /*
+     * The id is only compared with devices that have one: with none on the
+     * bus, any id (even NULL, as hw/remote passes) finds nothing.
+     */
+    g_assert_null(qdev_find_recursive(bus, NULL));
+
     /* A host on the bus, with a bus of its own */
     inner_host->id = g_strdup("inner");
     DEVICE_CLASS(object_get_class(OBJECT(inner_host)))->bus_type = NULL;
