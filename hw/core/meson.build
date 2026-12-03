@@ -13,6 +13,7 @@ hwcore_ss.add(files(
 
 if not rust_qom
   hwcore_ss.add(files('bus.c', 'qdev.c'))
+  system_ss.add(files('sysbus.c'))
 endif
 
 common_ss.add(files('cpu-common.c'))
@@ -42,7 +43,7 @@ system_ss.add(files(
   'qdev-hotplug.c',
   'qdev-properties-system.c',
   'reset.c',
-  'sysbus.c',
+  'sysbus-helpers.c',
   'vm-change-state-handler.c',
   'clock-vmstate.c',
 ))

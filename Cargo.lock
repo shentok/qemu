@@ -424,6 +424,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-capi"
+version = "0.1.0"
+dependencies = [
+ "glib-sys",
+ "hwcore-sys",
+ "qom-sys",
+ "system-sys",
+ "util-sys",
+]
+
+[[package]]
 name = "system-deps"
 version = "7.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"

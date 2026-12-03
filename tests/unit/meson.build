@@ -225,7 +225,7 @@ if multi_target_objects != []
        executable('test-multi-target',
                   sources: [multi_target_crates, files('test-multi-target.c')],
                   dependencies: multi_target_deps + [qom_core, qdev_core],
-                  objects: multi_target_objects,
+                  objects: multi_target_objects + sysbus_core_objs,
                   link_depends: [block_syms, qemu_syms],
                   link_args: multi_target_link_args),
        suite: ['unit'])
