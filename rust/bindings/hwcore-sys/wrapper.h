@@ -21,9 +21,11 @@ typedef struct NetClientState NetClientState;
 #include "qemu/osdep.h"
 
 #include "hw/core/clock.h"
+#include "hw/core/hotplug.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
+#include "hw/core/vmstate-if.h"

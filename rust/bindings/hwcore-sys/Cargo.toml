@@ -30,4 +30,4 @@ workspace = true
 header = "wrapper.h"
 rustified-enum = ["DeviceCategory", "GpioPolarity", "MachineInitPhase", "ResetType"]
 bitfield-enum = ["ClockEvent"]
-blocklist-type = ["BlockBackend"]
+blocklist-type = ["BlockBackend", "VMStateIf"]

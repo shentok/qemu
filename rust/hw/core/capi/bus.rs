@@ -13,7 +13,7 @@ use hwcore_sys::{
     qbus_walkerfn, qdev_unrealize, qdev_walk_children, qdev_walkerfn, resettable_is_in_reset,
     resettable_reset, sysbus_get_default, BusClass, BusState, DeviceState, ResetType,
     ResettableChildCallback, ResettableClass, ResettableState, QDEV_HOTPLUG_HANDLER_PROPERTY,
-    TYPE_BUS, TYPE_RESETTABLE_INTERFACE,
+    TYPE_BUS, TYPE_HOTPLUG_HANDLER, TYPE_RESETTABLE_INTERFACE,
 };
 use qom_sys::{
     object_class_dynamic_cast_assert, object_get_class, object_get_typename, object_initialize,
@@ -25,8 +25,6 @@ use qom_sys::{
 use util_sys::{error_abort, Error};
 
 use crate::{g_strdup, rcu_read, RcuReadGuard};
-
-const TYPE_HOTPLUG_HANDLER: &CStr = c"hotplug-handler";
 
 fn cstr(bytes: &'static [u8]) -> &'static CStr {
     CStr::from_bytes_with_nul(bytes).unwrap()
@@ -330,7 +328,7 @@ unsafe extern "C" fn qbus_initfn(obj: *mut Object) {
         object_property_add_link(
             obj,
             cstr(QDEV_HOTPLUG_HANDLER_PROPERTY).as_ptr(),
-            TYPE_HOTPLUG_HANDLER.as_ptr(),
+            cstr(TYPE_HOTPLUG_HANDLER).as_ptr(),
             (&raw mut (*bus).hotplug_handler).cast(),
             Some(object_property_allow_set_link),
             0,
