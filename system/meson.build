@@ -2,6 +2,10 @@ system_ss.add(files(
   'vl.c',
 ), sdl, libpmem, libdaxctl)
 
+if not rust_qom
+  system_ss.add(files('machine.c'))
+endif
+
 system_ss.add(files(
   'arch_init.c',
   'balloon.c',

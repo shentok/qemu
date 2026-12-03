@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Local experiment, not for upstream submission.
 
-//! The C API of hw/core/sysbus.c, implemented in Rust.
+//! The C API of parts of the system emulator, implemented in Rust.
 //!
 //! The functions mirror the C code they replace, on the C structures,
 //! whose layout C code relies on.  `sysbus_create_varargs` stays in C, in
@@ -9,6 +9,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod machine;
 mod sysbus;
 
 /// `module_init` for the types defined here.

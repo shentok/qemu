@@ -21,6 +21,7 @@ crate-type = ["staticlib"]
 [dependencies]
 glib-sys.workspace = true
 hwcore-sys = { path = "../../bindings/hwcore-sys" }
+qom = { path = "../../qom" }
 qom-sys = { path = "../../bindings/qom-sys" }
 system-sys = { path = "../../bindings/system-sys" }
 util-sys = { path = "../../bindings/util-sys" }

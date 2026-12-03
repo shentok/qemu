@@ -2214,9 +2214,7 @@ static bool qemu_create_machine(QDict *qdict)
         return false;
     }
 
-    current_machine = MACHINE(object_new_with_class(OBJECT_CLASS(machine_class)));
-    object_property_add_child(object_get_root(), "machine",
-                              OBJECT(current_machine));
+    current_machine = MACHINE(qemu_machine_create(OBJECT_CLASS(machine_class)));
     qemu_create_machine_containers(OBJECT(current_machine));
     object_property_add_child(machine_get_container("unattached"),
                               "sysbus", OBJECT(sysbus_get_default()));

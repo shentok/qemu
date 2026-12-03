@@ -105,6 +105,10 @@ void qemu_boot_set(const char *boot_order, Error **errp);
 
 bool defaults_enabled(void);
 
+/* Implemented in Rust; the caller must hold the BQL. */
+Object *qemu_machine_create(ObjectClass *class);
+void qemu_machine_destroy(void);
+
 void qemu_init(int argc, char **argv);
 int qemu_main_loop(void);
 void qemu_cleanup(int);

@@ -199,9 +199,13 @@ unsafe fn qbus_init_internal(bus: *mut BusState, parent: *mut DeviceState, name:
 unsafe extern "C" fn bus_unparent(obj: *mut Object) {
     let bus = obj.cast::<BusState>();
     unsafe {
-        // Only the main system bus has no parent, and that bus is never
-        // freed
-        assert!(!(*bus).parent.is_null());
+        // Only the main system bus has no parent.  It is attached to the
+        // machine's unattached container so that it is visible in the QOM
+        // tree, but it is not owned by that container and must not be
+        // destroyed with it.
+        if (*bus).parent.is_null() {
+            return;
+        }
 
         loop {
             let kid = (*bus).children.tqh_first;
