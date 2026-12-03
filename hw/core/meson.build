@@ -1,6 +1,5 @@
 # core qdev-related obj files, also used by *-user and unit tests
 hwcore_ss.add(files(
-  'bus.c',
   'gpio.c',
   'qdev-properties.c',
   'qdev.c',
@@ -12,6 +11,10 @@ hwcore_ss.add(files(
   'clock.c',
   'qdev-clock.c',
 ))
+
+if not rust_qom
+  hwcore_ss.add(files('bus.c'))
+endif
 
 common_ss.add(files('cpu-common.c'))
 common_ss.add(files('machine-smp.c'))

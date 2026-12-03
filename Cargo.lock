@@ -173,6 +173,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hwcore-capi"
+version = "0.1.0"
+dependencies = [
+ "glib-sys",
+ "hwcore-sys",
+ "qom-sys",
+ "util-sys",
+]
+
+[[package]]
 name = "hwcore-sys"
 version = "0.1.0"
 dependencies = [

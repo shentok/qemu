@@ -146,6 +146,8 @@ endif
 # only exports the C API; see rust/qom-core/capi.
 rust_qom = have_rust and have_system and host_os not in ['darwin', 'windows']
 qom_core = declare_dependency()
+# Likewise, parts of qdev (bus.c), in rust/hw/core/capi.
+qdev_core = declare_dependency()
 
 dtrace = not_found
 stap = not_found
@@ -4521,7 +4523,7 @@ foreach target : target_dirs
     emulator = executable(exe_name, exe['sources'],
                install: true,
                c_args: c_args,
-               dependencies: arch_deps + exe['dependencies'] + [qom_core],
+               dependencies: arch_deps + exe['dependencies'] + [qom_core, qdev_core],
                objects: lib.extract_all_objects(recursive: true),
                link_depends: [block_syms, qemu_syms],
                link_args: link_args,

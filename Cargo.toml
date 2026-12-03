@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "rust/hw/char/pl011",
+    "rust/hw/core/capi",
     "rust/hw/sd/sdcard",
     "rust/hw/sd/sdcard-core",
     "rust/hw/timer/hpet",

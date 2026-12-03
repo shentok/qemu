@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "hwcore-capi"
+version = "0.1.0"
+description = "The C API of qdev buses, devices and sysbus, in Rust"
+resolver = "2"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "hwcore_capi"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+glib-sys.workspace = true
+hwcore-sys = { path = "../../../bindings/hwcore-sys" }
+qom-sys = { path = "../../../bindings/qom-sys" }
+util-sys = { path = "../../../bindings/util-sys" }
+
+[lints]
+workspace = true
