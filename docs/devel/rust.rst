@@ -289,6 +289,83 @@ the wrapper to be declared thread-safe::
     unsafe impl Send for Object {}
     unsafe impl Sync for Object {}
 
+QOM in Rust
+'''''''''''
+
+When Rust is enabled, the core of QOM and qdev is itself written in Rust:
+
+========================== ===================================================
+C file                     Rust replacement
+========================== ===================================================
+``qom/object.c``           ``rust/qom-core`` (exported by ``rust/qom-core/capi``)
+``hw/core/bus.c``          ``rust/hw/core/capi``
+``hw/core/qdev.c``         ``rust/hw/core/capi``
+``hw/core/sysbus.c``       ``rust/system/capi``
+========================== ===================================================
+
+Each replacement exports exactly the C API of the file it replaces, on the
+structs declared in the C headers, so C code is unaffected.  The C files are
+still used when Rust is disabled.  Helpers that are built only on the API
+stay in C and are used in both cases; this includes the variadic functions,
+which stable Rust cannot define (``qom/object-helpers.c``,
+``hw/core/sysbus-helpers.c``).
+
+The ``capi`` crates are static libraries.  Each one is turned into a single
+object file that exports only the C API, with
+``scripts/rust/localize-staticlib.sh``, so that it can be linked next to
+other Rust code without clashing with its copy of the standard library.  The
+Rust crates for devices (``qom``, ``hwcore``, ``system``) do not link the
+``capi`` crates; they keep using QOM, qdev and sysbus through the C API, so
+that there is only one type registry and one main system bus.
+
+The property tables of objects and classes are ``GHashTable``\ s, as in C,
+because their iteration order is visible to the guest: for example, ACPI
+tables list devices in the order in which ``object_child_foreach`` finds them.
+
+Rust code holds QOM objects in one of three ways:
+
+* ``&T`` borrows an object that something else keeps alive;
+
+* ``Ref<T>`` owns a reference and drops it when it goes out of scope;
+
+* ``Child<T>`` embeds an object in its parent, like
+  ``object_initialize_child()`` in C.  The child is initialized from the
+  parent's ``INSTANCE_INIT``::
+
+      unsafe fn init(mut this: ParentInit<Self>) {
+          unsafe {
+              Child::init(&mut uninit_field_mut!(*this, timer), "timer");
+          }
+      }
+
+  The child is finalized together with the parent.  If a reference to the
+  child outlives the parent, QEMU aborts instead of freeing memory that is
+  still in use.
+
+Devices describe their class through ``DeviceImpl`` rather than by writing
+into ``DeviceClass`` from ``CLASS_INIT``.  Constants that are left at their
+default keep what the parent class set:
+
+========================== ===================================================
+constant                   ``DeviceClass`` field
+========================== ===================================================
+``REALIZE``                ``realize``
+``UNREALIZE``              ``unrealize``
+``VMSTATE``                ``vmsd``
+``BUS_TYPE``               ``bus_type``
+``DESC``                   ``desc``
+``CATEGORIES``             ``categories`` (added to the parent's)
+``USER_CREATABLE``         ``user_creatable``
+``HOTPLUGGABLE``           ``hotpluggable``
+========================== ===================================================
+
+For example::
+
+    impl DeviceImpl for Emmc {
+        const REALIZE: Option<fn(&Self) -> Result<()>> = Some(Self::realize);
+        const DESC: Option<&'static CStr> = Some(c"eMMC");
+    }
+
 Writing bindings to C code
 ''''''''''''''''''''''''''
 
@@ -301,7 +378,7 @@ Here are some things to keep in mind when working on the QEMU Rust crate.
   ``MemoryRegion``.  Reuse existing patterns for handling lifetimes;
   for example use ``&T`` for QOM objects that do not need a reference
   count (including those that can be embedded in other objects) and
-  ``Owned<T>`` for those that need it.
+  ``Ref<T>`` for those that need it.
 
 **Use the type system**
   Bindings often will need access information that is specific to a type
