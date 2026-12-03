@@ -287,6 +287,7 @@ qtests_arm = \
 qtests_aarch64 = \
   (config_all_devices.has_key('CONFIG_NPCM7XX') and
    config_all_devices.has_key('CONFIG_STELLARIS') ? ['sdcard-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_ARM_VIRT') ? ['sysbus-test'] : []) + \
   (cpu != 'arm' and unpack_edk2_blobs ? ['bios-tables-test'] : []) +                            \
   (config_all_accel.has_key('CONFIG_TCG') and config_all_devices.has_key('CONFIG_TPM_TIS_SYSBUS') ?            \
     ['tpm-tis-device-test', 'tpm-tis-device-swtpm-test'] : []) +                                         \
