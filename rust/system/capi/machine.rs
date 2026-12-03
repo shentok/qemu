@@ -36,10 +36,7 @@ pub static mut current_machine: *mut QomObject = std::ptr::null_mut();
 /// The machine is added to the QOM root, which takes another reference.
 /// The caller must hold the BQL.
 #[no_mangle]
-pub unsafe extern "C" fn qemu_machine_create(
-    class: *mut ObjectClass,
-    minimum_page_bits: c_int,
-) -> *mut QomObject {
+pub unsafe extern "C" fn qemu_machine_create(class: *mut ObjectClass, minimum_page_bits: c_int) {
     let mut slot = MACHINE.lock().unwrap();
     assert!(slot.is_none(), "machine created twice");
 
@@ -85,7 +82,6 @@ pub unsafe extern "C" fn qemu_machine_create(
     }
 
     *slot = Some(machine);
-    ptr
 }
 
 /// Detach the machine from the QOM root and keep it alive until process exit.

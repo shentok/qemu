@@ -114,7 +114,7 @@ bool defaults_enabled(void);
  * exit, because QEMU's teardown does not quiesce RCU callbacks that still
  * use current_machine.
  */
-Object *qemu_machine_create(ObjectClass *class, int minimum_page_bits);
+void qemu_machine_create(ObjectClass *class, int minimum_page_bits);
 void qemu_machine_destroy(void);
 
 void qemu_init(int argc, char **argv);

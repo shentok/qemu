@@ -29,7 +29,7 @@ static void qemu_create_machine_containers(Object *machine)
     }
 }
 
-Object *qemu_machine_create(ObjectClass *class, int minimum_page_bits)
+void qemu_machine_create(ObjectClass *class, int minimum_page_bits)
 {
     Object *machine = object_new_with_class(class);
 
@@ -49,8 +49,6 @@ Object *qemu_machine_create(ObjectClass *class, int minimum_page_bits)
     }
 
     machine_memory_init();
-
-    return machine;
 }
 
 void qemu_machine_destroy(void)
