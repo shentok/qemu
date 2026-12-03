@@ -25,6 +25,8 @@ pub fn is_locked() -> bool {
     unsafe { bql_locked() }
 }
 
+/// Block (`increase`) or unblock the release of the BQL.  Aborts unless the
+/// BQL is held.
 pub fn block_unlock(increase: bool) {
     // SAFETY: this only adjusts a counter
     unsafe {

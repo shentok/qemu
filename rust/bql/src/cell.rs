@@ -142,10 +142,8 @@
 //! Multiple immutable borrows are allowed via [`borrow`](BqlRefCell::borrow),
 //! or a single mutable borrow via [`borrow_mut`](BqlRefCell::borrow_mut).  The
 //! thread will panic if these rules are violated or if the BQL is not held.
-#[cfg(feature = "debug_cell")]
-use std::cell::Cell;
 use std::{
-    cell::UnsafeCell,
+    cell::{Cell, UnsafeCell},
     cmp::Ordering,
     fmt,
     marker::PhantomData,
@@ -380,7 +378,10 @@ pub struct BqlRefCell<T> {
     // for std::cell::BqlRefCell), so that we can use offset_of! on it.
     // UnsafeCell and repr(C) both prevent usage of niches.
     value: UnsafeCell<T>,
-    borrow: BqlCell<BorrowFlag>,
+    // Only accessed with the BQL held: each borrow guard checks the BQL
+    // when it is created, and the BQL cannot be released until all guards
+    // are dropped.  This saves checking it on every access to the flag.
+    borrow: Cell<BorrowFlag>,
     // Stores the location of the earliest currently active borrow.
     // This gets updated whenever we go from having zero borrows
     // to having a single borrow. When a borrow occurs, this gets included
@@ -429,7 +430,7 @@ impl<T> BqlRefCell<T> {
     pub const fn new(value: T) -> BqlRefCell<T> {
         BqlRefCell {
             value: UnsafeCell::new(value),
-            borrow: BqlCell::new(UNUSED),
+            borrow: Cell::new(UNUSED),
             #[cfg(feature = "debug_cell")]
             borrowed_at: Cell::new(None),
         }
@@ -686,12 +687,14 @@ impl<T> From<T> for BqlRefCell<T> {
 }
 
 struct BorrowRef<'b> {
-    borrow: &'b BqlCell<BorrowFlag>,
+    borrow: &'b Cell<BorrowFlag>,
 }
 
 impl<'b> BorrowRef<'b> {
     #[inline]
-    fn new(borrow: &'b BqlCell<BorrowFlag>) -> Option<BorrowRef<'b>> {
+    fn new(borrow: &'b Cell<BorrowFlag>) -> Option<BorrowRef<'b>> {
+        // Asserts that the BQL is held, before the flag is accessed.
+        crate::block_unlock(true);
         let b = borrow.get().wrapping_add(1);
         if !is_reading(b) {
             // Incrementing borrow can result in a non-reading value (<= 0) in these cases:
@@ -702,6 +705,7 @@ impl<'b> BorrowRef<'b> {
             //    additional read borrow because isize can't represent so many read borrows
             //    (this can only happen if you mem::forget more than a small constant amount
             //    of `BqlRef`s, which is not good practice)
+            crate::block_unlock(false);
             None
         } else {
             // Incrementing borrow can result in a reading value (> 0) in these cases:
@@ -710,7 +714,6 @@ impl<'b> BorrowRef<'b> {
             // 2. It was > 0 and < isize::MAX, i.e. there were read borrows, and isize is
             //    large enough to represent having one more read borrow
             borrow.set(b);
-            crate::block_unlock(true);
             Some(BorrowRef { borrow })
         }
     }
@@ -800,21 +803,25 @@ impl<T: fmt::Display> fmt::Display for BqlRef<'_, T> {
 }
 
 struct BorrowRefMut<'b> {
-    borrow: &'b BqlCell<BorrowFlag>,
+    borrow: &'b Cell<BorrowFlag>,
 }
 
 impl<'b> BorrowRefMut<'b> {
     #[inline]
-    fn new(borrow: &'b BqlCell<BorrowFlag>) -> Option<BorrowRefMut<'b>> {
+    fn new(borrow: &'b Cell<BorrowFlag>) -> Option<BorrowRefMut<'b>> {
+        // Asserts that the BQL is held, before the flag is accessed.
+        crate::block_unlock(true);
         // There must currently be no existing references when borrow_mut() is
         // called, so we explicitly only allow going from UNUSED to UNUSED - 1.
         match borrow.get() {
             UNUSED => {
                 borrow.set(UNUSED - 1);
-                crate::block_unlock(true);
                 Some(BorrowRefMut { borrow })
             }
-            _ => None,
+            _ => {
+                crate::block_unlock(false);
+                None
+            }
         }
     }
 }
