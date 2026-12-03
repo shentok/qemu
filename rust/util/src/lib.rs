@@ -2,7 +2,9 @@
 
 pub use util_sys as bindings;
 
+pub mod cutils;
 pub mod error;
+pub mod guest_random;
 pub mod log;
 pub mod module;
 

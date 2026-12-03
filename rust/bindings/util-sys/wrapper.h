@@ -19,7 +19,9 @@ typedef struct Visitor Visitor;
 
 #include "qapi/error.h"
 #include "qapi/error-internal.h"
+#include "qemu/cutils.h"
 #include "qemu/event_notifier.h"
+#include "qemu/guest-random.h"
 #include "qemu/main-loop.h"
 #include "qemu/aio.h"
 #include "qemu/log-for-trace.h"

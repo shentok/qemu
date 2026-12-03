@@ -27,6 +27,14 @@ pub enum Log {
     Unimp = bindings::LOG_UNIMP,
 }
 
+impl Log {
+    /// Whether `-d` enables this category.
+    pub fn enabled(self) -> bool {
+        // SAFETY: reading the log level is always fine.
+        unsafe { bindings::qemu_loglevel & (self as u32) != 0 }
+    }
+}
+
 /// A RAII guard for QEMU's logging infrastructure.  Creating the guard
 /// locks the log file, and dropping it (letting it go out of scope) unlocks
 /// the file.
@@ -147,9 +155,7 @@ macro_rules! log_mask_ln {
         // Type assertion to enforce type `Log` for $mask
         let _: $crate::log::Log = $mask;
 
-        if unsafe {
-            ($crate::bindings::qemu_loglevel & ($mask as std::os::raw::c_uint)) != 0
-        } {
+        if $crate::log::Log::enabled($mask) {
             _ = $crate::log::LogGuard::log_fmt(
                 format_args!("{}\n", format_args!($fmt $($args)*)));
         }
