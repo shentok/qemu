@@ -2,7 +2,6 @@
 hwcore_ss.add(files(
   'gpio.c',
   'qdev-properties.c',
-  'qdev.c',
   'resetcontainer.c',
   'resettable.c',
   'vmstate-if.c',
@@ -13,7 +12,7 @@ hwcore_ss.add(files(
 ))
 
 if not rust_qom
-  hwcore_ss.add(files('bus.c'))
+  hwcore_ss.add(files('bus.c', 'qdev.c'))
 endif
 
 common_ss.add(files('cpu-common.c'))

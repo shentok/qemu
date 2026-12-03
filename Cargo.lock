@@ -178,6 +178,7 @@ version = "0.1.0"
 dependencies = [
  "glib-sys",
  "hwcore-sys",
+ "migration-sys",
  "qom-sys",
  "util-sys",
 ]

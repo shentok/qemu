@@ -146,7 +146,7 @@ endif
 # only exports the C API; see rust/qom-core/capi.
 rust_qom = have_rust and have_system and host_os not in ['darwin', 'windows']
 qom_core = declare_dependency()
-# Likewise, parts of qdev (bus.c), in rust/hw/core/capi.
+# Likewise, parts of qdev (bus.c, qdev.c), in rust/hw/core/capi.
 qdev_core = declare_dependency()
 
 dtrace = not_found
