@@ -2912,12 +2912,6 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
         break;
 
     case 25:  /* CMD25:  WRITE_MULTIPLE_BLOCK */
-        /*
-         * Only read one byte at a time. We will be called again with the
-         * remaining.
-         */
-        length = 1;
-
         if (sd->data_offset == 0) {
             /* Start of the block - let's check the address is valid */
             if (!address_in_range(sd, "WRITE_MULTIPLE_BLOCK",
@@ -2929,7 +2923,10 @@ static size_t sd_write_data(SDState *sd, const void *buf, size_t length)
                 break;
             }
         }
-        sd->data[sd->data_offset++] = value[0];
+        /* Take what is offered, up to the end of the block */
+        length = MIN(length, blk_len - sd->data_offset);
+        memcpy(sd->data + sd->data_offset, value, length);
+        sd->data_offset += length;
         if (sd->data_offset >= blk_len) {
             /* TODO: Check CRC before committing */
             sd->state = sd_programming_state;
@@ -3068,16 +3065,10 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
         break;
 
     case 18:  /* CMD18:  READ_MULTIPLE_BLOCK */
-        /*
-         * We will only read one byte at a time. We will be called again with
-         * the remaining buffer.
-         */
-        length = 1;
-
         if (sd->data_offset == 0) {
             if (!address_in_range(sd, "READ_MULTIPLE_BLOCK",
                                   sd->data_start, blk_len)) {
-                *value = dummy_byte;
+                memset(buf, dummy_byte, length);
                 return length;
             }
             partition_access = sd->ext_csd[EXT_CSD_PART_CONFIG]
@@ -3088,7 +3079,10 @@ static size_t sd_read_data(SDState *sd, void *buf, size_t length)
                 sd_blk_read(sd, sd->data_start, blk_len);
             }
         }
-        *value = sd->data[sd->data_offset++];
+        /* Hand out what is asked for, up to the end of the block */
+        length = MIN(length, blk_len - sd->data_offset);
+        memcpy(value, sd->data + sd->data_offset, length);
+        sd->data_offset += length;
 
         if (sd->data_offset >= blk_len) {
             sd->data_start += blk_len;
