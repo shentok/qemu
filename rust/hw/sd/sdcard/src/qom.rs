@@ -11,7 +11,7 @@ use std::{
 
 use bql::prelude::*;
 use common::uninit_field_mut;
-use hwcore::{bindings as hw, prelude::*};
+use hwcore::prelude::*;
 use migration::Migratable;
 use qom::prelude::*;
 use sdcard_core::Kind;
@@ -40,7 +40,6 @@ pub struct SdCardClassRs {
 pub trait SdCardImpl: DeviceImpl + IsA<SdmmcCommon> {
     /// `None` inherits the parent class's kind.
     const KIND: Option<Kind> = None;
-    const DESC: Option<&'static CStr> = None;
 }
 
 impl SdCardClassRs {
@@ -48,11 +47,7 @@ impl SdCardClassRs {
         if let Some(kind) = T::KIND {
             self.kind = kind;
         }
-        let dc = &mut self.parent_class.parent_class;
-        if let Some(desc) = <T as SdCardImpl>::DESC {
-            dc.desc = desc.as_ptr();
-        }
-        dc.class_init::<T>();
+        self.parent_class.parent_class.class_init::<T>();
     }
 
     /// Base class: install the `SDCardClass` hooks, inherited by all cards.
@@ -72,9 +67,6 @@ impl SdCardClassRs {
         sc.set_csd = Some(rust_set_csd);
         sc.proto = ptr::null();
 
-        let dc = &mut sc.parent_class;
-        dc.bus_type = bindings::TYPE_SD_BUS.as_ptr().cast();
-        dc.categories[0] |= 1 << (hw::DeviceCategory::DEVICE_CATEGORY_STORAGE as u32);
         self.kind = Kind::Sd;
         self.class_init::<SdmmcCommon>();
     }
@@ -163,7 +155,6 @@ impl ObjectImpl for SdCardSpi {
 
 impl SdCardImpl for SdCardSpi {
     const KIND: Option<Kind> = Some(Kind::Spi);
-    const DESC: Option<&'static CStr> = Some(c"SD SPI");
 }
 
 unsafe impl ObjectType for Emmc {
@@ -178,7 +169,6 @@ impl ObjectImpl for Emmc {
 
 impl SdCardImpl for Emmc {
     const KIND: Option<Kind> = Some(Kind::Emmc);
-    const DESC: Option<&'static CStr> = Some(c"eMMC");
 }
 
 // --------------------------------------------------------------------------

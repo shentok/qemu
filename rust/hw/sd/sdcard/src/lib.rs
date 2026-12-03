@@ -23,3 +23,4 @@ pub const TYPE_SDMMC_COMMON: &::std::ffi::CStr = c"sdmmc-common";
 pub const TYPE_SD_CARD: &::std::ffi::CStr = c"sd-card";
 pub const TYPE_SD_CARD_SPI: &::std::ffi::CStr = c"sd-card-spi";
 pub const TYPE_EMMC: &::std::ffi::CStr = c"emmc";
+pub const TYPE_SD_BUS: &::std::ffi::CStr = c"sd-bus";

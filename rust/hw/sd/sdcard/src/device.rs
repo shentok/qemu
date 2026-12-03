@@ -54,6 +54,8 @@ qom_isa!(SdmmcCommon: DeviceState, Object);
 
 impl DeviceImpl for SdmmcCommon {
     const VMSTATE: Option<VMStateDescription<Self>> = Some(VMSTATE_SD);
+    const BUS_TYPE: Option<&'static CStr> = Some(crate::TYPE_SD_BUS);
+    const CATEGORIES: &'static [DeviceCategory] = &[DeviceCategory::DEVICE_CATEGORY_STORAGE];
 }
 
 impl ResettablePhasesImpl for SdmmcCommon {
@@ -271,7 +273,9 @@ pub struct SdCardSpi {
 
 qom_isa!(SdCardSpi: SdCard, SdmmcCommon, DeviceState, Object);
 
-impl DeviceImpl for SdCardSpi {}
+impl DeviceImpl for SdCardSpi {
+    const DESC: Option<&'static CStr> = Some(c"SD SPI");
+}
 impl ResettablePhasesImpl for SdCardSpi {}
 
 #[repr(C)]
@@ -293,6 +297,7 @@ qom_isa!(Emmc: SdmmcCommon, DeviceState, Object);
 
 impl DeviceImpl for Emmc {
     const REALIZE: Option<fn(&Self) -> Result<()>> = Some(Self::realize);
+    const DESC: Option<&'static CStr> = Some(c"eMMC");
 }
 
 impl ResettablePhasesImpl for Emmc {}
