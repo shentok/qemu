@@ -5,6 +5,7 @@ members = [
     "rust/hw/sd/sdcard",
     "rust/hw/sd/sdcard-core",
     "rust/hw/timer/hpet",
+    "rust/qom-core",
     "rust/tests",
 ]
 

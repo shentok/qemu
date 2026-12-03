@@ -1,0 +1,25 @@
+[package]
+name = "qom-core"
+version = "0.1.0"
+description = "The QEMU Object Model, implemented in Rust"
+resolver = "2"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "qom_core"
+
+[dependencies]
+glib-sys.workspace = true
+libc.workspace = true
+qom-sys = { path = "../bindings/qom-sys" }
+util-sys = { path = "../bindings/util-sys" }
+
+[lints]
+workspace = true

@@ -285,6 +285,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qom-core"
+version = "0.1.0"
+dependencies = [
+ "glib-sys",
+ "libc",
+ "qom-sys",
+ "util-sys",
+]
+
+[[package]]
 name = "qom-sys"
 version = "0.1.0"
 dependencies = [

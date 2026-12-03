@@ -15,6 +15,7 @@ subdir('bindings')
 subdir('bits')
 
 subdir('util')
+subdir('qom-core')
 subdir('bql')
 subdir('migration')
 subdir('qom')
