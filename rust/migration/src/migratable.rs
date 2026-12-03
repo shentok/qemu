@@ -99,6 +99,74 @@ pub trait ToMigrationState {
         version_id: u8,
     ) -> Result<(), InvalidError>;
 
+    /// Prepare `target`, which starts out as `Default::default()`, for
+    /// receiving the incoming migration stream.  Whatever it sets and the
+    /// stream does not overwrite, such as the fields of a subsection that
+    /// the source did not send, reaches `restore_migrated_state_mut`.
+    ///
+    /// The default leaves `target` alone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use bql::BqlRefCell;
+    /// use migration::{InvalidError, ToMigrationState, VMState};
+    /// # use migration::VMStateField;
+    ///
+    /// struct Device {
+    ///     regs: u32,
+    ///     /// Only migrated in a subsection, when nonzero
+    ///     extra: u32,
+    /// }
+    ///
+    /// #[derive(Default)]
+    /// struct DeviceMigration {
+    ///     regs: u32,
+    ///     extra: u32,
+    /// }
+    /// # unsafe impl VMState for DeviceMigration {
+    /// #     const BASE: VMStateField = ::common::Zeroable::ZERO;
+    /// # }
+    ///
+    /// impl ToMigrationState for Device {
+    ///     type Migrated = DeviceMigration;
+    ///
+    ///     fn snapshot_migration_state(&self, target: &mut DeviceMigration) -> Result<(), InvalidError> {
+    ///         target.regs = self.regs;
+    ///         target.extra = self.extra;
+    ///         Ok(())
+    ///     }
+    ///
+    ///     fn restore_migrated_state_mut(
+    ///         &mut self,
+    ///         source: DeviceMigration,
+    ///         _version_id: u8,
+    ///     ) -> Result<(), InvalidError> {
+    ///         self.regs = source.regs;
+    ///         self.extra = source.extra;
+    ///         Ok(())
+    ///     }
+    ///
+    ///     // Without the subsection, `extra` keeps its value.
+    ///     fn prepare_restore(&self, target: &mut DeviceMigration) -> Result<(), InvalidError> {
+    ///         target.extra = self.extra;
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// # bql::start_test();
+    /// let dev = BqlRefCell::new(Device { regs: 1, extra: 42 });
+    /// let mut incoming = DeviceMigration::default();
+    /// dev.prepare_restore(&mut incoming).unwrap();
+    /// incoming.regs = 2; // from the stream, which lacks the subsection
+    /// dev.borrow_mut().restore_migrated_state_mut(incoming, 1).unwrap();
+    /// assert_eq!(dev.borrow().regs, 2);
+    /// assert_eq!(dev.borrow().extra, 42);
+    /// ```
+    fn prepare_restore(&self, _target: &mut Self::Migrated) -> Result<(), InvalidError> {
+        Ok(())
+    }
+
     /// Convenience method to combine allocation and state capture
     /// into a single operation.
     fn to_migration_state(&self) -> Result<Box<Self::Migrated>, InvalidError> {
@@ -183,6 +251,13 @@ where
         }
         Ok(())
     }
+
+    fn prepare_restore(&self, target: &mut Self::Migrated) -> Result<(), InvalidError> {
+        for (item, target_item) in self.iter().zip(target.iter_mut()) {
+            item.prepare_restore(target_item)?;
+        }
+        Ok(())
+    }
 }
 
 impl<T: ToMigrationState> ToMigrationState for Mutex<T> {
@@ -201,6 +276,10 @@ impl<T: ToMigrationState> ToMigrationState for Mutex<T> {
             .unwrap()
             .restore_migrated_state_mut(source, version_id)
     }
+
+    fn prepare_restore(&self, target: &mut Self::Migrated) -> Result<(), InvalidError> {
+        self.lock().unwrap().prepare_restore(target)
+    }
 }
 
 impl<T: ToMigrationState> ToMigrationState for BqlRefCell<T> {
@@ -217,6 +296,10 @@ impl<T: ToMigrationState> ToMigrationState for BqlRefCell<T> {
     ) -> Result<(), InvalidError> {
         self.get_mut()
             .restore_migrated_state_mut(source, version_id)
+    }
+
+    fn prepare_restore(&self, target: &mut Self::Migrated) -> Result<(), InvalidError> {
+        self.borrow().prepare_restore(target)
     }
 }
 
@@ -298,6 +381,10 @@ impl<T: ToMigrationStateShared> ToMigrationState for Arc<T> {
         version_id: u8,
     ) -> Result<(), InvalidError> {
         (**self).restore_migrated_state(source, version_id)
+    }
+
+    fn prepare_restore(&self, target: &mut Self::Migrated) -> Result<(), InvalidError> {
+        (**self).prepare_restore(target)
     }
 }
 
@@ -411,8 +498,9 @@ impl<T: ToMigrationStateShared> Migratable<T> {
     }
 
     fn pre_load(&self) -> Result<(), InvalidError> {
-        self.migration_state
-            .set(Box::into_raw(Box::<T::Migrated>::default()));
+        let mut state = Box::<T::Migrated>::default();
+        self.runtime_state.prepare_restore(&mut state)?;
+        self.migration_state.set(Box::into_raw(state));
         Ok(())
     }
 
