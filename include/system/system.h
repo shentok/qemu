@@ -108,12 +108,13 @@ bool defaults_enabled(void);
 /*
  * Implemented in Rust; the caller must hold the BQL.
  * qemu_machine_create() publishes the machine as current_machine,
- * initializes its containers, attaches the default system bus, and
- * initializes guest memory.  qemu_machine_destroy() detaches the machine
- * from the QOM root but keeps it valid until process exit, because QEMU's
- * teardown does not quiesce RCU callbacks that still use current_machine.
+ * initializes its containers, attaches the default system bus, fixes the
+ * target page size, and initializes guest memory.  qemu_machine_destroy()
+ * detaches the machine from the QOM root but keeps it valid until process
+ * exit, because QEMU's teardown does not quiesce RCU callbacks that still
+ * use current_machine.
  */
-Object *qemu_machine_create(ObjectClass *class);
+Object *qemu_machine_create(ObjectClass *class, int minimum_page_bits);
 void qemu_machine_destroy(void);
 
 void qemu_init(int argc, char **argv);

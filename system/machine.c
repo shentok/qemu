@@ -7,6 +7,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "exec/page-vary.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev.h"
 #include "qom/object.h"
@@ -28,7 +29,7 @@ static void qemu_create_machine_containers(Object *machine)
     }
 }
 
-Object *qemu_machine_create(ObjectClass *class)
+Object *qemu_machine_create(ObjectClass *class, int minimum_page_bits)
 {
     Object *machine = object_new_with_class(class);
 
@@ -37,6 +38,16 @@ Object *qemu_machine_create(ObjectClass *class)
     qemu_create_machine_containers(machine);
     object_property_add_child(machine_get_container("unattached"),
                               "sysbus", OBJECT(sysbus_get_default()));
+
+    if (minimum_page_bits) {
+        if (!set_preferred_target_page_bits(minimum_page_bits)) {
+            /* This would be a board error: specifying a minimum smaller than
+             * a target's compile-time fixed setting.
+             */
+            g_assert_not_reached();
+        }
+    }
+
     machine_memory_init();
 
     return machine;

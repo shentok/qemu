@@ -5,8 +5,9 @@
 //!
 //! C still selects the machine class.  This module owns the reference
 //! returned by `object_new_with_class()`, keeps the machine attached to the
-//! QOM root, and initializes its containers and guest memory.
+//! QOM root, and initializes its containers, page size, and guest memory.
 
+use std::os::raw::c_int;
 use std::sync::Mutex;
 
 use hwcore_sys::sysbus_get_default;
@@ -21,6 +22,7 @@ use qom::{
 // Declared in system/memory-internal.h, which pulls in internal types.
 unsafe extern "C" {
     fn machine_memory_init();
+    fn set_preferred_target_page_bits(bits: c_int) -> bool;
 }
 
 static MACHINE: Mutex<Option<Ref<Object>>> = Mutex::new(None);
@@ -34,7 +36,10 @@ pub static mut current_machine: *mut QomObject = std::ptr::null_mut();
 /// The machine is added to the QOM root, which takes another reference.
 /// The caller must hold the BQL.
 #[no_mangle]
-pub unsafe extern "C" fn qemu_machine_create(class: *mut ObjectClass) -> *mut QomObject {
+pub unsafe extern "C" fn qemu_machine_create(
+    class: *mut ObjectClass,
+    minimum_page_bits: c_int,
+) -> *mut QomObject {
     let mut slot = MACHINE.lock().unwrap();
     assert!(slot.is_none(), "machine created twice");
 
@@ -67,8 +72,15 @@ pub unsafe extern "C" fn qemu_machine_create(class: *mut ObjectClass) -> *mut Qo
         );
     }
 
-    // SAFETY: the machine class has already fixed the target page size.
+    // SAFETY: the target page size must be fixed before guest memory is
+    // initialized.
     unsafe {
+        if minimum_page_bits != 0 {
+            assert!(
+                set_preferred_target_page_bits(minimum_page_bits),
+                "machine requires a page size smaller than the target's fixed page size"
+            );
+        }
         machine_memory_init();
     }
 

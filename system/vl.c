@@ -30,7 +30,6 @@
 #include "qemu/target-info.h"
 #include "qemu/target-info-qom.h"
 #include "exec/cpu-common.h"
-#include "exec/page-vary.h"
 #include "hw/core/qdev-properties.h"
 #include "qapi/compat-policy.h"
 #include "qapi/error.h"
@@ -2200,16 +2199,8 @@ static bool qemu_create_machine(QDict *qdict)
         return false;
     }
 
-    if (machine_class->minimum_page_bits) {
-        if (!set_preferred_target_page_bits(machine_class->minimum_page_bits)) {
-            /* This would be a board error: specifying a minimum smaller than
-             * a target's compile-time fixed setting.
-             */
-            g_assert_not_reached();
-        }
-    }
-
-    qemu_machine_create(OBJECT_CLASS(machine_class));
+    qemu_machine_create(OBJECT_CLASS(machine_class),
+                        machine_class->minimum_page_bits);
 
     /*
      * Get the default machine options from the machine if it is not already
