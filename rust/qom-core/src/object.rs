@@ -12,6 +12,7 @@
 //! object was allocated by [`object_new`].
 
 use std::{
+    alloc::Layout,
     ffi::{c_char, c_void, CStr},
     mem::{align_of, size_of},
     ptr,
@@ -23,9 +24,6 @@ use crate::{
     sys::{self, fatal, refcount, str_type_info, Error, Object, ObjectClass, Visitor},
     types::{lookup_or_load, type_of_object, TypeDesc},
 };
-
-/// The largest alignment `g_malloc` guarantees, that of `max_align_t`.
-const MALLOC_ALIGN: usize = 2 * size_of::<usize>();
 
 unsafe extern "C" fn get_type_property(
     obj: *mut Object,
@@ -117,9 +115,78 @@ pub unsafe fn object_initialize(data: *mut c_void, size: usize, typename: &CStr)
     }
 }
 
-unsafe extern "C" fn free_aligned(p: *mut c_void) {
+/// Bookkeeping placed before a C-layout object allocated by Rust.
+#[repr(C)]
+struct AllocHeader {
+    base: *mut u8,
+    total: usize,
+    align: usize,
+}
+
+/// Round `value` up to a multiple of `align`, aborting on overflow.
+fn align_up(value: usize, align: usize) -> usize {
+    value
+        .checked_add(align - 1)
+        .map(|v| v & !(align - 1))
+        .unwrap_or_else(|| fatal("object size overflow"))
+}
+
+/// Allocate a C-layout object of `size` bytes with `align` alignment.
+unsafe fn alloc_c_object(size: usize, align: usize) -> *mut Object {
+    let obj_align = align.max(align_of::<usize>());
+    let alloc_align = obj_align.max(align_of::<AllocHeader>());
+    let header_end = size_of::<AllocHeader>()
+        .checked_add(size_of::<usize>())
+        .unwrap_or_else(|| fatal("object size overflow"));
+    let offset = align_up(header_end, obj_align);
+    let total = offset
+        .checked_add(size)
+        .unwrap_or_else(|| fatal("object size overflow"));
+    let layout = Layout::from_size_align(total, alloc_align)
+        .unwrap_or_else(|_| fatal("invalid object layout"));
+    // SAFETY: layout has non-zero size
+    let base = unsafe { std::alloc::alloc(layout) };
+    if base.is_null() {
+        fatal("out of memory");
+    }
+    let header = base.cast::<AllocHeader>();
+    // SAFETY: base is aligned for AllocHeader and holds `total` bytes
     unsafe {
-        libc::free(p);
+        ptr::write(
+            header,
+            AllocHeader {
+                base,
+                total,
+                align: alloc_align,
+            },
+        );
+    }
+    let obj = unsafe { base.add(offset) };
+    // SAFETY: the slot lies between the header and the object
+    unsafe {
+        ptr::write(
+            obj.sub(size_of::<usize>()).cast::<*mut AllocHeader>(),
+            header,
+        );
+    }
+    obj.cast()
+}
+
+/// Release a C-layout object allocated by [`alloc_c_object`].
+unsafe extern "C" fn free_c_object(obj: *mut c_void) {
+    let slot = unsafe {
+        obj.cast::<u8>()
+            .sub(size_of::<usize>())
+            .cast::<*mut AllocHeader>()
+    };
+    // SAFETY: obj was allocated by alloc_c_object and the slot is valid
+    let header = unsafe { *slot };
+    let (base, total, align) = unsafe { ((*header).base, (*header).total, (*header).align) };
+    let layout =
+        Layout::from_size_align(total, align).unwrap_or_else(|_| fatal("invalid object layout"));
+    // SAFETY: layout is the one used for the allocation
+    unsafe {
+        std::alloc::dealloc(base, layout);
     }
 }
 
@@ -129,8 +196,6 @@ pub fn object_new_with_type(ty: &'static TypeDesc) -> *mut Object {
     let size = ty.instance_size();
     let align = ty.instance_align();
 
-    // Objects use the glib allocator when they can, as C code frees some
-    // with g_free.
     let (obj, free): (*mut Object, sys::InstanceFreeFn) =
         match (ty.instance_alloc, ty.instance_free) {
             (Some(alloc), Some(free)) => {
@@ -141,20 +206,8 @@ pub fn object_new_with_type(ty: &'static TypeDesc) -> *mut Object {
                 (obj.cast(), free)
             }
             (None, None) => {
-                if align <= MALLOC_ALIGN {
-                    // SAFETY: plain allocation
-                    (unsafe { glib_sys::g_malloc(size) }.cast(), glib_sys::g_free)
-                } else {
-                    let mut p = ptr::null_mut();
-                    // SAFETY: align is a power of two and a multiple of sizeof(void *)
-                    let rc = unsafe {
-                        libc::posix_memalign(&mut p, align.max(align_of::<usize>()), size)
-                    };
-                    if rc != 0 {
-                        fatal("out of memory");
-                    }
-                    (p.cast(), free_aligned)
-                }
+                // SAFETY: size and align describe the object
+                (unsafe { alloc_c_object(size, align) }, free_c_object)
             }
             _ => unreachable!("allocator and free function must be set together"),
         };
