@@ -33,32 +33,45 @@ use crate::{
 
 /// The properties of a class or an object.
 ///
-/// The properties live in a `GHashTable` keyed by name, as in C: the order
-/// of the table is that of iteration, which is visible to guests through
-/// the order in which boards enumerate their children (for example the
-/// host bridges in the ACPI CEDT).  The table owns its properties, and
-/// frees them when they are deleted or the table is dropped.
-#[derive(Clone, Copy)]
-pub struct PropertyTable(*mut glib_sys::GHashTable);
-
-unsafe extern "C" fn drop_property(p: glib_sys::gpointer) {
-    // SAFETY: values come from Box::into_raw in insert
-    free_property(unsafe { Box::from_raw(p.cast::<ObjectProperty>()) });
+/// Rust owns the property entries.  A `GHashTable` keyed by name remains
+/// as an index: its iteration order is visible to guests through the order
+/// in which boards enumerate their children (for example the host bridges
+/// in the ACPI CEDT), so preserving it keeps behavior unchanged.  The
+/// index does not own the properties; `entries` does.
+struct PropertyTableData {
+    index: *mut glib_sys::GHashTable,
+    entries: Vec<*mut ObjectProperty>,
 }
+
+impl Drop for PropertyTableData {
+    fn drop(&mut self) {
+        // SAFETY: entries owns every property, inserted from Box::into_raw
+        for &prop in &self.entries {
+            free_property(unsafe { Box::from_raw(prop) });
+        }
+        // SAFETY: the index does not own its keys or values
+        unsafe {
+            glib_sys::g_hash_table_unref(self.index);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PropertyTable(*mut PropertyTableData);
 
 impl PropertyTable {
     /// A new table, to store in the `properties` field of a class or
     /// object.
     pub(crate) fn new_raw() -> *mut glib_sys::GHashTable {
         // SAFETY: plain allocation
-        unsafe {
-            glib_sys::g_hash_table_new_full(
-                Some(glib_sys::g_str_hash),
-                Some(glib_sys::g_str_equal),
-                None,
-                Some(drop_property),
-            )
-        }
+        let index = unsafe {
+            glib_sys::g_hash_table_new(Some(glib_sys::g_str_hash), Some(glib_sys::g_str_equal))
+        };
+        Box::into_raw(Box::new(PropertyTableData {
+            index,
+            entries: Vec::new(),
+        }))
+        .cast()
     }
 
     /// Free a table created by [`new_raw`](Self::new_raw) and its
@@ -68,8 +81,9 @@ impl PropertyTable {
     ///
     /// `table` must come from `new_raw`, and no longer be used.
     pub(crate) unsafe fn free_raw(table: *mut glib_sys::GHashTable) {
-        unsafe {
-            glib_sys::g_hash_table_unref(table);
+        if !table.is_null() {
+            // SAFETY: table comes from new_raw
+            drop(unsafe { Box::from_raw(table.cast::<PropertyTableData>()) });
         }
     }
 
@@ -81,12 +95,12 @@ impl PropertyTable {
     /// `p` must be NULL or come from `new_raw`, and stay valid while the
     /// result is used.
     unsafe fn from_raw(p: *mut glib_sys::GHashTable) -> Option<PropertyTable> {
-        (!p.is_null()).then_some(PropertyTable(p))
+        (!p.is_null()).then_some(PropertyTable(p.cast()))
     }
 
     pub fn len(&self) -> usize {
         // SAFETY: the table is valid
-        unsafe { glib_sys::g_hash_table_size(self.0) as usize }
+        unsafe { (*self.0).entries.len() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -95,36 +109,51 @@ impl PropertyTable {
 
     fn find(&self, name: &CStr) -> Option<*mut ObjectProperty> {
         // SAFETY: the table is valid
-        let p = unsafe { glib_sys::g_hash_table_lookup(self.0, name.as_ptr().cast()) };
+        let p = unsafe { glib_sys::g_hash_table_lookup((*self.0).index, name.as_ptr().cast()) };
         (!p.is_null()).then_some(p.cast())
     }
 
     fn insert(&self, prop: Box<ObjectProperty>) -> *mut ObjectProperty {
         let prop = Box::into_raw(prop);
-        // SAFETY: the name lives as long as the property
-        let added =
-            unsafe { glib_sys::g_hash_table_insert(self.0, (*prop).name.cast(), prop.cast()) };
-        assert!(added != 0);
+        // SAFETY: the name lives as long as the property, and the table
+        // does not own it
+        unsafe {
+            let data = &mut *self.0;
+            let old = glib_sys::g_hash_table_lookup(data.index, (*prop).name.cast());
+            assert!(old.is_null(), "duplicate property {:?}", cstr((*prop).name));
+            data.entries.push(prop);
+            let added = glib_sys::g_hash_table_insert(data.index, (*prop).name.cast(), prop.cast());
+            assert!(added != 0);
+        }
         prop
     }
 
     /// Take `prop` out of the table; the caller frees it.
     fn remove(&self, prop: *mut ObjectProperty) -> Box<ObjectProperty> {
         // SAFETY: prop is in the table
-        let stolen = unsafe { glib_sys::g_hash_table_steal(self.0, (*prop).name.cast()) };
-        assert!(stolen != 0);
-        // SAFETY: from Box::into_raw in insert
-        unsafe { Box::from_raw(prop) }
+        unsafe {
+            let data = &mut *self.0;
+            let index = data
+                .entries
+                .iter()
+                .position(|&p| p == prop)
+                .expect("property not in table");
+            data.entries.swap_remove(index);
+            let stolen = glib_sys::g_hash_table_steal(data.index, (*prop).name.cast());
+            assert!(stolen != 0);
+            // SAFETY: from Box::into_raw in insert
+            Box::from_raw(prop)
+        }
     }
 
-    /// The properties, in the order of the table.
+    /// The properties, in the order of the index.
     fn to_vec(self) -> Vec<*mut ObjectProperty> {
         let mut v = Vec::with_capacity(self.len());
         let mut iter = std::mem::MaybeUninit::<glib_sys::GHashTableIter>::uninit();
         let mut value = ptr::null_mut();
         // SAFETY: the table is valid and not changed while iterating
         unsafe {
-            glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), self.0);
+            glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), (*self.0).index);
             while glib_sys::g_hash_table_iter_next(iter.as_mut_ptr(), ptr::null_mut(), &mut value)
                 != 0
             {
@@ -403,11 +432,11 @@ pub struct PropertyIter {
 }
 
 impl PropertyIter {
-    fn start(table: *mut glib_sys::GHashTable, next_class: *mut ObjectClass) -> Self {
+    fn start(table: *mut PropertyTableData, next_class: *mut ObjectClass) -> Self {
         let mut iter = std::mem::MaybeUninit::<glib_sys::GHashTableIter>::uninit();
         // SAFETY: table is a valid table
         unsafe {
-            glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), table);
+            glib_sys::g_hash_table_iter_init(iter.as_mut_ptr(), (*table).index);
             PropertyIter {
                 next_class,
                 iter: iter.assume_init(),
@@ -419,14 +448,19 @@ impl PropertyIter {
     ///
     /// `obj` must be a valid object that outlives the iterator.
     pub unsafe fn new(obj: *mut Object) -> Self {
-        unsafe { Self::start((*obj).properties, (*obj).class) }
+        unsafe { Self::start((*obj).properties.cast::<PropertyTableData>(), (*obj).class) }
     }
 
     /// # Safety
     ///
     /// `class` must be a class created by this crate.
     pub unsafe fn new_class(class: *mut ObjectClass) -> Self {
-        unsafe { Self::start((*class).properties, class_parent(class)) }
+        unsafe {
+            Self::start(
+                (*class).properties.cast::<PropertyTableData>(),
+                class_parent(class),
+            )
+        }
     }
 }
 
@@ -443,7 +477,8 @@ impl Iterator for PropertyIter {
                 if self.next_class.is_null() {
                     return None;
                 }
-                glib_sys::g_hash_table_iter_init(&mut self.iter, (*self.next_class).properties);
+                let table = (*self.next_class).properties.cast::<PropertyTableData>();
+                glib_sys::g_hash_table_iter_init(&mut self.iter, (*table).index);
                 self.next_class = class_parent(self.next_class);
             }
         }
