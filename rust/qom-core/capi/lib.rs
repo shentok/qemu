@@ -496,6 +496,14 @@ pub unsafe extern "C" fn object_property_add_child(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn object_property_add_new_container(
+    obj: *mut Object,
+    name: *const c_char,
+) -> *mut Object {
+    unsafe { path::add_new_container(obj, s(name)) }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn object_property_allow_set_link(
     obj: *const Object,
     name: *const c_char,

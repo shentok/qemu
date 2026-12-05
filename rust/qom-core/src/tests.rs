@@ -11,16 +11,13 @@ use std::{
     ffi::{c_char, c_void, CStr},
     mem::{align_of, size_of},
     ptr,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Once,
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{
     cast::{class_dynamic_cast, object_dynamic_cast},
     object::{object_new, object_ref, object_unref},
-    path::{canonical_path, object_get_root, resolve_path_type, TYPE_CONTAINER},
+    path::{canonical_path, object_get_root, resolve_path_type},
     property::{
         link_set_target, object_class_property_add, object_property_add_link, object_property_del,
         object_property_find, object_property_try_add, object_property_try_add_child,
@@ -170,20 +167,6 @@ fn reg_leaf(name: &'static CStr) {
             ..Default::default()
         },
     );
-}
-
-fn reg_container() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        reg(
-            TYPE_CONTAINER,
-            c"object",
-            TypeInfo {
-                instance_size: size_of::<Object>(),
-                ..Default::default()
-            },
-        )
-    });
 }
 
 unsafe fn get(obj: *mut Object) -> &'static mut TestObj {
@@ -825,7 +808,6 @@ fn ref_counting() {
 /// The tree under the root, canonical paths and partial path resolution.
 #[test]
 fn paths() {
-    reg_container();
     reg_leaf(c"pa-leaf");
     let root = object_get_root();
     unsafe {

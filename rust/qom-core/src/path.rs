@@ -21,7 +21,7 @@ use crate::{
     types::TYPE_OBJECT,
 };
 
-pub const TYPE_CONTAINER: &CStr = c"container";
+pub use crate::types::TYPE_CONTAINER;
 
 /// The containers that exist from the start.  "machine" and its
 /// containers are created with the machine.
@@ -54,7 +54,7 @@ static INTERNAL_ROOT: Mutex<Option<Root>> = Mutex::new(None);
 pub unsafe fn add_new_container(obj: *mut Object, name: &CStr) -> *mut Object {
     let child = object_new(TYPE_CONTAINER);
     unsafe {
-        object_property_try_add_child(obj, name, child, ptr::null_mut());
+        object_property_try_add_child(obj, name, child, &raw mut util_sys::error_abort);
         object_unref(child);
     }
     child

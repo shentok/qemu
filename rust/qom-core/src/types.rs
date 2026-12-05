@@ -32,6 +32,7 @@ use crate::{
 
 pub const TYPE_OBJECT: &CStr = c"object";
 pub const TYPE_INTERFACE: &CStr = c"interface";
+pub const TYPE_CONTAINER: &CStr = c"container";
 
 /// Everything known about a type.
 pub struct TypeDesc {
@@ -84,28 +85,35 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| Registry {
 });
 
 /// The built-in types, registered before any other.
-static BUILTINS: LazyLock<(&'static TypeDesc, &'static TypeDesc)> = LazyLock::new(|| {
-    let interface = TypeInfo {
-        name: TYPE_INTERFACE.as_ptr(),
-        class_size: size_of::<InterfaceClass>(),
-        abstract_: true,
-        ..TypeInfo::default()
-    };
-    let object = TypeInfo {
-        name: TYPE_OBJECT.as_ptr(),
-        instance_size: size_of::<Object>(),
-        class_init: Some(crate::object::object_class_init),
-        abstract_: true,
-        ..TypeInfo::default()
-    };
-    // SAFETY: the infos are valid
-    unsafe {
-        (
-            register_internal(&interface, None, None).unwrap(),
-            register_internal(&object, None, None).unwrap(),
-        )
-    }
-});
+static BUILTINS: LazyLock<(&'static TypeDesc, &'static TypeDesc, &'static TypeDesc)> =
+    LazyLock::new(|| {
+        let interface = TypeInfo {
+            name: TYPE_INTERFACE.as_ptr(),
+            class_size: size_of::<InterfaceClass>(),
+            abstract_: true,
+            ..TypeInfo::default()
+        };
+        let object = TypeInfo {
+            name: TYPE_OBJECT.as_ptr(),
+            instance_size: size_of::<Object>(),
+            class_init: Some(crate::object::object_class_init),
+            abstract_: true,
+            ..TypeInfo::default()
+        };
+        let container = TypeInfo {
+            name: TYPE_CONTAINER.as_ptr(),
+            parent: TYPE_OBJECT.as_ptr(),
+            ..TypeInfo::default()
+        };
+        // SAFETY: the infos are valid
+        unsafe {
+            (
+                register_internal(&interface, None, None).unwrap(),
+                register_internal(&object, None, None).unwrap(),
+                register_internal(&container, None, None).unwrap(),
+            )
+        }
+    });
 
 fn type_interface() -> &'static TypeDesc {
     BUILTINS.0
