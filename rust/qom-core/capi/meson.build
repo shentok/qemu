@@ -10,6 +10,7 @@ _qom_core_obj = custom_target('qom-core.o',
   command: [find_program('../../../scripts/rust/localize-staticlib.sh'),
             find_program('objcopy'), '@OUTPUT@', '@INPUT@',
             'object_*', 'type_register_static*', 'module_object_class_by_name',
+            'qom_root_destroy',
             '--'] + meson.get_compiler('c').cmd_array())
 
 _qom_core_lib = static_library('qom-core', objects: _qom_core_obj)

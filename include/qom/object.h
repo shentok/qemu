@@ -1634,6 +1634,14 @@ const char *object_property_get_type(Object *obj, const char *name,
 Object *object_get_root(void);
 
 /**
+ * qom_root_destroy:
+ *
+ * Release the QOM root objects.  This is called during shutdown, after the
+ * machine has been destroyed.
+ */
+void qom_root_destroy(void);
+
+/**
  * object_get_container:
  * @name: the name of container to lookup
  *

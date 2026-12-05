@@ -1214,6 +1214,9 @@ static const char *const root_containers[] = {
     "backend"
 };
 
+static Object *root;
+static Object *internal_root;
+
 static Object *object_root_initialize(void)
 {
     Object *root = object_new(TYPE_CONTAINER);
@@ -1232,8 +1235,6 @@ static Object *object_root_initialize(void)
 
 Object *object_get_root(void)
 {
-    static Object *root;
-
     if (!root) {
         root = object_root_initialize();
     }
@@ -1243,13 +1244,19 @@ Object *object_get_root(void)
 
 Object *object_get_internal_root(void)
 {
-    static Object *internal_root;
-
     if (!internal_root) {
         internal_root = object_new(TYPE_CONTAINER);
     }
 
     return internal_root;
+}
+
+void qom_root_destroy(void)
+{
+    object_unref(root);
+    root = NULL;
+    object_unref(internal_root);
+    internal_root = NULL;
 }
 
 static void object_get_child_property(Object *obj, Visitor *v,

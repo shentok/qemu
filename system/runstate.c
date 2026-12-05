@@ -1181,6 +1181,5 @@ void qemu_cleanup(int status)
     user_creatable_cleanup();
 
     qemu_machine_destroy();
-
-    /* TODO: unref root container, check all devices are ok */
+    qom_root_destroy();
 }

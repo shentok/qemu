@@ -542,6 +542,11 @@ pub extern "C" fn object_get_internal_root() -> *mut Object {
 }
 
 #[no_mangle]
+pub extern "C" fn qom_root_destroy() {
+    path::destroy_roots();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn object_get_canonical_path_component(obj: *const Object) -> *const c_char {
     unsafe { property::canonical_path_component(obj) }.map_or(ptr::null(), CStr::as_ptr)
 }

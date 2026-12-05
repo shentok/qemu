@@ -7,7 +7,7 @@
 use std::{
     ffi::{c_char, CStr, CString},
     ptr,
-    sync::atomic::{AtomicPtr, Ordering},
+    sync::Mutex,
 };
 
 use crate::{
@@ -27,8 +27,24 @@ pub const TYPE_CONTAINER: &CStr = c"container";
 /// containers are created with the machine.
 const ROOT_CONTAINERS: [&CStr; 4] = [c"audiodevs", c"chardevs", c"objects", c"backend"];
 
-static ROOT: AtomicPtr<Object> = AtomicPtr::new(ptr::null_mut());
-static INTERNAL_ROOT: AtomicPtr<Object> = AtomicPtr::new(ptr::null_mut());
+/// A root object owned by Rust.  Dropping it drops the last reference.
+struct Root(*mut Object);
+
+// SAFETY: QOM objects are protected by the BQL and reference counting, so
+// the pointer may be moved between threads.
+unsafe impl Send for Root {}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        // SAFETY: the root is a valid object owned by this wrapper
+        unsafe {
+            object_unref(self.0);
+        }
+    }
+}
+
+static ROOT: Mutex<Option<Root>> = Mutex::new(None);
+static INTERNAL_ROOT: Mutex<Option<Root>> = Mutex::new(None);
 
 /// Add a new container named `name` to `obj`.
 ///
@@ -47,30 +63,42 @@ pub unsafe fn add_new_container(obj: *mut Object, name: &CStr) -> *mut Object {
 /// The root of the composition tree, created on first use.  Like the C
 /// version, it must first be used under the BQL.
 pub fn object_get_root() -> *mut Object {
-    let existing = ROOT.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
+    let mut slot = ROOT.lock().unwrap();
+    if let Some(root) = slot.as_ref() {
+        return root.0;
     }
-    let root = object_new(TYPE_CONTAINER);
+    let obj = object_new(TYPE_CONTAINER);
     for name in ROOT_CONTAINERS {
-        // SAFETY: root is valid
+        // SAFETY: obj is valid
         unsafe {
-            add_new_container(root, name);
+            add_new_container(obj, name);
         }
     }
-    ROOT.store(root, Ordering::Release);
-    root
+    *slot = Some(Root(obj));
+    obj
 }
 
 /// The root of objects that are not part of the composition tree.
 pub fn object_get_internal_root() -> *mut Object {
-    let existing = INTERNAL_ROOT.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
+    let mut slot = INTERNAL_ROOT.lock().unwrap();
+    if let Some(root) = slot.as_ref() {
+        return root.0;
     }
-    let root = object_new(TYPE_CONTAINER);
-    INTERNAL_ROOT.store(root, Ordering::Release);
-    root
+    let obj = object_new(TYPE_CONTAINER);
+    *slot = Some(Root(obj));
+    obj
+}
+
+/// Release the root objects, if they were created.
+///
+/// This is called during shutdown, after the machine has been destroyed.
+pub fn destroy_roots() {
+    let root = ROOT.lock().unwrap().take();
+    let internal_root = INTERNAL_ROOT.lock().unwrap().take();
+    // Drop outside the locks: finalizing the root releases its children,
+    // whose finalizers could otherwise deadlock on the root lock.
+    drop(root);
+    drop(internal_root);
 }
 
 /// The path of `obj` from the root, or `None` if it is not attached to
