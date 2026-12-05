@@ -754,8 +754,10 @@ static void virgl_resource_attach_backing(VirtIOGPU *g,
     ret = virgl_renderer_resource_attach_iov(att_rb.resource_id,
                                              res_iovs, res_niov);
 
-    if (ret != 0)
+    if (ret != 0) {
         virtio_gpu_cleanup_mapping_iov(g, res_iovs, res_niov);
+        cmd->error = VIRTIO_GPU_RESP_ERR_UNSPEC;
+    }
 }
 
 static void virgl_resource_detach_backing(VirtIOGPU *g,
