@@ -289,7 +289,8 @@ fn test_derive_object() {
             );
             ::util::module_init! {
                 MODULE_INIT_QOM => unsafe {
-                    ::qom::type_register_static(&<Foo as ::qom::ObjectImpl>::TYPE_INFO);
+                    ::qom::type_register_static_rust::<Foo>(
+                        &<Foo as ::qom::ObjectImpl>::TYPE_INFO);
                 }
             }
         }

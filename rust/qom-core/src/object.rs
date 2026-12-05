@@ -131,18 +131,33 @@ pub fn object_new_with_type(ty: &'static TypeDesc) -> *mut Object {
 
     // Objects use the glib allocator when they can, as C code frees some
     // with g_free.
-    let (obj, free): (*mut Object, sys::InstanceFreeFn) = if align <= MALLOC_ALIGN {
-        // SAFETY: plain allocation
-        (unsafe { glib_sys::g_malloc(size) }.cast(), glib_sys::g_free)
-    } else {
-        let mut p = ptr::null_mut();
-        // SAFETY: align is a power of two and a multiple of sizeof(void *)
-        let rc = unsafe { libc::posix_memalign(&mut p, align.max(align_of::<usize>()), size) };
-        if rc != 0 {
-            fatal("out of memory");
-        }
-        (p.cast(), free_aligned)
-    };
+    let (obj, free): (*mut Object, sys::InstanceFreeFn) =
+        match (ty.instance_alloc, ty.instance_free) {
+            (Some(alloc), Some(free)) => {
+                // SAFETY: the type's allocator returns memory of the
+                // required size and alignment
+                let obj = unsafe { alloc() };
+                assert!(!obj.is_null(), "instance allocator returned NULL");
+                (obj.cast(), free)
+            }
+            (None, None) => {
+                if align <= MALLOC_ALIGN {
+                    // SAFETY: plain allocation
+                    (unsafe { glib_sys::g_malloc(size) }.cast(), glib_sys::g_free)
+                } else {
+                    let mut p = ptr::null_mut();
+                    // SAFETY: align is a power of two and a multiple of sizeof(void *)
+                    let rc = unsafe {
+                        libc::posix_memalign(&mut p, align.max(align_of::<usize>()), size)
+                    };
+                    if rc != 0 {
+                        fatal("out of memory");
+                    }
+                    (p.cast(), free_aligned)
+                }
+            }
+            _ => unreachable!("allocator and free function must be set together"),
+        };
     // SAFETY: obj holds size bytes with the type's alignment
     unsafe {
         object_initialize_with_type(obj, size, ty);

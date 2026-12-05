@@ -187,4 +187,5 @@ pub unsafe fn visit_in_str(
     Some(s)
 }
 
+pub type InstanceAllocFn = unsafe extern "C" fn() -> *mut c_void;
 pub type InstanceFreeFn = unsafe extern "C" fn(obj: *mut c_void);

@@ -110,6 +110,41 @@ use crate::bindings::{
 };
 pub use crate::bindings::{type_register_static, ObjectClass};
 
+unsafe extern "C" fn alloc_rust_object<T: ObjectImpl>() -> *mut c_void {
+    Box::into_raw(Box::<MaybeUninit<T>>::new_uninit()).cast()
+}
+
+unsafe extern "C" fn free_rust_object<T: ObjectImpl>(obj: *mut c_void) {
+    // SAFETY: `obj` was allocated by `alloc_rust_object::<T>` and the
+    // object's instance_finalize has already dropped its contents.
+    drop(unsafe { Box::from_raw(obj.cast::<MaybeUninit<T>>()) });
+}
+
+unsafe extern "C" {
+    #[link_name = "type_register_static_rust"]
+    fn type_register_static_rust_raw(
+        info: *const TypeInfo,
+        alloc: Option<unsafe extern "C" fn() -> *mut c_void>,
+        free: Option<unsafe extern "C" fn(*mut c_void)>,
+    ) -> bindings::Type;
+}
+
+/// Register a Rust type whose instances are allocated with the Rust
+/// allocator instead of glib.
+///
+/// # Safety
+///
+/// The pointers in `info` must be valid for the lifetime of the program.
+pub unsafe fn type_register_static_rust<T: ObjectImpl>(info: &TypeInfo) -> bindings::Type {
+    unsafe {
+        type_register_static_rust_raw(
+            info,
+            Some(alloc_rust_object::<T>),
+            Some(free_rust_object::<T>),
+        )
+    }
+}
+
 /// A safe wrapper around [`bindings::Object`].
 #[repr(transparent)]
 #[derive(Debug, common::Wrapper)]

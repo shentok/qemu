@@ -25,8 +25,8 @@ use std::{
 use crate::{
     property::PropertyTable,
     sys::{
-        self, cstr, fatal, ClassInitFn, InstanceFn, InterfaceClass, Object, ObjectClass, TypeImpl,
-        TypeInfo,
+        self, cstr, fatal, ClassInitFn, InstanceAllocFn, InstanceFn, InstanceFreeFn,
+        InterfaceClass, Object, ObjectClass, TypeImpl, TypeInfo,
     },
 };
 
@@ -46,6 +46,11 @@ pub struct TypeDesc {
     class_init: Option<ClassInitFn>,
     class_base_init: Option<ClassInitFn>,
     class_data: *const c_void,
+
+    /// Allocation and deallocation for instances of types registered from
+    /// Rust.  C types use the glib allocator.
+    pub(crate) instance_alloc: Option<InstanceAllocFn>,
+    pub(crate) instance_free: Option<InstanceFreeFn>,
 
     pub(crate) instance_init: Option<InstanceFn>,
     pub(crate) instance_post_init: Option<InstanceFn>,
@@ -96,8 +101,8 @@ static BUILTINS: LazyLock<(&'static TypeDesc, &'static TypeDesc)> = LazyLock::ne
     // SAFETY: the infos are valid
     unsafe {
         (
-            register_internal(&interface).unwrap(),
-            register_internal(&object).unwrap(),
+            register_internal(&interface, None, None).unwrap(),
+            register_internal(&object, None, None).unwrap(),
         )
     }
 });
@@ -121,7 +126,11 @@ impl TypeDesc {
     /// # Safety
     ///
     /// The pointers in `info` must be valid.
-    unsafe fn new(info: &TypeInfo) -> TypeDesc {
+    unsafe fn new(
+        info: &TypeInfo,
+        instance_alloc: Option<InstanceAllocFn>,
+        instance_free: Option<InstanceFreeFn>,
+    ) -> TypeDesc {
         assert!(!info.name.is_null());
         // SAFETY: valid C strings, per the contract
         let name = unsafe { cstr(info.name) }.to_owned();
@@ -147,6 +156,8 @@ impl TypeDesc {
             class_init: info.class_init,
             class_base_init: info.class_base_init,
             class_data: info.class_data,
+            instance_alloc,
+            instance_free,
             instance_init: info.instance_init,
             instance_post_init: info.instance_post_init,
             instance_finalize: info.instance_finalize,
@@ -346,7 +357,7 @@ impl TypeDesc {
             ..TypeInfo::default()
         };
         // SAFETY: info is valid
-        let desc = unsafe { TypeDesc::new(&info) };
+        let desc = unsafe { TypeDesc::new(&info, None, None) };
         desc.parent.set(parent).unwrap_or_else(|_| unreachable!());
         let desc: &'static TypeDesc = Box::leak(Box::new(desc));
         let class = desc.class();
@@ -427,7 +438,11 @@ pub unsafe fn lookup_or_load(name: &CStr, errp: *mut *mut sys::Error) -> Option<
 /// # Safety
 ///
 /// The pointers in `info` must be valid.
-unsafe fn register_internal(info: &TypeInfo) -> Option<&'static TypeDesc> {
+unsafe fn register_internal(
+    info: &TypeInfo,
+    instance_alloc: Option<InstanceAllocFn>,
+    instance_free: Option<InstanceFreeFn>,
+) -> Option<&'static TypeDesc> {
     // SAFETY: as per the contract
     let name = unsafe { cstr(info.name) };
     if !name_is_valid(name) {
@@ -444,7 +459,7 @@ unsafe fn register_internal(info: &TypeInfo) -> Option<&'static TypeDesc> {
     }
 
     // SAFETY: as per the contract
-    let desc = unsafe { TypeDesc::new(info) };
+    let desc = unsafe { TypeDesc::new(info, instance_alloc, instance_free) };
     assert!(!REGISTRY.enumerating.load(Ordering::Relaxed));
     let desc: &'static TypeDesc = Box::leak(Box::new(desc));
     let old = REGISTRY
@@ -469,10 +484,25 @@ unsafe fn register_internal(info: &TypeInfo) -> Option<&'static TypeDesc> {
 /// The pointers in `info`, and `class_data`, must be valid for the
 /// lifetime of the program.
 pub unsafe fn register(info: &TypeInfo) -> Option<&'static TypeDesc> {
+    unsafe { register_with_allocator(info, None, None) }
+}
+
+/// Register a type whose instances are allocated and freed by Rust.
+///
+/// # Safety
+///
+/// As for [`register`]; `alloc` must return memory aligned for the type and
+/// `free` must accept pointers returned by `alloc`.
+pub unsafe fn register_with_allocator(
+    info: &TypeInfo,
+    instance_alloc: Option<InstanceAllocFn>,
+    instance_free: Option<InstanceFreeFn>,
+) -> Option<&'static TypeDesc> {
+    assert!(instance_alloc.is_some() == instance_free.is_some());
     LazyLock::force(&BUILTINS);
     assert!(!info.parent.is_null());
     // SAFETY: as per the contract
-    unsafe { register_internal(info) }
+    unsafe { register_internal(info, instance_alloc, instance_free) }
 }
 
 /// Call `f` for the class of every registered type, initializing it.

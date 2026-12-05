@@ -110,7 +110,8 @@ fn derive_object_or_error(input: DeriveInput) -> Result<proc_macro2::TokenStream
 
         ::util::module_init! {
             MODULE_INIT_QOM => unsafe {
-                ::qom::type_register_static(&<#name as ::qom::ObjectImpl>::TYPE_INFO);
+                ::qom::type_register_static_rust::<#name>(
+                    &<#name as ::qom::ObjectImpl>::TYPE_INFO);
             }
         }
     })

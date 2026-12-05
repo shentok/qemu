@@ -48,6 +48,17 @@ pub unsafe extern "C" fn type_register_static(info: *const TypeInfo) -> Type {
     unsafe { types::register(&*info) }.map_or(ptr::null_mut(), TypeDesc::as_type_impl)
 }
 
+/// Register a type whose instances are allocated and freed by Rust.
+#[no_mangle]
+pub unsafe extern "C" fn type_register_static_rust(
+    info: *const TypeInfo,
+    alloc: Option<unsafe extern "C" fn() -> *mut c_void>,
+    free: Option<unsafe extern "C" fn(*mut c_void)>,
+) -> Type {
+    unsafe { types::register_with_allocator(&*info, alloc, free) }
+        .map_or(ptr::null_mut(), TypeDesc::as_type_impl)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn type_register_static_array(infos: *const TypeInfo, nr_infos: c_int) {
     for i in 0..usize::try_from(nr_infos).unwrap() {

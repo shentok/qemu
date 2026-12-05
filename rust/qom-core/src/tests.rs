@@ -6,11 +6,15 @@
 //! so that tests can run in parallel.
 
 use std::{
+    alloc::{alloc, dealloc, Layout},
     cell::RefCell,
     ffi::{c_char, c_void, CStr},
-    mem::size_of,
+    mem::{align_of, size_of},
     ptr,
-    sync::Once,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Once,
+    },
 };
 
 use crate::{
@@ -26,7 +30,7 @@ use crate::{
         cstr, Error, InterfaceClass, InterfaceInfo, Object, ObjectClass, ObjectProperty, TypeInfo,
         OBJ_PROP_LINK_STRONG,
     },
-    types::{class_by_name, register, type_of},
+    types::{class_by_name, register, register_with_allocator, type_of},
     Child, IsObject, Ref,
 };
 
@@ -308,6 +312,44 @@ fn instance_init_and_finalize_order() {
 
     drop(obj);
     assert_eq!(take_log(), "fin-c(ii-c) fin-b(ii-c) fin-a(ii-c)");
+}
+
+static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+static FREED: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn alloc_test_obj() -> *mut c_void {
+    let layout = Layout::from_size_align(size_of::<TestObj>(), align_of::<TestObj>()).unwrap();
+    let p = unsafe { alloc(layout) };
+    assert!(!p.is_null(), "out of memory");
+    ALLOCATED.fetch_add(1, Ordering::SeqCst);
+    p.cast()
+}
+
+unsafe extern "C" fn free_test_obj(p: *mut c_void) {
+    let layout = Layout::from_size_align(size_of::<TestObj>(), align_of::<TestObj>()).unwrap();
+    unsafe { dealloc(p.cast(), layout) };
+    FREED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn rust_allocator_for_instances() {
+    let info = TypeInfo {
+        name: c"ra-object".as_ptr(),
+        parent: c"object".as_ptr(),
+        instance_size: size_of::<TestObj>(),
+        instance_align: align_of::<TestObj>(),
+        instance_finalize: Some(log_fin_a),
+        ..Default::default()
+    };
+    // SAFETY: the type info and allocator outlive the object
+    unsafe {
+        register_with_allocator(&info, Some(alloc_test_obj), Some(free_test_obj)).unwrap();
+        let obj = object_new(c"ra-object");
+        assert_eq!(ALLOCATED.load(Ordering::SeqCst), 1);
+        object_unref(obj);
+    }
+    assert_eq!(FREED.load(Ordering::SeqCst), 1);
+    take_log();
 }
 
 #[test]
