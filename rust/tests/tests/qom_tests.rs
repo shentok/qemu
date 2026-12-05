@@ -24,6 +24,7 @@ fn take_log() -> Vec<&'static str> {
 #[repr(C)]
 struct Leaf {
     parent: ParentField<Object>,
+    enabled: bool,
 }
 
 qom_isa!(Leaf: Object);
@@ -34,9 +35,38 @@ unsafe impl ObjectType for Leaf {
     const TYPE_NAME: &'static CStr = c"rust-qom-test-leaf";
 }
 
+unsafe extern "C" fn get_enabled(
+    obj: *mut bindings::Object,
+    _errp: *mut *mut util::bindings::Error,
+) -> bool {
+    // SAFETY: the property is only installed on Leaf
+    unsafe { (*(obj as *mut Leaf)).enabled }
+}
+
+unsafe extern "C" fn set_enabled(
+    obj: *mut bindings::Object,
+    value: bool,
+    _errp: *mut *mut util::bindings::Error,
+) {
+    // SAFETY: the property is only installed on Leaf
+    unsafe {
+        (*(obj as *mut Leaf)).enabled = value;
+    }
+}
+
 impl ObjectImpl for Leaf {
     type ParentType = Object;
-    const CLASS_INIT: fn(&mut ObjectClass) = |_| {};
+    const CLASS_INIT: fn(&mut ObjectClass) = |klass| {
+        // SAFETY: klass is the class being initialized
+        unsafe {
+            bindings::object_class_property_add_bool(
+                klass,
+                c"enabled".as_ptr(),
+                Some(get_enabled),
+                Some(set_enabled),
+            );
+        }
+    };
 }
 
 impl Drop for Leaf {
@@ -69,7 +99,11 @@ impl Holder {
     unsafe fn init(mut this: ParentInit<Self>) {
         // SAFETY: called from instance_init
         unsafe {
-            Child::init(&mut uninit_field_mut!(*this, leaf), "leaf");
+            Child::init_with_props(
+                &mut uninit_field_mut!(*this, leaf),
+                "leaf",
+                &[(c"enabled", c"on")],
+            );
         }
     }
 }
@@ -109,6 +143,7 @@ fn child_is_a_property() {
     setup();
     let holder = Holder::new();
     let leaf: &Leaf = &holder.leaf;
+    assert!(leaf.enabled);
     assert_eq!(refcount(leaf), 1);
     // SAFETY: both objects are valid
     unsafe {
@@ -125,6 +160,39 @@ fn child_is_a_property() {
     }
     assert_eq!(leaf.typename(), "rust-qom-test-leaf");
     drop(holder);
+}
+
+/// A dynamically created child is owned by its parent and can be
+/// referenced independently.
+#[test]
+fn new_child_with_props_is_attached() {
+    setup();
+    let holder = Holder::new();
+    let leaf = Leaf::new_child_with_props(&*holder, "dynamic", &[(c"enabled", c"on")]);
+    assert!(leaf.enabled);
+    assert_eq!(refcount(&*leaf), 2);
+    // SAFETY: both objects are valid
+    unsafe {
+        assert_eq!((*leaf.as_object_ptr()).parent, object_ptr(&*holder));
+        assert_eq!(
+            bindings::object_resolve_path_component(object_ptr(&*holder), c"dynamic".as_ptr(),),
+            object_ptr(&*leaf),
+        );
+    }
+    drop(leaf);
+    assert_eq!(refcount(&*holder.leaf), 1);
+    drop(holder);
+}
+
+/// A failed property parse releases the partially created object.
+#[test]
+fn try_new_with_props_rejects_bad_property() {
+    setup();
+    let err = match Leaf::try_new_with_props(&[(c"missing", c"1")]) {
+        Ok(_) => panic!("created an object with an unknown property"),
+        Err(err) => err,
+    };
+    assert!(!err.to_string().is_empty());
 }
 
 /// The child is finalized with the parent's properties, before the parent

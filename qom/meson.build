@@ -5,7 +5,7 @@ qom_ss.add(files(
   'qom-qobject.c',
 ))
 if not rust_qom
-  qom_ss.add(files('container.c', 'object.c'))
+  qom_ss.add(files('container.c', 'object-helpers-c.c', 'object.c'))
 endif
 if have_system
   qom_ss.add(files('compat-properties.c'))

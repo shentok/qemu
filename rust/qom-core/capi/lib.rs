@@ -24,7 +24,7 @@ use qom_core::{
     path::{self, opt_cstr},
     property::{self, PropertyIter},
     sys::{
-        cstr, g_strdup,
+        self, cstr, g_strdup,
         glib_sys::{self, GSList},
         qom_sys::{ObjectPropertyIterator, ObjectPropertyLinkFlags, Type},
         util_sys, Error, LinkCheckFn, Object, ObjectClass, ObjectProperty, ObjectPropertyAccessor,
@@ -32,6 +32,12 @@ use qom_core::{
     },
     types::{self, type_of, TypeDesc},
 };
+
+unsafe extern "C" {
+    fn id_wellformed(id: *const c_char) -> bool;
+    fn user_creatable_complete(uc: *mut c_void, errp: *mut *mut Error) -> bool;
+    fn error_append_hint(errp: *mut *mut Error, fmt: *const c_char, ...);
+}
 
 /// # Safety
 ///
@@ -218,6 +224,162 @@ pub unsafe extern "C" fn object_new_with_class(klass: *mut ObjectClass) -> *mut 
 #[no_mangle]
 pub unsafe extern "C" fn object_new(typename: *const c_char) -> *mut Object {
     object::object_new(unsafe { s(typename) })
+}
+
+type SetPropsFn = Option<unsafe extern "C" fn(*mut Object, *mut c_void, *mut *mut Error) -> bool>;
+
+#[no_mangle]
+pub unsafe extern "C" fn object_new_with_props_helper(
+    typename: *const c_char,
+    parent: *mut Object,
+    id: *const c_char,
+    props: *mut c_void,
+    set_props: SetPropsFn,
+    errp: *mut *mut Error,
+) -> *mut Object {
+    let mut local_err: *mut Error = ptr::null_mut();
+    let errp = if errp.is_null() {
+        ptr::addr_of_mut!(local_err)
+    } else {
+        errp
+    };
+    let typename = unsafe { s(typename) };
+
+    assert!((!id.is_null() && !parent.is_null()) || (id.is_null() && parent.is_null()));
+
+    if !id.is_null() && !unsafe { id_wellformed(id) } {
+        unsafe {
+            sys::error_setg(errp, "Parameter 'id' expects an identifier");
+            error_append_hint(
+                errp,
+                c"Identifiers consist of letters, digits, '-', '.', '_', starting with a letter.\n"
+                    .as_ptr(),
+            );
+        }
+        return ptr::null_mut();
+    }
+
+    let klass = unsafe { module_object_class_by_name(typename.as_ptr()) };
+    if klass.is_null() {
+        unsafe {
+            sys::error_setg(
+                errp,
+                &format!("invalid object type: {}", typename.to_string_lossy()),
+            );
+        }
+        return ptr::null_mut();
+    }
+
+    if unsafe { object_class_is_abstract(klass) } {
+        unsafe {
+            sys::error_setg(
+                errp,
+                &format!("object type '{}' is abstract", typename.to_string_lossy()),
+            );
+        }
+        return ptr::null_mut();
+    }
+
+    let obj = unsafe { object_new_with_class(klass) };
+    let set_props = set_props.unwrap();
+    if !unsafe { set_props(obj, props, errp) } {
+        unsafe { object_unref(obj.cast()) };
+        return ptr::null_mut();
+    }
+
+    if !id.is_null() {
+        unsafe { object_property_try_add_child(parent, id, obj, errp) };
+        if !unsafe { *errp }.is_null() {
+            unsafe { object_unref(obj.cast()) };
+            return ptr::null_mut();
+        }
+    }
+
+    let uc = unsafe { object_dynamic_cast(obj, c"user-creatable".as_ptr()) };
+    if !uc.is_null() && !unsafe { user_creatable_complete(uc.cast(), errp) } {
+        if !id.is_null() {
+            unsafe { object_unparent(obj) };
+        }
+        unsafe { object_unref(obj.cast()) };
+        return ptr::null_mut();
+    }
+
+    obj
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn object_initialize_child_with_props_helper(
+    parentobj: *mut Object,
+    propname: *const c_char,
+    childobj: *mut c_void,
+    size: usize,
+    type_: *const c_char,
+    props: *mut c_void,
+    set_props: SetPropsFn,
+    errp: *mut *mut Error,
+) -> bool {
+    let mut local_err: *mut Error = ptr::null_mut();
+    let errp = if errp.is_null() {
+        ptr::addr_of_mut!(local_err)
+    } else {
+        errp
+    };
+    let set_props = set_props.unwrap();
+
+    unsafe { object_initialize(childobj, size, type_) };
+    let obj = childobj.cast::<Object>();
+    let mut ok = false;
+
+    if unsafe { set_props(obj, props, errp) } {
+        unsafe {
+            object_property_try_add_child(
+                parentobj,
+                s(propname).as_ptr(),
+                obj,
+                &raw mut util_sys::error_abort,
+            );
+        }
+
+        let uc = unsafe { object_dynamic_cast(obj, c"user-creatable".as_ptr()) };
+        if uc.is_null() || unsafe { user_creatable_complete(uc.cast(), errp) } {
+            ok = true;
+        } else {
+            unsafe { object_unparent(obj) };
+        }
+    }
+
+    unsafe { object_unref(obj.cast()) };
+    ok
+}
+
+unsafe extern "C" fn no_props(
+    _obj: *mut Object,
+    _props: *mut c_void,
+    _errp: *mut *mut Error,
+) -> bool {
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn object_initialize_child_internal(
+    parent: *mut Object,
+    propname: *const c_char,
+    child: *mut c_void,
+    size: usize,
+    type_: *const c_char,
+) {
+    unsafe {
+        object_initialize_child_with_props_helper(
+            parent,
+            propname,
+            child,
+            size,
+            type_,
+            ptr::null_mut(),
+            Some(no_props),
+            &raw mut util_sys::error_abort,
+        );
+    }
 }
 
 #[no_mangle]

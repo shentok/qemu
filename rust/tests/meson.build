@@ -18,7 +18,7 @@ test('rust-qom-integration',
         files('tests/qom_tests.rs'),
         rust_args: ['--test'],
         install: false,
-        dependencies: [bql_rs, common_rs, qom_rs]),
+        dependencies: [bql_rs, common_rs, util_rs, qom_rs]),
     args: [
         '--test', '--test-threads', '1',
         '--format', 'pretty',

@@ -13,6 +13,7 @@
 #include "qapi/error.h"
 #include "qom/compat-properties.h"
 #include "qom/object.h"
+#include "qom/object-helpers-internal.h"
 #include "qom/object_interfaces.h"
 #include "qemu/cutils.h"
 #include "qapi/visitor.h"
@@ -97,55 +98,35 @@ bool object_initialize_child_with_props(Object *parentobj,
     return ok;
 }
 
+struct ObjectInitVargsData {
+    va_list vargs;
+};
+
+static bool object_init_with_propv_setter(Object *obj, void *props,
+                                          Error **errp)
+{
+    struct ObjectInitVargsData *data = props;
+
+    return object_set_propv(obj, data->vargs, errp);
+}
+
 bool object_initialize_child_with_propsv(Object *parentobj,
                                          const char *propname,
                                          void *childobj, size_t size,
                                          const char *type,
                                          Error **errp, va_list vargs)
 {
-    bool ok = false;
-    Object *obj;
-    UserCreatable *uc;
+    struct ObjectInitVargsData data;
+    bool ok;
 
-    object_initialize(childobj, size, type);
-    obj = OBJECT(childobj);
-
-    if (!object_set_propv(obj, vargs, errp)) {
-        goto out;
-    }
-
-    object_property_add_child(parentobj, propname, obj);
-
-    uc = (UserCreatable *)object_dynamic_cast(obj, TYPE_USER_CREATABLE);
-    if (uc) {
-        if (!user_creatable_complete(uc, errp)) {
-            object_unparent(obj);
-            goto out;
-        }
-    }
-
-    ok = true;
-
-out:
-    /*
-     * We want @obj's reference to be 1 on success, 0 on failure.
-     * On success, it's 2: one taken by object_initialize(), and one
-     * by object_property_add_child().
-     * On failure in object_initialize() or earlier, it's 1.
-     * On failure afterwards, it's also 1: object_unparent() releases
-     * the reference taken by object_property_add_child().
-     */
-    object_unref(obj);
+    va_copy(data.vargs, vargs);
+    ok = object_initialize_child_with_props_helper(parentobj, propname,
+                                                   childobj, size, type,
+                                                   &data,
+                                                   object_init_with_propv_setter,
+                                                   errp);
+    va_end(data.vargs);
     return ok;
-}
-
-void object_initialize_child_internal(Object *parent,
-                                      const char *propname,
-                                      void *child, size_t size,
-                                      const char *type)
-{
-    object_initialize_child_with_props(parent, propname, child, size, type,
-                                       &error_abort, NULL);
 }
 
 Object *object_new_with_props(const char *typename,
@@ -166,70 +147,6 @@ Object *object_new_with_props(const char *typename,
     return obj;
 }
 
-
-static Object *
-object_new_with_props_helper(const char *typename,
-                             Object *parent,
-                             const char *id,
-                             void *props,
-                             bool (set_props)(Object *obj, void *props,
-                                              Error **errp),
-                             Error **errp)
-{
-    ERRP_GUARD();
-    Object *obj;
-    ObjectClass *klass;
-    UserCreatable *uc;
-
-    assert((id != NULL && parent != NULL) ||
-           (id == NULL && parent == NULL));
-
-    if (id != NULL && !id_wellformed(id)) {
-        error_setg(errp, QERR_INVALID_PARAMETER_VALUE, "id", "an identifier");
-        error_append_hint(errp, "Identifiers consist of letters, digits, "
-                          "'-', '.', '_', starting with a letter.\n");
-        return NULL;
-    }
-
-    klass = module_object_class_by_name(typename);
-    if (!klass) {
-        error_setg(errp, "invalid object type: %s", typename);
-        return NULL;
-    }
-
-    if (object_class_is_abstract(klass)) {
-        error_setg(errp, "object type '%s' is abstract", typename);
-        return NULL;
-    }
-    obj = object_new_with_class(klass);
-
-    if (!set_props(obj, props, errp)) {
-        goto error;
-    }
-
-    if (id != NULL) {
-        object_property_try_add_child(parent, id, obj, errp);
-        if (*errp) {
-            goto error;
-        }
-    }
-
-    uc = (UserCreatable *)object_dynamic_cast(obj, TYPE_USER_CREATABLE);
-    if (uc) {
-        if (!user_creatable_complete(uc, errp)) {
-            if (id != NULL) {
-                object_unparent(obj);
-            }
-            goto error;
-        }
-    }
-
-    return obj;
-
- error:
-    object_unref(obj);
-    return NULL;
-}
 
 struct ObjectNewVargsData {
     va_list vargs;

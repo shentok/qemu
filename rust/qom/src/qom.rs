@@ -93,7 +93,7 @@
 //! without incurring into violations of orphan rules for traits.
 
 use std::{
-    ffi::{c_void, CStr, CString},
+    ffi::{c_char, c_void, CStr, CString},
     fmt,
     marker::PhantomData,
     mem::{size_of, ManuallyDrop, MaybeUninit},
@@ -103,12 +103,73 @@ use std::{
 
 use common::{uninit::MaybeUninitField, Opaque};
 use migration::{impl_vmstate_pointer, impl_vmstate_transparent};
+use util::{Error, ResultExt};
 
 use crate::bindings::{
     self, object_class_dynamic_cast, object_dynamic_cast, object_get_class, object_get_typename,
     object_new, object_ref, object_unref, TypeInfo,
 };
 pub use crate::bindings::{type_register_static, ObjectClass};
+
+unsafe extern "C" {
+    fn object_property_parse(
+        obj: *mut bindings::Object,
+        name: *const c_char,
+        string: *const c_char,
+        errp: *mut *mut util::bindings::Error,
+    ) -> bool;
+
+    fn object_initialize_child_with_props_helper(
+        parent: *mut bindings::Object,
+        propname: *const c_char,
+        child: *mut c_void,
+        size: usize,
+        type_: *const c_char,
+        props: *mut c_void,
+        set_props: Option<
+            unsafe extern "C" fn(
+                obj: *mut bindings::Object,
+                props: *mut c_void,
+                errp: *mut *mut util::bindings::Error,
+            ) -> bool,
+        >,
+        errp: *mut *mut util::bindings::Error,
+    ) -> bool;
+
+    fn object_new_with_props_helper(
+        typename: *const c_char,
+        parent: *mut bindings::Object,
+        id: *const c_char,
+        props: *mut c_void,
+        set_props: Option<SetPropsFn>,
+        errp: *mut *mut util::bindings::Error,
+    ) -> *mut bindings::Object;
+}
+
+type SetPropsFn = unsafe extern "C" fn(
+    *mut bindings::Object,
+    *mut c_void,
+    *mut *mut util::bindings::Error,
+) -> bool;
+
+struct Props<'a>(&'a [(&'a CStr, &'a CStr)]);
+
+unsafe extern "C" fn set_props(
+    obj: *mut bindings::Object,
+    props: *mut c_void,
+    errp: *mut *mut util::bindings::Error,
+) -> bool {
+    // SAFETY: `props` points to a `Props` that outlives the synchronous
+    // call to the QOM helper.
+    let props = unsafe { &*(props as *const Props) };
+    for (name, value) in props.0 {
+        // SAFETY: the object exists and the strings are valid
+        if !unsafe { object_property_parse(obj, name.as_ptr(), value.as_ptr(), errp) } {
+            return false;
+        }
+    }
+    true
+}
 
 unsafe extern "C" fn alloc_rust_object<T: ObjectImpl>() -> *mut c_void {
     Box::into_raw(Box::<MaybeUninit<T>>::new_uninit()).cast()
@@ -969,6 +1030,37 @@ impl<T: ObjectImpl> Child<T> {
             );
         }
     }
+
+    /// Like [`init`](Self::init), but sets string properties before the
+    /// child is attached to its parent.  Errors are fatal, as in the C
+    /// `object_initialize_child` helpers.
+    ///
+    /// # Safety
+    ///
+    /// As for [`init`](Self::init).
+    pub unsafe fn init_with_props<P: ObjectType>(
+        field: &mut MaybeUninitField<'_, P, Self>,
+        name: &str,
+        props: &[(&CStr, &CStr)],
+    ) {
+        let parent = MaybeUninitField::parent_mut(field).cast::<bindings::Object>();
+        let name = CString::new(name).unwrap();
+        let mut data = Props(props);
+        // SAFETY: as for `init`; `data` and its strings outlive the call
+        let ok = unsafe {
+            object_initialize_child_with_props_helper(
+                parent,
+                name.as_ptr(),
+                field.as_mut_ptr().cast::<c_void>(),
+                size_of::<T>(),
+                T::TYPE_NAME.as_ptr(),
+                (&raw mut data).cast::<c_void>(),
+                Some(set_props),
+                &raw mut util::bindings::error_abort,
+            )
+        };
+        assert!(ok);
+    }
 }
 
 impl<T: ObjectType> Deref for Child<T> {
@@ -1015,6 +1107,75 @@ pub trait ObjectClassMethods: IsA<Object> {
             let obj = Object::from_raw(raw_obj).unsafe_cast::<Self>();
             Ref::from_raw(obj)
         }
+    }
+
+    /// Return a new reference counted instance, setting the given
+    /// string properties before returning it.
+    fn try_new_with_props(props: &[(&CStr, &CStr)]) -> util::Result<Ref<Self>> {
+        assert!(bql::is_locked());
+        unsafe {
+            let raw_obj = object_new(Self::TYPE_NAME.as_ptr());
+            let obj = Object::from_raw(raw_obj).unsafe_cast::<Self>();
+            let result = (|| {
+                for (name, value) in props {
+                    let ok = Error::with_errp(|errp| {
+                        object_property_parse(raw_obj, name.as_ptr(), value.as_ptr(), errp)
+                    })?;
+                    assert!(ok, "object_property_parse returned false without an error");
+                }
+                Ok(Ref::from_raw(obj))
+            })();
+            if result.is_err() {
+                object_unref(raw_obj.cast());
+            }
+            result
+        }
+    }
+
+    /// Like [`try_new_with_props`](Self::try_new_with_props), but
+    /// reports an error and exits QEMU on failure.
+    fn new_with_props(props: &[(&CStr, &CStr)]) -> Ref<Self> {
+        Self::try_new_with_props(props).unwrap_fatal()
+    }
+
+    /// Return a new reference-counted instance attached to `parent` as
+    /// child property `id`, setting the given string properties.
+    fn try_new_child_with_props(
+        parent: &impl ObjectType,
+        id: &str,
+        props: &[(&CStr, &CStr)],
+    ) -> util::Result<Ref<Self>> {
+        assert!(bql::is_locked());
+        let id = CString::new(id).expect("child id contains a NUL byte");
+        let mut data = Props(props);
+        unsafe {
+            let raw_obj = Error::with_errp(|errp| {
+                object_new_with_props_helper(
+                    Self::TYPE_NAME.as_ptr(),
+                    parent.as_object_ptr().cast_mut(),
+                    id.as_ptr(),
+                    (&raw mut data).cast::<c_void>(),
+                    Some(set_props),
+                    errp,
+                )
+            })?;
+            assert!(
+                !raw_obj.is_null(),
+                "object_new_with_props_helper failed without an error"
+            );
+            let obj = Object::from_raw(raw_obj).unsafe_cast::<Self>();
+            Ok(Ref::from_raw(obj))
+        }
+    }
+
+    /// Like [`try_new_child_with_props`](Self::try_new_child_with_props),
+    /// but reports an error and exits QEMU on failure.
+    fn new_child_with_props(
+        parent: &impl ObjectType,
+        id: &str,
+        props: &[(&CStr, &CStr)],
+    ) -> Ref<Self> {
+        Self::try_new_child_with_props(parent, id, props).unwrap_fatal()
     }
 }
 
