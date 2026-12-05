@@ -72,6 +72,37 @@ if config_all_devices.has_key('CONFIG_VIRTIO_GPU')
   virtio_gpu_ss = ss.source_set()
   virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
                     if_true: [files('virtio-gpu-base.c', 'virtio-gpu.c'), pixman])
+  # The Rust static library is linked as one relocatable object; the
+  # localization script currently only supports ELF targets.
+  if have_rust and host_os not in ['darwin', 'windows']
+    _virtio_gpu_ws = rust.workspace()
+    _virtio_gpu_rs = _virtio_gpu_ws.package('virtio-gpu').library()
+    _virtio_gpu_capi = static_library(
+      'virtio_gpu_mapping_capi',
+      files('../../rust/hw/display/virtio-gpu/capi/lib.rs'),
+      rust_abi: 'c',
+      link_whole: [_virtio_gpu_rs],
+      pic: true)
+    _virtio_gpu_obj = custom_target(
+      'virtio-gpu-mapping.o',
+      input: _virtio_gpu_capi,
+      output: 'virtio-gpu-mapping.o',
+      command: [find_program('../../scripts/rust/localize-staticlib.sh'),
+                find_program('objcopy'), '@OUTPUT@', '@INPUT@',
+                'virtio_gpu_mapping_*', '--'] +
+                meson.get_compiler('c').cmd_array())
+    _virtio_gpu_lib = static_library('virtio-gpu-mapping',
+                                     objects: _virtio_gpu_obj,
+                                     pic: true)
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
+                      if_true: [declare_dependency(
+                        link_with: _virtio_gpu_lib,
+                        link_args: ['-lgcc_s', '-lutil', '-lrt', '-lpthread',
+                                    '-lm', '-ldl'])])
+  else
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
+                      if_true: files('virtio-gpu-mapping-c.c'))
+  endif
   if host_os == 'linux'
     virtio_gpu_ss.add(files('virtio-gpu-udmabuf.c'))
   else

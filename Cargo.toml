@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "rust/hw/char/pl011",
+    "rust/hw/display/virtio-gpu",
+    "rust/hw/display/virtio-gpu/capi",
     "rust/hw/timer/hpet",
     "rust/tests",
 ]
