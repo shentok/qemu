@@ -332,9 +332,37 @@ QOM device finalization queues RCU callbacks that can run after
 When Rust is disabled, ``system/machine.c`` provides the C implementation
 and keeps the machine alive for the process lifetime, as before.
 
-The property tables of objects and classes are ``GHashTable``\ s, as in C,
-because their iteration order is visible to the guest: for example, ACPI
-tables list devices in the order in which ``object_child_foreach`` finds them.
+The property tables of objects and classes are owned by Rust.  A
+``PropertyTableData`` owns the ``ObjectProperty`` entries and keeps a
+``GHashTable`` only as a name-to-property index.  The index preserves the
+iteration order of the C implementation, which is visible to the guest: for
+example, ACPI tables list devices in the order in which
+``object_child_foreach`` finds them.  The C ``Object`` and ``ObjectClass``
+fields still have type ``GHashTable *`` so that C code compiles unchanged; in
+Rust builds the pointer is a ``PropertyTableData`` cast to that type.
+
+Objects are also allocated by Rust when Rust QOM is enabled.  Instances of
+types registered from Rust use ``Box<MaybeUninit<T>>``; types described by a
+C ``TypeInfo`` use the Rust global allocator with a small header that records
+the layout for ``dealloc``.  The C-only build keeps using ``g_malloc`` and
+``posix_memalign``.
+
+The QOM root and internal root are owned by ``rust/qom-core`` through
+``Mutex<Option<Root>>`` wrappers.  ``qemu_cleanup()`` calls
+``qom_root_destroy()`` after ``qemu_machine_destroy()``, releasing the root
+references so that the composition tree can be finalized.  The C-only build
+provides the same function from ``qom/object.c``.
+
+Rust device code creates objects through typed constructors:
+``ObjectClassMethods::new_with_props``/``try_new_with_props`` for standalone
+objects, ``new_child_with_props``/``try_new_child_with_props`` for dynamic
+children, and ``Child::init_with_props`` for embedded children.  These parse
+string properties and return ``Ref<T>`` or initialize the ``Child<T>`` field.
+The ownership logic behind ``object_new_with_props_helper``,
+``object_initialize_child_with_props_helper`` and the QDict constructors lives
+in ``rust/qom-core``; only the variadic wrappers remain in C.  Device crates
+do not call ``object_new`` or ``object_unref`` directly; those calls remain in
+the QOM core and in the C-layout wrappers that form the C API boundary.
 
 Rust code holds QOM objects in one of three ways:
 
