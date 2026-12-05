@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "virtio-gpu"
+version = "0.1.0"
+description = "virtio-gpu resource mapping helpers"
+resolver = "2"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "virtio_gpu"
+path = "src/lib.rs"
+
+[dependencies]
+glib-sys.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

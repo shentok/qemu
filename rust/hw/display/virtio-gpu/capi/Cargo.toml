@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "virtio-gpu-capi"
+version = "0.1.0"
+description = "C API of the virtio-gpu mapping helpers"
+resolver = "2"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "virtio_gpu_capi"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+virtio-gpu = { path = ".." }
+libc.workspace = true
+
+[lints]
+workspace = true
