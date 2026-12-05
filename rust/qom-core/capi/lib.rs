@@ -28,7 +28,7 @@ use qom_core::{
         glib_sys::{self, GSList},
         qom_sys::{ObjectPropertyIterator, ObjectPropertyLinkFlags, Type},
         util_sys, Error, LinkCheckFn, Object, ObjectClass, ObjectProperty, ObjectPropertyAccessor,
-        ObjectPropertyRelease, QAPITypeInfo, TypeInfo, Visitor,
+        ObjectPropertyRelease, QAPITypeInfo, QDict, TypeInfo, Visitor,
     },
     types::{self, type_of, TypeDesc},
 };
@@ -37,6 +37,12 @@ unsafe extern "C" {
     fn id_wellformed(id: *const c_char) -> bool;
     fn user_creatable_complete(uc: *mut c_void, errp: *mut *mut Error) -> bool;
     fn error_append_hint(errp: *mut *mut Error, fmt: *const c_char, ...);
+    fn object_set_props_from_qdict(
+        obj: *mut Object,
+        qdict: *const QDict,
+        v: *mut Visitor,
+        errp: *mut *mut Error,
+    ) -> bool;
 }
 
 /// # Safety
@@ -305,6 +311,68 @@ pub unsafe extern "C" fn object_new_with_props_helper(
     }
 
     obj
+}
+
+struct QDictProps {
+    props: *const QDict,
+    v: *mut Visitor,
+}
+
+unsafe extern "C" fn set_qdict_props(
+    obj: *mut Object,
+    props: *mut c_void,
+    errp: *mut *mut Error,
+) -> bool {
+    let data = unsafe { &*(props as *const QDictProps) };
+    unsafe { object_set_props_from_qdict(obj, data.props, data.v, errp) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn object_new_with_props_from_qdict(
+    typename: *const c_char,
+    parent: *mut Object,
+    id: *const c_char,
+    props: *const QDict,
+    v: *mut Visitor,
+    errp: *mut *mut Error,
+) -> *mut Object {
+    assert!(!parent.is_null());
+    assert!(!id.is_null());
+    let mut data = QDictProps { props, v };
+    let obj = unsafe {
+        object_new_with_props_helper(
+            typename,
+            parent,
+            id,
+            (&raw mut data).cast(),
+            Some(set_qdict_props),
+            errp,
+        )
+    };
+    if !obj.is_null() {
+        unsafe { object_unref(obj.cast()) };
+    }
+    obj
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn object_new_with_props_from_qdict_parentless(
+    typename: *const c_char,
+    props: *const QDict,
+    v: *mut Visitor,
+    errp: *mut *mut Error,
+) -> *mut Object {
+    let mut data = QDictProps { props, v };
+    unsafe {
+        object_new_with_props_helper(
+            typename,
+            ptr::null_mut(),
+            ptr::null(),
+            (&raw mut data).cast(),
+            Some(set_qdict_props),
+            errp,
+        )
+    }
 }
 
 #[no_mangle]

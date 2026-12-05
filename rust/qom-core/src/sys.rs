@@ -15,7 +15,7 @@ pub use qom_sys::{
     ObjectPropertyLinkFlags, ObjectPropertyRelease, QAPITypeInfo, TypeImpl, TypeInfo,
     OBJ_PROP_LINK_CLASS, OBJ_PROP_LINK_DIRECT, OBJ_PROP_LINK_STRONG,
 };
-pub use util_sys::{Error, QObject, Visitor};
+pub use util_sys::{Error, QDict, QObject, Visitor};
 pub use {glib_sys, qom_sys, util_sys};
 
 extern "C" {
