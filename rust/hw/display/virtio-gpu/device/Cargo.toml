@@ -22,6 +22,7 @@ hwcore = { path = "../../../../hw/core" }
 qom = { path = "../../../../qom" }
 util = { path = "../../../../util" }
 virtio = { path = "../../../../virtio" }
+virtio-gpu = { path = ".." }
 
 [lints]
 workspace = true

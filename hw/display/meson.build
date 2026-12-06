@@ -77,6 +77,8 @@ if config_all_devices.has_key('CONFIG_VIRTIO_GPU')
   if have_rust and host_os not in ['darwin', 'windows']
     _virtio_gpu_ws = rust.workspace()
     _virtio_gpu_rs = _virtio_gpu_ws.package('virtio-gpu').library()
+    _virtio_gpu_ws.package('virtio-gpu').override_dependency(
+      declare_dependency(link_with: _virtio_gpu_rs))
     _virtio_gpu_capi = static_library(
       'virtio_gpu_mapping_capi',
       files('../../rust/hw/display/virtio-gpu/capi/lib.rs'),
