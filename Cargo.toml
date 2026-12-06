@@ -5,6 +5,8 @@ members = [
     "rust/hw/display/virtio-gpu",
     "rust/hw/display/virtio-gpu/capi",
     "rust/hw/timer/hpet",
+    "rust/bindings/virtio-sys",
+    "rust/virtio",
     "rust/tests",
 ]
 
