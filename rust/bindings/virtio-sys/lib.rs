@@ -23,7 +23,8 @@ use common::Zeroable;
 use hwcore_sys::{DeviceClass, DeviceRealize, DeviceState, DeviceUnrealize};
 use migration_sys::{VMStateDescription, VMStateInfo};
 use qom_sys::Object;
-use system_sys::{hwaddr, AddressSpace, MemoryListener, MemoryRegion, MemoryRegionSection};
+pub use system_sys::AddressSpace;
+use system_sys::{hwaddr, MemoryListener, MemoryRegion, MemoryRegionSection};
 use util_sys::{AioContext, Error, EventNotifier, QEMUBHFunc, QEMUFile, QEMUBH};
 
 #[cfg(MESON)]

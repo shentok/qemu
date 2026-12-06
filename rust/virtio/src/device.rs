@@ -158,6 +158,11 @@ pub trait VirtioDeviceMethods: ObjectDeref
 where
     Self::Target: IsA<VirtIODevice>,
 {
+    /// Return the device's DMA address space.
+    fn dma_as(&self) -> *mut bindings::AddressSpace {
+        unsafe { (*self.upcast().as_mut_ptr()).dma_as }
+    }
+
     /// Initialize a virtio device.  Must be called from
     /// [`VirtioDeviceImpl::REALIZE`].
     fn virtio_init(&self, device_id: u16, config_size: usize) {
