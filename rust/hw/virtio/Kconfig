@@ -1,0 +1,4 @@
+config X_VIRTIO_SPIKE_RUST
+    bool
+    depends on VIRTIO_MMIO
+    default y if HAVE_RUST
