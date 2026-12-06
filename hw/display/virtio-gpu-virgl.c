@@ -629,12 +629,27 @@ static void virgl_cmd_set_scanout(VirtIOGPU *g,
     g->parent_obj.scanout[ss.scanout_id].resource_id = ss.resource_id;
 }
 
+static void virgl_cmd_check_ret(struct virtio_gpu_ctrl_command *cmd,
+                                const char *what, uint32_t ctx_id,
+                                uint32_t resource_id, int ret)
+{
+    if (ret == 0) {
+        return;
+    }
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "virtio-gpu-virgl: %s failed: ctx %u resource %u: %s (%d)\n",
+                  what, ctx_id, resource_id,
+                  strerror(ret < 0 ? -ret : ret), ret);
+    cmd->error = VIRTIO_GPU_RESP_ERR_UNSPEC;
+}
+
 static void virgl_cmd_submit_3d(VirtIOGPU *g,
                                 struct virtio_gpu_ctrl_command *cmd)
 {
     struct virtio_gpu_cmd_submit cs;
     void *buf;
     size_t s;
+    int ret;
 
     VIRTIO_GPU_FILL_CMD(cs);
     trace_virtio_gpu_cmd_ctx_submit(cs.hdr.ctx_id, cs.size);
@@ -666,7 +681,8 @@ static void virgl_cmd_submit_3d(VirtIOGPU *g,
         g->stats.bytes_3d += cs.size;
     }
 
-    virgl_renderer_submit_cmd(buf, cs.hdr.ctx_id, cs.size / 4);
+    ret = virgl_renderer_submit_cmd(buf, cs.hdr.ctx_id, cs.size / 4);
+    virgl_cmd_check_ret(cmd, "SUBMIT_3D", cs.hdr.ctx_id, 0, ret);
 
 out:
     g_free(buf);
@@ -677,6 +693,7 @@ static void virgl_cmd_transfer_to_host_2d(VirtIOGPU *g,
 {
     struct virtio_gpu_transfer_to_host_2d t2d;
     struct virtio_gpu_box box;
+    int ret;
 
     VIRTIO_GPU_FILL_CMD(t2d);
     trace_virtio_gpu_cmd_res_xfer_toh_2d(t2d.resource_id);
@@ -688,30 +705,34 @@ static void virgl_cmd_transfer_to_host_2d(VirtIOGPU *g,
     box.h = t2d.r.height;
     box.d = 1;
 
-    virgl_renderer_transfer_write_iov(t2d.resource_id,
-                                      0,
-                                      0,
-                                      0,
-                                      0,
-                                      (struct virgl_box *)&box,
-                                      t2d.offset, NULL, 0);
+    ret = virgl_renderer_transfer_write_iov(t2d.resource_id,
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            (struct virgl_box *)&box,
+                                            t2d.offset, NULL, 0);
+    virgl_cmd_check_ret(cmd, "TRANSFER_TO_HOST_2D", 0, t2d.resource_id, ret);
 }
 
 static void virgl_cmd_transfer_to_host_3d(VirtIOGPU *g,
                                           struct virtio_gpu_ctrl_command *cmd)
 {
     struct virtio_gpu_transfer_host_3d t3d;
+    int ret;
 
     VIRTIO_GPU_FILL_CMD(t3d);
     trace_virtio_gpu_cmd_res_xfer_toh_3d(t3d.resource_id);
 
-    virgl_renderer_transfer_write_iov(t3d.resource_id,
-                                      t3d.hdr.ctx_id,
-                                      t3d.level,
-                                      t3d.stride,
-                                      t3d.layer_stride,
-                                      (struct virgl_box *)&t3d.box,
-                                      t3d.offset, NULL, 0);
+    ret = virgl_renderer_transfer_write_iov(t3d.resource_id,
+                                            t3d.hdr.ctx_id,
+                                            t3d.level,
+                                            t3d.stride,
+                                            t3d.layer_stride,
+                                            (struct virgl_box *)&t3d.box,
+                                            t3d.offset, NULL, 0);
+    virgl_cmd_check_ret(cmd, "TRANSFER_TO_HOST_3D", t3d.hdr.ctx_id,
+                        t3d.resource_id, ret);
 }
 
 static void
@@ -719,17 +740,20 @@ virgl_cmd_transfer_from_host_3d(VirtIOGPU *g,
                                 struct virtio_gpu_ctrl_command *cmd)
 {
     struct virtio_gpu_transfer_host_3d tf3d;
+    int ret;
 
     VIRTIO_GPU_FILL_CMD(tf3d);
     trace_virtio_gpu_cmd_res_xfer_fromh_3d(tf3d.resource_id);
 
-    virgl_renderer_transfer_read_iov(tf3d.resource_id,
-                                     tf3d.hdr.ctx_id,
-                                     tf3d.level,
-                                     tf3d.stride,
-                                     tf3d.layer_stride,
-                                     (struct virgl_box *)&tf3d.box,
-                                     tf3d.offset, NULL, 0);
+    ret = virgl_renderer_transfer_read_iov(tf3d.resource_id,
+                                           tf3d.hdr.ctx_id,
+                                           tf3d.level,
+                                           tf3d.stride,
+                                           tf3d.layer_stride,
+                                           (struct virgl_box *)&tf3d.box,
+                                           tf3d.offset, NULL, 0);
+    virgl_cmd_check_ret(cmd, "TRANSFER_FROM_HOST_3D", tf3d.hdr.ctx_id,
+                        tf3d.resource_id, ret);
 }
 
 
