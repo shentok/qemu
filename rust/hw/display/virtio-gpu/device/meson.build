@@ -19,6 +19,7 @@ _libvirtio_gpu_device_rs = cargo_ws.package('virtio-gpu-device').library(
       'src/lib.rs',
       'src/bindings.rs',
       'src/device.rs',
+      'src/ui.rs',
     ],
     {'.' : _virtio_gpu_device_bindings_inc_rs},
   ),

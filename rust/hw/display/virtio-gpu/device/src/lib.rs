@@ -4,5 +4,6 @@
 
 mod bindings;
 mod device;
+mod ui;
 
 pub use device::*;

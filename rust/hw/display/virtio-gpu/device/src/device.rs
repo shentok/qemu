@@ -13,7 +13,13 @@
 //! virtio-gpu protocol code; a big-endian host would additionally need the
 //! byte swapping that the C implementation performs.
 
-use std::{cmp::min, collections::HashMap, ffi::CStr, mem::size_of, ptr};
+use std::{
+    cmp::min,
+    collections::HashMap,
+    ffi::{c_void, CStr},
+    mem::size_of,
+    ptr,
+};
 
 use bql::prelude::*;
 use common::prelude::*;
@@ -25,7 +31,7 @@ use virtio::{
 };
 use virtio_gpu::{mapping, sys as vgpu};
 
-use crate::bindings as gpu;
+use crate::{bindings as gpu, ui};
 
 /// QOM type name of the Rust device.
 ///
@@ -50,14 +56,19 @@ const FLAG_FENCE: u32 = 1 << 0;
 /// Minimum scanout rectangle size accepted by the C implementation.
 const MIN_SCANOUT_SIZE: u32 = 16;
 
+/// All supported virtio-gpu 2D formats are 32 bits per pixel.
+const BYTES_PER_PIXEL: usize = 4;
+
 /// A 2D resource.
 ///
 /// The mapping arrays are allocated by GLib and owned by this structure;
-/// dropping it unmaps the guest memory.
+/// dropping it unmaps the guest memory.  `data` holds the host-side pixels
+/// and is referenced by any display surface that shows this resource.
 struct Resource {
     width: u32,
     height: u32,
-    _format: u32,
+    pixman_format: u32,
+    data: Vec<u8>,
     dma_as: *mut vgpu::AddressSpace,
     iov: *mut vgpu::iovec,
     iov_cnt: u32,
@@ -65,16 +76,24 @@ struct Resource {
 }
 
 impl Resource {
-    fn new(width: u32, height: u32, format: u32) -> Self {
-        Self {
+    fn new(width: u32, height: u32, format: u32) -> Option<Self> {
+        let size = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(BYTES_PER_PIXEL)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(size).ok()?;
+        data.resize(size, 0);
+
+        Some(Self {
             width,
             height,
-            _format: format,
+            pixman_format: pixman_format(format),
+            data,
             dma_as: ptr::null_mut(),
             iov: ptr::null_mut(),
             iov_cnt: 0,
             addrs: ptr::null_mut(),
-        }
+        })
     }
 
     /// Release the guest mapping, if any.
@@ -124,6 +143,20 @@ pub struct VirtIOGPURust {
     config: BqlCell<gpu::virtio_gpu_config>,
     resources: BqlRefCell<HashMap<u32, Resource>>,
     scanouts: BqlRefCell<[Scanout; MAX_SCANOUTS as usize]>,
+    consoles: BqlCell<[*mut ui::QemuConsole; MAX_SCANOUTS as usize]>,
+}
+
+static GRAPHIC_OPS: ui::GraphicHwOps = ui::GraphicHwOps {
+    get_flags: None,
+    invalidate: None,
+    gfx_update: Some(gfx_update),
+    text_update: None,
+    ui_info: None,
+    gl_block: None,
+};
+
+unsafe extern "C" fn gfx_update(_opaque: *mut c_void) -> bool {
+    true
 }
 
 qom_isa!(VirtIOGPURust: VirtIODevice, DeviceState, Object);
@@ -159,6 +192,8 @@ impl VirtIOGPURust {
         uninit_field_mut!(*this, resources).write(BqlRefCell::new(HashMap::new()));
         uninit_field_mut!(*this, scanouts)
             .write(BqlRefCell::new([Scanout::default(); MAX_SCANOUTS as usize]));
+        uninit_field_mut!(*this, consoles)
+            .write(BqlCell::new([ptr::null_mut(); MAX_SCANOUTS as usize]));
     }
 
     fn realize(&self) -> util::Result<()> {
@@ -175,10 +210,34 @@ impl VirtIOGPURust {
         self.virtio_init(DEVICE_ID, size_of::<gpu::virtio_gpu_config>());
         self.virtio_add_queue(CONTROL_QUEUE_SIZE, Some(handle_control));
         self.virtio_add_queue(CURSOR_QUEUE_SIZE, Some(handle_cursor));
+
+        let dev = self.upcast::<DeviceState>().as_mut_ptr().cast::<c_void>();
+        let opaque = self as *const Self as *mut c_void;
+        let mut consoles = self.consoles.get();
+        for (i, con) in consoles
+            .iter_mut()
+            .enumerate()
+            .take(self.max_outputs as usize)
+        {
+            *con = unsafe { ui::create_console(dev, i as u32, &GRAPHIC_OPS, opaque) };
+        }
+        self.consoles.set(consoles);
+
         Ok(())
     }
 
     fn unrealize(&self) {
+        self.disable_all_scanouts();
+
+        let mut consoles = self.consoles.get();
+        for con in consoles.iter_mut().take(self.max_outputs as usize) {
+            if !con.is_null() {
+                unsafe { ui::close_console(*con) };
+                *con = ptr::null_mut();
+            }
+        }
+        self.consoles.set(consoles);
+
         self.resources.borrow_mut().clear();
         self.virtio_del_queue(0);
         self.virtio_del_queue(1);
@@ -186,8 +245,8 @@ impl VirtIOGPURust {
     }
 
     fn reset(&self) {
+        self.disable_all_scanouts();
         self.resources.borrow_mut().clear();
-        self.scanouts.borrow_mut().fill(Scanout::default());
 
         let mut config = self.config.get();
         config.events_read = 0;
@@ -230,12 +289,28 @@ impl VirtIOGPURust {
         }
     }
 
+    /// Stop showing the resource on one scanout.
+    fn disable_scanout(&self, index: usize) {
+        let con = self.consoles.get()[index];
+        if !con.is_null() {
+            unsafe { ui::set_surface(con, ptr::null_mut()) };
+        }
+        self.scanouts.borrow_mut()[index] = Scanout::default();
+    }
+
     /// Clear all scanouts that refer to `resource_id`.
     fn disable_scanouts(&self, resource_id: u32) {
-        for scanout in self.scanouts.borrow_mut().iter_mut() {
-            if scanout.resource_id == resource_id {
-                *scanout = Scanout::default();
+        for i in 0..self.max_outputs as usize {
+            if self.scanouts.borrow()[i].resource_id == resource_id {
+                self.disable_scanout(i);
             }
+        }
+    }
+
+    /// Clear all scanouts, for example on reset.
+    fn disable_all_scanouts(&self) {
+        for i in 0..self.max_outputs as usize {
+            self.disable_scanout(i);
         }
     }
 
@@ -330,10 +405,12 @@ impl VirtIOGPURust {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
                     };
                 }
-                resources.insert(
-                    cmd.resource_id,
-                    Resource::new(cmd.width, cmd.height, cmd.format),
-                );
+                let Some(res) = Resource::new(cmd.width, cmd.height, cmd.format) else {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY)
+                    };
+                };
+                resources.insert(cmd.resource_id, res);
                 drop(resources);
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
@@ -347,12 +424,7 @@ impl VirtIOGPURust {
                     };
                 };
 
-                if self
-                    .resources
-                    .borrow_mut()
-                    .remove(&cmd.resource_id)
-                    .is_none()
-                {
+                if !self.resources.borrow().contains_key(&cmd.resource_id) {
                     return unsafe {
                         self.respond_nodata(
                             elem,
@@ -361,7 +433,10 @@ impl VirtIOGPURust {
                         )
                     };
                 }
+                // The surfaces reference the resource's pixel buffer, so
+                // remove them before dropping the resource.
                 self.disable_scanouts(cmd.resource_id);
+                self.resources.borrow_mut().remove(&cmd.resource_id);
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
             }
@@ -453,8 +528,8 @@ impl VirtIOGPURust {
                     };
                 };
 
-                let resources = self.resources.borrow();
-                let Some(res) = resources.get(&cmd.resource_id) else {
+                let mut resources = self.resources.borrow_mut();
+                let Some(res) = resources.get_mut(&cmd.resource_id) else {
                     return unsafe {
                         self.respond_nodata(
                             elem,
@@ -468,10 +543,40 @@ impl VirtIOGPURust {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
                     };
                 }
+
+                let stride = res.width as usize * BYTES_PER_PIXEL;
+                let src_offset = cmd.offset as usize;
+                if cmd.r.x != 0 || cmd.r.width != res.width {
+                    for h in 0..cmd.r.height as usize {
+                        let src = src_offset + stride * h;
+                        let dst =
+                            (cmd.r.y as usize + h) * stride + cmd.r.x as usize * BYTES_PER_PIXEL;
+                        let len = cmd.r.width as usize * BYTES_PER_PIXEL;
+                        unsafe {
+                            vgpu::read_entries(
+                                res.iov,
+                                res.iov_cnt,
+                                src,
+                                res.data.as_mut_ptr().add(dst).cast(),
+                                len,
+                            );
+                        }
+                    }
+                } else {
+                    let dst = cmd.r.y as usize * stride + cmd.r.x as usize * BYTES_PER_PIXEL;
+                    let len = stride * cmd.r.height as usize;
+                    unsafe {
+                        vgpu::read_entries(
+                            res.iov,
+                            res.iov_cnt,
+                            src_offset,
+                            res.data.as_mut_ptr().add(dst).cast(),
+                            len,
+                        );
+                    }
+                }
                 drop(resources);
 
-                // Copying the pixels needs a host image; this is done together
-                // with the display integration.
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
             }
 
@@ -498,6 +603,21 @@ impl VirtIOGPURust {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
                     };
                 }
+
+                let scanouts = self.scanouts.borrow();
+                let consoles = self.consoles.get();
+                for (i, scanout) in scanouts.iter().enumerate().take(self.max_outputs as usize) {
+                    if scanout.resource_id != cmd.resource_id {
+                        continue;
+                    }
+                    if let Some((x, y, w, h)) = intersect(&cmd.r, scanout) {
+                        let con = consoles[i];
+                        if !con.is_null() {
+                            unsafe { ui::update(con, x as i32, y as i32, w as i32, h as i32) };
+                        }
+                    }
+                }
+                drop(scanouts);
                 drop(resources);
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
@@ -517,7 +637,7 @@ impl VirtIOGPURust {
                 }
 
                 if cmd.resource_id == 0 {
-                    self.scanouts.borrow_mut()[cmd.scanout_id as usize] = Scanout::default();
+                    self.disable_scanout(cmd.scanout_id as usize);
                     return unsafe {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA)
                     };
@@ -533,17 +653,48 @@ impl VirtIOGPURust {
                         )
                     };
                 };
-                let (width, height) = (res.width, res.height);
-                drop(resources);
 
                 if cmd.r.width < MIN_SCANOUT_SIZE
                     || cmd.r.height < MIN_SCANOUT_SIZE
-                    || !rect_fits(&cmd.r, width, height)
+                    || !rect_fits(&cmd.r, res.width, res.height)
                 {
                     return unsafe {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
                     };
                 }
+
+                let stride = res.width as usize * BYTES_PER_PIXEL;
+                if stride > i32::MAX as usize {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+                let offset = cmd.r.y as usize * stride + cmd.r.x as usize * BYTES_PER_PIXEL;
+                let data = unsafe { res.data.as_ptr().add(offset) as *mut u8 };
+                let surface = unsafe {
+                    ui::create_surface(
+                        cmd.r.width as i32,
+                        cmd.r.height as i32,
+                        res.pixman_format,
+                        stride as i32,
+                        data,
+                    )
+                };
+                if surface.is_null() {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    };
+                }
+
+                let con = self.consoles.get()[cmd.scanout_id as usize];
+                if con.is_null() {
+                    unsafe { ui::free_surface(surface) };
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    };
+                }
+                unsafe { ui::set_surface(con, surface) };
+                drop(resources);
 
                 self.scanouts.borrow_mut()[cmd.scanout_id as usize] = Scanout {
                     resource_id: cmd.resource_id,
@@ -595,6 +746,80 @@ impl VirtIOGPURust {
     }
 }
 
+/// `PIXMAN_FORMAT` from `pixman.h`.
+const fn pixman_format_code(bpp: u32, type_: u32, a: u32, r: u32, g: u32, b: u32) -> u32 {
+    (bpp << 24) | (type_ << 16) | (a << 12) | (r << 8) | (g << 4) | b
+}
+
+const PIXMAN_TYPE_ARGB: u32 = 2;
+const PIXMAN_TYPE_ABGR: u32 = 3;
+const PIXMAN_TYPE_BGRA: u32 = 8;
+const PIXMAN_TYPE_RGBA: u32 = 9;
+
+/// Translate a virtio-gpu pixel format to a pixman format.
+///
+/// Mirrors `virtio_gpu_get_pixman_format()` and the `PIXMAN_BE_*`
+/// definitions in `include/ui/qemu-pixman.h`.
+fn pixman_format(format: u32) -> u32 {
+    if cfg!(target_endian = "big") {
+        match format {
+            gpu::VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_BGRA, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_BGRA, 8, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_X8R8G8B8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ARGB, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ARGB, 8, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_RGBA, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_RGBA, 8, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_X8B8G8R8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ABGR, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_A8B8G8R8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ABGR, 8, 8, 8, 8)
+            }
+            _ => 0,
+        }
+    } else {
+        match format {
+            gpu::VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ARGB, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ARGB, 8, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_X8R8G8B8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_BGRA, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_BGRA, 8, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ABGR, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_ABGR, 8, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_X8B8G8R8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_RGBA, 0, 8, 8, 8)
+            }
+            gpu::VIRTIO_GPU_FORMAT_A8B8G8R8_UNORM => {
+                pixman_format_code(32, PIXMAN_TYPE_RGBA, 8, 8, 8, 8)
+            }
+            _ => 0,
+        }
+    }
+}
+
 /// Return whether the host supports a virtio-gpu 2D pixel format.
 ///
 /// Mirrors `virtio_gpu_get_pixman_format()`: all supported formats are
@@ -611,6 +836,29 @@ fn is_supported_format(format: u32) -> bool {
             | gpu::VIRTIO_GPU_FORMAT_A8B8G8R8_UNORM
             | gpu::VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM
     )
+}
+
+/// Intersect a flush rectangle with a scanout.
+///
+/// The returned rectangle is relative to the scanout surface.
+fn intersect(r: &gpu::virtio_gpu_rect, scanout: &Scanout) -> Option<(u32, u32, u32, u32)> {
+    let x0 = u64::from(r.x).max(u64::from(scanout.x));
+    let y0 = u64::from(r.y).max(u64::from(scanout.y));
+    let x1 =
+        (u64::from(r.x) + u64::from(r.width)).min(u64::from(scanout.x) + u64::from(scanout.width));
+    let y1 = (u64::from(r.y) + u64::from(r.height))
+        .min(u64::from(scanout.y) + u64::from(scanout.height));
+
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+
+    Some((
+        (x0 - u64::from(scanout.x)) as u32,
+        (y0 - u64::from(scanout.y)) as u32,
+        (x1 - x0) as u32,
+        (y1 - y0) as u32,
+    ))
 }
 
 /// Return whether `r` lies completely inside a `width` x `height` resource.
