@@ -950,6 +950,7 @@ unsafe extern "C" fn handle_control(vdev: *mut sys::VirtIODevice, vq: *mut VirtQ
         unsafe {
             sys::virtqueue_push(vq, elem, len);
             sys::virtio_notify(vdev, vq);
+            g_free(elem.cast());
         }
     }
 }
@@ -965,8 +966,14 @@ unsafe extern "C" fn handle_cursor(vdev: *mut sys::VirtIODevice, vq: *mut VirtQu
         unsafe {
             sys::virtqueue_push(vq, elem, 0);
             sys::virtio_notify(vdev, vq);
+            g_free(elem.cast());
         }
     }
+}
+
+unsafe extern "C" {
+    /// Free a `VirtQueueElement` returned by `virtqueue_pop()`.
+    fn g_free(ptr: *mut c_void);
 }
 
 /// Read a fixed-size command structure from the guest's readable
