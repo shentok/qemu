@@ -1,6 +1,10 @@
 _virtio_gpu_device_bindings_inc_rs = rust.bindgen(
   args: bindgen_args_common + [
     '--allowlist-file',
+      meson.project_source_root() / 'include/hw/display/edid.h',
+    # edid_region_io() takes blocklisted memory-region types.
+    '--blocklist-function', 'qemu_edid_region_io',
+    '--allowlist-file',
       meson.project_source_root() / 'include/standard-headers/linux/virtio_gpu.h',
     '--blocklist-file',
       meson.project_source_root() /

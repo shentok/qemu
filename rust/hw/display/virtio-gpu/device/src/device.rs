@@ -277,6 +277,34 @@ impl VirtIOGPURust {
                 unsafe { self.respond(elem, &resp) }
             }
 
+            gpu::VIRTIO_GPU_CMD_GET_EDID => {
+                let Some(cmd) = (unsafe { read_cmd::<gpu::virtio_gpu_cmd_get_edid>(elem) }) else {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                };
+
+                if cmd.scanout >= self.max_outputs {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+
+                let mut resp = gpu::virtio_gpu_resp_edid::default();
+                resp.hdr = self.response_header(&hdr, gpu::VIRTIO_GPU_RESP_OK_EDID);
+                resp.size = (resp.edid.len() as u32).to_le();
+                let mut info = gpu::qemu_edid_info {
+                    prefx: if cmd.scanout == 0 { self.xres } else { 0 },
+                    prefy: if cmd.scanout == 0 { self.yres } else { 0 },
+                    ..Default::default()
+                };
+                unsafe {
+                    gpu::qemu_edid_generate(resp.edid.as_mut_ptr(), resp.edid.len(), &mut info);
+                }
+
+                unsafe { self.respond(elem, &resp) }
+            }
+
             gpu::VIRTIO_GPU_CMD_RESOURCE_CREATE_2D => {
                 let Some(cmd) = (unsafe { read_cmd::<gpu::virtio_gpu_resource_create_2d>(elem) })
                 else {

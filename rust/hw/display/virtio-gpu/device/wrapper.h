@@ -24,4 +24,5 @@ typedef enum memory_order {
 #endif /* __CLANG_STDATOMIC_H */
 
 #include "qemu/osdep.h"
+#include "hw/display/edid.h"
 #include "standard-headers/linux/virtio_gpu.h"
