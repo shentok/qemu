@@ -2318,6 +2318,15 @@ static void qemu_parse_config_group(const char *group, QDict *qdict,
 {
     QObject *crumpled;
     if (is_qemuopts_group(group)) {
+        /*
+         * Like -netdev, -nic and -net on the command line, a network
+         * section in a config file replaces the default NIC.
+         */
+        if (g_str_equal(group, "netdev") ||
+            g_str_equal(group, "nic") ||
+            g_str_equal(group, "net")) {
+            default_net = 0;
+        }
         qemu_config_do_parse(group, qdict, opaque, errp);
         return;
     }
