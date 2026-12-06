@@ -133,3 +133,34 @@ void virtio_gpu_mapping_iov_cleanup(AddressSpace *dma_as,
     }
     g_free(iov);
 }
+
+void virtio_gpu_mapping_resource_cleanup(AddressSpace *dma_as,
+                                         struct iovec *iov, uint32_t count,
+                                         uint64_t *addrs)
+{
+    virtio_gpu_mapping_iov_cleanup(dma_as, iov, count);
+    g_free(addrs);
+}
+
+bool virtio_gpu_mapping_restore(AddressSpace *dma_as, const uint64_t *addrs,
+                                struct iovec *iov, uint32_t *count)
+{
+    uint32_t i;
+
+    for (i = 0; i < *count; i++) {
+        hwaddr len = iov[i].iov_len;
+
+        iov[i].iov_base = dma_memory_map(dma_as, addrs[i], &len,
+                                         DMA_DIRECTION_TO_DEVICE,
+                                         MEMTXATTRS_UNSPECIFIED);
+        if (!iov[i].iov_base || len != iov[i].iov_len) {
+            if (iov[i].iov_base) {
+                dma_memory_unmap(dma_as, iov[i].iov_base, len,
+                                 DMA_DIRECTION_TO_DEVICE, 0);
+            }
+            *count = i;
+            return false;
+        }
+    }
+    return true;
+}

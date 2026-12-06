@@ -3,7 +3,7 @@
  * Local experiment, not for upstream submission.
  *
  * Internal interface between virtio-gpu and the guest memory mapping
- * helpers, which are implemented in Rust when the Rust QOM core is used.
+ * helpers, which are implemented in Rust when built with Rust support.
  */
 
 #ifndef HW_DISPLAY_VIRTIO_GPU_MAPPING_H
@@ -22,5 +22,12 @@ int virtio_gpu_mapping_from_virtqueue(const char *caller,
 
 void virtio_gpu_mapping_iov_cleanup(AddressSpace *dma_as,
                                     struct iovec *iov, uint32_t count);
+
+void virtio_gpu_mapping_resource_cleanup(AddressSpace *dma_as,
+                                         struct iovec *iov, uint32_t count,
+                                         uint64_t *addrs);
+
+bool virtio_gpu_mapping_restore(AddressSpace *dma_as, const uint64_t *addrs,
+                                struct iovec *iov, uint32_t *count);
 
 #endif

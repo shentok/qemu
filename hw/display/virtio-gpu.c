@@ -1008,10 +1008,10 @@ void virtio_gpu_cleanup_mapping(VirtIOGPU *g,
         virtio_gpu_disable_scanout_for_resource(g, res->resource_id);
     }
 
-    virtio_gpu_cleanup_mapping_iov(g, res->iov, res->iov_cnt);
+    virtio_gpu_mapping_resource_cleanup(VIRTIO_DEVICE(g)->dma_as, res->iov,
+                                        res->iov_cnt, res->addrs);
     res->iov = NULL;
     res->iov_cnt = 0;
-    g_free(res->addrs);
     res->addrs = NULL;
 
     if (res->blob) {
@@ -1386,28 +1386,14 @@ static int virtio_gpu_save(QEMUFile *f, void *opaque, size_t size,
 static bool virtio_gpu_load_restore_mapping(VirtIOGPU *g,
                                             struct virtio_gpu_simple_resource *res)
 {
-    int i;
-
-    for (i = 0; i < res->iov_cnt; i++) {
-        hwaddr len = res->iov[i].iov_len;
-        res->iov[i].iov_base =
-            dma_memory_map(VIRTIO_DEVICE(g)->dma_as, res->addrs[i], &len,
-                           DMA_DIRECTION_TO_DEVICE, MEMTXATTRS_UNSPECIFIED);
-
-        if (!res->iov[i].iov_base || len != res->iov[i].iov_len) {
-            /* Clean up the half-a-mapping we just created... */
-            if (res->iov[i].iov_base) {
-                dma_memory_unmap(VIRTIO_DEVICE(g)->dma_as, res->iov[i].iov_base,
-                                 len, DMA_DIRECTION_TO_DEVICE, 0);
-            }
-            /* ...and the mappings for previous loop iterations */
-            res->iov_cnt = i;
-            virtio_gpu_cleanup_mapping(g, res);
-            return false;
-        }
+    if (virtio_gpu_mapping_restore(VIRTIO_DEVICE(g)->dma_as, res->addrs,
+                                   res->iov, &res->iov_cnt)) {
+        return true;
     }
 
-    return true;
+    /* the helper unmapped the failed entry and previous iterations */
+    virtio_gpu_cleanup_mapping(g, res);
+    return false;
 }
 
 static int virtio_gpu_load(QEMUFile *f, void *opaque, size_t size,

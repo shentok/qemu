@@ -52,3 +52,40 @@ pub unsafe extern "C" fn virtio_gpu_mapping_iov_cleanup(
 ) {
     unsafe { mapping::cleanup_iov(dma_as, iov, count) }
 }
+
+/// Unmap and free a resource's mapping, including the guest address array.
+///
+/// See [`mapping::cleanup_mapping()`] for the contract.
+///
+/// # Safety
+///
+/// `dma_as` must be the address space used for the mapping, `iov` must point
+/// to `count` mapped entries, and `addrs` must be a GLib-allocated array or
+/// NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn virtio_gpu_mapping_resource_cleanup(
+    dma_as: *mut AddressSpace,
+    iov: *mut iovec,
+    count: u32,
+    addrs: *mut u64,
+) {
+    unsafe { mapping::cleanup_mapping(dma_as, iov, count, addrs) }
+}
+
+/// Re-map a resource's stored guest addresses after migration.
+///
+/// See [`mapping::restore_mapping()`] for the contract.
+///
+/// # Safety
+///
+/// `dma_as` must be a valid address space; `addrs` and `iov` must point to at
+/// least `*count` valid entries; `count` must be a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn virtio_gpu_mapping_restore(
+    dma_as: *mut AddressSpace,
+    addrs: *const u64,
+    iov: *mut iovec,
+    count: *mut u32,
+) -> bool {
+    unsafe { mapping::restore_mapping(dma_as, addrs, iov, count) }
+}

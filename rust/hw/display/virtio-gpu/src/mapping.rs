@@ -52,6 +52,65 @@ pub unsafe fn cleanup_iov(dma_as: *mut AddressSpace, iov: *mut iovec, count: u32
     unsafe { g_free(iov.cast()) };
 }
 
+/// Release a resource's mapping: unmap and free the `iovec` array and free
+/// the guest address array.
+///
+/// Both arrays are GLib-allocated and either may be NULL.
+pub unsafe fn cleanup_mapping(
+    dma_as: *mut AddressSpace,
+    iov: *mut iovec,
+    count: u32,
+    addrs: *mut u64,
+) {
+    unsafe { cleanup_iov(dma_as, iov, count) };
+    unsafe { g_free(addrs.cast()) };
+}
+
+/// Re-map a resource's stored guest addresses after migration.
+///
+/// `iov[..*count]` already holds the lengths to map; `addrs[..*count]` holds
+/// the matching guest addresses.  On success every entry is mapped and the
+/// function returns `true`.
+///
+/// On failure the partially mapped entry is unmapped, `*count` is set to the
+/// number of successfully mapped entries (so the caller's cleanup only
+/// touches those), and the function returns `false`.
+///
+/// # Safety
+///
+/// `dma_as` must be a valid `AddressSpace`; `addrs` and `iov` must point to
+/// at least `*count` valid entries; `count` must be a valid pointer.
+pub unsafe fn restore_mapping(
+    dma_as: *mut AddressSpace,
+    addrs: *const u64,
+    iov: *mut iovec,
+    count: *mut u32,
+) -> bool {
+    let n = unsafe { *count };
+    for i in 0..n as usize {
+        let entry = unsafe { &mut *iov.add(i) };
+        let mut len = entry.iov_len as u64;
+        let map = unsafe {
+            address_space_map(
+                dma_as,
+                *addrs.add(i),
+                &mut len,
+                false,
+                memtxattrs_unspecified(),
+            )
+        };
+        entry.iov_base = map;
+        if map.is_null() || len != entry.iov_len as u64 {
+            if !map.is_null() {
+                unsafe { address_space_unmap(dma_as, map, len, false, 0) };
+            }
+            unsafe { *count = i as u32 };
+            return false;
+        }
+    }
+    true
+}
+
 unsafe fn cleanup_partial(
     dma_as: *mut AddressSpace,
     iov: *mut *mut iovec,
