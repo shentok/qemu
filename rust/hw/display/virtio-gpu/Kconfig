@@ -1,0 +1,4 @@
+config X_VIRTIO_GPU_RUST
+    bool
+    depends on VIRTIO_GPU
+    default y if HAVE_RUST

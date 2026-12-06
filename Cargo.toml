@@ -4,6 +4,7 @@ members = [
     "rust/hw/char/pl011",
     "rust/hw/display/virtio-gpu",
     "rust/hw/display/virtio-gpu/capi",
+    "rust/hw/display/virtio-gpu/device",
     "rust/hw/timer/hpet",
     "rust/bindings/virtio-sys",
     "rust/virtio",

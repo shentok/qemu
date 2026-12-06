@@ -1,0 +1,27 @@
+[package]
+name = "virtio-gpu-device"
+version = "0.1.0"
+description = "Rust virtio-gpu device model"
+publish = false
+
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+glib-sys = { workspace = true }
+bql = { path = "../../../../bql" }
+common = { path = "../../../../common" }
+hwcore = { path = "../../../../hw/core" }
+qom = { path = "../../../../qom" }
+util = { path = "../../../../util" }
+virtio = { path = "../../../../virtio" }
+
+[lints]
+workspace = true

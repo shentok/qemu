@@ -1,4 +1,5 @@
 # devices Kconfig
 source char/Kconfig
+source display/Kconfig
 source timer/Kconfig
 source virtio/Kconfig
