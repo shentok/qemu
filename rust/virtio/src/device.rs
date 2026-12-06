@@ -8,7 +8,7 @@
 //! `VirtioDeviceClass`, not in `DeviceClass`: the latter is filled in by
 //! the virtio core and must not be overridden.
 
-use std::{ffi::CStr, ptr::NonNull};
+use std::{ffi::CStr, ptr::NonNull, slice};
 
 use common::Opaque;
 use hwcore::prelude::*;
@@ -42,6 +42,22 @@ pub trait VirtioDeviceImpl: DeviceImpl + IsA<VirtIODevice> {
     /// Return the features understood by the device, masked with
     /// `requested_features`.
     const GET_FEATURES: Option<fn(&Self, requested_features: u64) -> u64> = None;
+
+    /// Called when the guest acknowledges the features it wants to use.
+    const SET_FEATURES: Option<fn(&Self, features: u64)> = None;
+
+    /// Copy the device configuration into `config`.  `vdev->config_len`
+    /// determines the length of the buffer.
+    const GET_CONFIG: Option<fn(&Self, config: &mut [u8])> = None;
+
+    /// Called when the guest writes the device configuration.
+    const SET_CONFIG: Option<fn(&Self, config: &[u8])> = None;
+
+    /// Reset the device.
+    const RESET: Option<fn(&Self)> = None;
+
+    /// Undo what [`VirtioDeviceImpl::REALIZE`] did.
+    const UNREALIZE: Option<fn(&Self)> = None;
 }
 
 unsafe extern "C" fn rust_virtio_realize_fn<T: VirtioDeviceImpl>(
@@ -64,6 +80,46 @@ unsafe extern "C" fn rust_virtio_get_features_fn<T: VirtioDeviceImpl>(
     <T as VirtioDeviceImpl>::GET_FEATURES.unwrap()(unsafe { state.as_ref() }, requested_features)
 }
 
+unsafe extern "C" fn rust_virtio_set_features_fn<T: VirtioDeviceImpl>(
+    vdev: *mut bindings::VirtIODevice,
+    features: u64,
+) {
+    let state = NonNull::new(vdev).unwrap().cast::<T>();
+    <T as VirtioDeviceImpl>::SET_FEATURES.unwrap()(unsafe { state.as_ref() }, features);
+}
+
+unsafe extern "C" fn rust_virtio_get_config_fn<T: VirtioDeviceImpl>(
+    vdev: *mut bindings::VirtIODevice,
+    config: *mut u8,
+) {
+    let state = NonNull::new(vdev).unwrap().cast::<T>();
+    let len = unsafe { (*vdev).config_len };
+    let config = unsafe { slice::from_raw_parts_mut(config, len) };
+    <T as VirtioDeviceImpl>::GET_CONFIG.unwrap()(unsafe { state.as_ref() }, config);
+}
+
+unsafe extern "C" fn rust_virtio_set_config_fn<T: VirtioDeviceImpl>(
+    vdev: *mut bindings::VirtIODevice,
+    config: *const u8,
+) {
+    let state = NonNull::new(vdev).unwrap().cast::<T>();
+    let len = unsafe { (*vdev).config_len };
+    let config = unsafe { slice::from_raw_parts(config, len) };
+    <T as VirtioDeviceImpl>::SET_CONFIG.unwrap()(unsafe { state.as_ref() }, config);
+}
+
+unsafe extern "C" fn rust_virtio_reset_fn<T: VirtioDeviceImpl>(vdev: *mut bindings::VirtIODevice) {
+    let state = NonNull::new(vdev).unwrap().cast::<T>();
+    <T as VirtioDeviceImpl>::RESET.unwrap()(unsafe { state.as_ref() });
+}
+
+unsafe extern "C" fn rust_virtio_unrealize_fn<T: VirtioDeviceImpl>(
+    dev: *mut hwcore::bindings::DeviceState,
+) {
+    let state = NonNull::new(dev).unwrap().cast::<T>();
+    <T as VirtioDeviceImpl>::UNREALIZE.unwrap()(unsafe { state.as_ref() });
+}
+
 pub trait VirtioDeviceClassExt {
     fn class_init<T: VirtioDeviceImpl>(&mut self);
 }
@@ -77,6 +133,21 @@ impl VirtioDeviceClassExt for VirtioDeviceClass {
         }
         if <T as VirtioDeviceImpl>::GET_FEATURES.is_some() {
             self.get_features = Some(rust_virtio_get_features_fn::<T>);
+        }
+        if <T as VirtioDeviceImpl>::SET_FEATURES.is_some() {
+            self.set_features = Some(rust_virtio_set_features_fn::<T>);
+        }
+        if <T as VirtioDeviceImpl>::GET_CONFIG.is_some() {
+            self.get_config = Some(rust_virtio_get_config_fn::<T>);
+        }
+        if <T as VirtioDeviceImpl>::SET_CONFIG.is_some() {
+            self.set_config = Some(rust_virtio_set_config_fn::<T>);
+        }
+        if <T as VirtioDeviceImpl>::RESET.is_some() {
+            self.reset = Some(rust_virtio_reset_fn::<T>);
+        }
+        if <T as VirtioDeviceImpl>::UNREALIZE.is_some() {
+            self.unrealize = Some(rust_virtio_unrealize_fn::<T>);
         }
         self.parent.class_init::<T>();
     }
@@ -104,6 +175,34 @@ where
     ) -> *mut VirtQueue {
         assert!(bql::is_locked());
         unsafe { bindings::virtio_add_queue(self.upcast().as_mut_ptr(), queue_size, handle_output) }
+    }
+
+    /// Return the virtqueue with index `n`.
+    fn virtio_get_queue(&self, n: u32) -> *mut VirtQueue {
+        unsafe { bindings::virtio_get_queue(self.upcast().as_mut_ptr(), i32::try_from(n).unwrap()) }
+    }
+
+    /// Delete the virtqueue with index `n`.
+    fn virtio_del_queue(&self, n: u32) {
+        assert!(bql::is_locked());
+        unsafe {
+            bindings::virtio_del_queue(self.upcast().as_mut_ptr(), i32::try_from(n).unwrap());
+        }
+    }
+
+    /// Release the queues and configuration allocated by [`Self::virtio_init`].
+    fn virtio_cleanup(&self) {
+        assert!(bql::is_locked());
+        unsafe {
+            bindings::virtio_cleanup(self.upcast().as_mut_ptr());
+        }
+    }
+
+    /// Notify the guest that the device configuration changed.
+    fn virtio_notify_config(&self) {
+        unsafe {
+            bindings::virtio_notify_config(self.upcast().as_mut_ptr());
+        }
     }
 
     /// Report a device error to the guest.
