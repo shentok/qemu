@@ -21,6 +21,18 @@ pub struct DisplaySurface {
     _private: [u8; 0],
 }
 
+/// `QemuUIInfo` from `include/ui/console.h`.
+#[repr(C)]
+pub struct QemuUIInfo {
+    pub width_mm: u16,
+    pub height_mm: u16,
+    pub xoff: i32,
+    pub yoff: i32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+}
+
 /// `GraphicHwOps` from `include/ui/console.h`.
 #[repr(C)]
 pub struct GraphicHwOps {
@@ -28,7 +40,7 @@ pub struct GraphicHwOps {
     pub invalidate: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gfx_update: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
     pub text_update: Option<unsafe extern "C" fn(*mut c_void, *mut u32)>,
-    pub ui_info: Option<unsafe extern "C" fn(*mut c_void, u32, *mut c_void)>,
+    pub ui_info: Option<unsafe extern "C" fn(*mut c_void, u32, *mut QemuUIInfo)>,
     pub gl_block: Option<unsafe extern "C" fn(*mut c_void, bool)>,
 }
 

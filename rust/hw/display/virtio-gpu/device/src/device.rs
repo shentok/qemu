@@ -126,6 +126,18 @@ struct Scanout {
     height: u32,
 }
 
+/// The display configuration requested by the host UI for one output.
+#[derive(Clone, Copy, Default)]
+struct ReqState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    width_mm: u16,
+    height_mm: u16,
+    refresh_rate: u32,
+}
+
 #[repr(C)]
 #[derive(qom::Object, hwcore::Device)]
 pub struct VirtIOGPURust {
@@ -144,6 +156,8 @@ pub struct VirtIOGPURust {
     resources: BqlRefCell<HashMap<u32, Resource>>,
     scanouts: BqlRefCell<[Scanout; MAX_SCANOUTS as usize]>,
     consoles: BqlCell<[*mut ui::QemuConsole; MAX_SCANOUTS as usize]>,
+    req_state: BqlRefCell<[ReqState; MAX_SCANOUTS as usize]>,
+    enabled_outputs: BqlCell<u32>,
 }
 
 static GRAPHIC_OPS: ui::GraphicHwOps = ui::GraphicHwOps {
@@ -151,12 +165,18 @@ static GRAPHIC_OPS: ui::GraphicHwOps = ui::GraphicHwOps {
     invalidate: None,
     gfx_update: Some(gfx_update),
     text_update: None,
-    ui_info: None,
+    ui_info: Some(ui_info),
     gl_block: None,
 };
 
 unsafe extern "C" fn gfx_update(_opaque: *mut c_void) -> bool {
     true
+}
+
+unsafe extern "C" fn ui_info(opaque: *mut c_void, head: u32, info: *mut ui::QemuUIInfo) {
+    let dev = unsafe { &*(opaque as *const VirtIOGPURust) };
+    let info = unsafe { &*info };
+    dev.handle_ui_info(head, info);
 }
 
 qom_isa!(VirtIOGPURust: VirtIODevice, DeviceState, Object);
@@ -194,12 +214,23 @@ impl VirtIOGPURust {
             .write(BqlRefCell::new([Scanout::default(); MAX_SCANOUTS as usize]));
         uninit_field_mut!(*this, consoles)
             .write(BqlCell::new([ptr::null_mut(); MAX_SCANOUTS as usize]));
+        uninit_field_mut!(*this, req_state).write(BqlRefCell::new(
+            [ReqState::default(); MAX_SCANOUTS as usize],
+        ));
+        uninit_field_mut!(*this, enabled_outputs).write(BqlCell::new(0));
     }
 
     fn realize(&self) -> util::Result<()> {
         if self.max_outputs > MAX_SCANOUTS {
             return Err(util::Error::msg("invalid max_outputs > 16"));
         }
+
+        self.req_state.borrow_mut()[0] = ReqState {
+            width: self.xres,
+            height: self.yres,
+            ..Default::default()
+        };
+        self.enabled_outputs.set(1);
 
         let config = gpu::virtio_gpu_config {
             num_scanouts: self.max_outputs.to_le(),
@@ -289,6 +320,39 @@ impl VirtIOGPURust {
         }
     }
 
+    /// Remember a display size requested by the host and tell the guest.
+    ///
+    /// Mirrors `virtio_gpu_ui_info()` in `hw/display/virtio-gpu-base.c`.
+    fn handle_ui_info(&self, head: u32, info: &ui::QemuUIInfo) {
+        if head >= self.max_outputs {
+            return;
+        }
+
+        let mut req_state = self.req_state.borrow_mut();
+        let state = &mut req_state[head as usize];
+        state.x = info.xoff;
+        state.y = info.yoff;
+        state.width = info.width;
+        state.height = info.height;
+        state.width_mm = info.width_mm;
+        state.height_mm = info.height_mm;
+        state.refresh_rate = info.refresh_rate;
+        drop(req_state);
+
+        let mut enabled = self.enabled_outputs.get();
+        if info.width != 0 && info.height != 0 {
+            enabled |= 1 << head;
+        } else {
+            enabled &= !(1 << head);
+        }
+        self.enabled_outputs.set(enabled);
+
+        let mut config = self.config.get();
+        config.events_read |= gpu::VIRTIO_GPU_EVENT_DISPLAY;
+        self.config.set(config);
+        self.virtio_notify_config();
+    }
+
     /// Stop showing the resource on one scanout.
     fn disable_scanout(&self, index: usize) {
         let con = self.consoles.get()[index];
@@ -332,22 +396,20 @@ impl VirtIOGPURust {
                 let mut resp = gpu::virtio_gpu_resp_display_info::default();
                 resp.hdr = self.response_header(&hdr, gpu::VIRTIO_GPU_RESP_OK_DISPLAY_INFO);
 
-                let scanouts = self.scanouts.borrow();
+                let req_state = self.req_state.borrow();
+                let enabled = self.enabled_outputs.get();
                 let n = min(self.max_outputs, gpu::VIRTIO_GPU_MAX_SCANOUTS);
                 for i in 0..n as usize {
-                    let p = &mut resp.pmodes[i];
-                    if i == 0 && scanouts[0].resource_id == 0 {
-                        p.enabled = 1u32.to_le();
-                        p.r.width = self.xres.to_le();
-                        p.r.height = self.yres.to_le();
-                    } else if scanouts[i].resource_id != 0 {
-                        p.enabled = 1u32.to_le();
-                        p.r.x = scanouts[i].x.to_le();
-                        p.r.y = scanouts[i].y.to_le();
-                        p.r.width = scanouts[i].width.to_le();
-                        p.r.height = scanouts[i].height.to_le();
+                    if enabled & (1 << i) == 0 {
+                        continue;
                     }
+                    let p = &mut resp.pmodes[i];
+                    p.enabled = 1u32.to_le();
+                    p.r.width = req_state[i].width.to_le();
+                    p.r.height = req_state[i].height.to_le();
                 }
+
+                drop(req_state);
 
                 unsafe { self.respond(elem, &resp) }
             }
@@ -368,9 +430,14 @@ impl VirtIOGPURust {
                 let mut resp = gpu::virtio_gpu_resp_edid::default();
                 resp.hdr = self.response_header(&hdr, gpu::VIRTIO_GPU_RESP_OK_EDID);
                 resp.size = (resp.edid.len() as u32).to_le();
+                let req_state = self.req_state.borrow();
+                let state = &req_state[cmd.scanout as usize];
                 let mut info = gpu::qemu_edid_info {
-                    prefx: if cmd.scanout == 0 { self.xres } else { 0 },
-                    prefy: if cmd.scanout == 0 { self.yres } else { 0 },
+                    prefx: state.width,
+                    prefy: state.height,
+                    width_mm: state.width_mm,
+                    height_mm: state.height_mm,
+                    refresh_rate: state.refresh_rate,
                     ..Default::default()
                 };
                 unsafe {
