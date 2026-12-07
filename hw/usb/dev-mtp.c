@@ -516,6 +516,21 @@ static MTPObject *usb_mtp_object_lookup_name(MTPObject *parent,
     return NULL;
 }
 
+/*
+ * Without a file monitor watching @parent nobody else adds an object the
+ * initiator has just created, so the handle SendObjectInfo returned for it
+ * would stay invalid.
+ */
+static void usb_mtp_add_written_object(MTPState *s, MTPObject *parent,
+                                       const char *name)
+{
+    if (!parent || parent->watchid != -1 || !parent->have_children ||
+        usb_mtp_object_lookup_name(parent, name, -1)) {
+        return;
+    }
+    usb_mtp_add_child(s, parent, name);
+}
+
 static MTPObject *usb_mtp_object_lookup_id(MTPState *s, int64_t id)
 {
     MTPObject *iter;
@@ -1640,6 +1655,7 @@ static void usb_mtp_write_data(MTPState *s, uint32_t handle)
             if (s->dataset.format == FMT_ASSOCIATION) {
                 ret = g_mkdir(path, mask);
                 if (!ret) {
+                    usb_mtp_add_written_object(s, parent, s->dataset.filename);
                     usb_mtp_queue_result(s, RES_OK, d->trans, 3,
                                          QEMU_STORAGE_ID,
                                          s->dataset.parent_handle,
@@ -1697,6 +1713,7 @@ done:
         usb_mtp_queue_result(s, RES_STORE_FULL, d->trans,
                              0, 0, 0, 0);
     } else {
+        usb_mtp_add_written_object(s, parent, s->dataset.filename);
         usb_mtp_queue_result(s, RES_OK, d->trans,
                              0, 0, 0, 0);
     }

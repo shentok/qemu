@@ -199,7 +199,8 @@ static void send_command(MTPTest *t, uint16_t code, int nparams,
     send_out(t, buf, 12 + nparams * sizeof(uint32_t));
 }
 
-static void read_response(MTPTest *t, uint16_t expect_code)
+/* Returns the third response parameter, or 0 if there is none. */
+static uint32_t read_response(MTPTest *t, uint16_t expect_code)
 {
     uint8_t buf[MAX_PKT];
     size_t n = read_in(t, buf, sizeof(buf), false);
@@ -207,6 +208,7 @@ static void read_response(MTPTest *t, uint16_t expect_code)
     g_assert_cmpuint(n, >=, sizeof(mtp_container));
     g_assert_cmpuint(lduw_le_p(buf + 4), ==, TYPE_RESPONSE);
     g_assert_cmpuint(lduw_le_p(buf + 6), ==, expect_code);
+    return n >= sizeof(mtp_container) + 12 ? ldl_le_p(buf + 20) : 0;
 }
 
 /*
@@ -367,8 +369,11 @@ static void send_data(MTPTest *t, uint16_t code, const void *payload,
     }
 }
 
-/* SendObjectInfo for a regular file of @size bytes named @name (ASCII). */
-static void send_object_info(MTPTest *t, const char *name, uint32_t size)
+/*
+ * SendObjectInfo for a regular file of @size bytes named @name (ASCII).
+ * Returns the handle the responder reserved for the new object.
+ */
+static uint32_t send_object_info(MTPTest *t, const char *name, uint32_t size)
 {
     uint32_t params[2] = { QEMU_STORAGE_ID, 0xffffffff };
     size_t nchars = strlen(name) + 1;
@@ -387,7 +392,7 @@ static void send_object_info(MTPTest *t, const char *name, uint32_t size)
 
     send_command(t, CMD_SEND_OBJECT_INFO, ARRAY_SIZE(params), params);
     send_data(t, CMD_SEND_OBJECT_INFO, info, len);
-    read_response(t, RES_OK);
+    return read_response(t, RES_OK);
 }
 
 static void send_object(MTPTest *t, const char *content)
@@ -395,6 +400,26 @@ static void send_object(MTPTest *t, const char *content)
     send_command(t, CMD_SEND_OBJECT, 0, NULL);
     send_data(t, CMD_SEND_OBJECT, content, strlen(content));
     read_response(t, RES_OK);
+}
+
+/* The object behind @handle must exist and be named @name (ASCII). */
+static void assert_object_name(MTPTest *t, uint32_t handle, const char *name)
+{
+    size_t nchars = strlen(name) + 1;
+    uint8_t *data;
+    uint32_t len;
+    size_t i;
+
+    send_command(t, CMD_GET_OBJECT_INFO, 1, &handle);
+    /* ObjectInfo is 2 * strlen(name) + 134 bytes, see test_object_info_zlp */
+    data = read_data(t, &len, (2 * strlen(name) + 134) % MAX_PKT == 0);
+    g_assert_cmpuint(len, ==, 2 * strlen(name) + 134);
+    g_assert_cmpuint(data[64], ==, nchars);
+    for (i = 0; i < nchars; i++) {
+        g_assert_cmpuint(lduw_le_p(data + 65 + i * 2), ==, (uint8_t)name[i]);
+    }
+    read_response(t, RES_OK);
+    g_free(data);
 }
 
 static void assert_file(MTPTest *t, const char *name, const char *content)
@@ -415,15 +440,18 @@ static void assert_file(MTPTest *t, const char *name, const char *content)
 static void test_send_object_short_tail(void)
 {
     const char *name = "abcdefghijklmnopqrstuvwxyz012345";
+    uint32_t handle;
     MTPTest t;
 
     mtp_test_setup(&t, "existing.txt", "x", 1);
     send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
     read_response(&t, RES_OK);
 
-    send_object_info(&t, name, 5);
+    get_single_handle(&t);
+    handle = send_object_info(&t, name, 5);
     send_object(&t, "hello");
     assert_file(&t, name, "hello");
+    assert_object_name(&t, handle, name);
 
     mtp_test_teardown(&t);
 }
@@ -435,16 +463,19 @@ static void test_send_object_short_tail(void)
 static void test_send_object_info_twice(void)
 {
     g_autofree char *stale = NULL;
+    uint32_t handle;
     MTPTest t;
 
     mtp_test_setup(&t, "existing.txt", "x", 1);
     send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
     read_response(&t, RES_OK);
 
+    get_single_handle(&t);
     send_object_info(&t, "first.txt", 5);
-    send_object_info(&t, "second.txt", 5);
+    handle = send_object_info(&t, "second.txt", 5);
     send_object(&t, "hello");
     assert_file(&t, "second.txt", "hello");
+    assert_object_name(&t, handle, "second.txt");
 
     stale = g_build_filename(t.dir, "first.txt", NULL);
     g_assert_false(g_file_test(stale, G_FILE_TEST_EXISTS));
