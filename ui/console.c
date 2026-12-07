@@ -468,6 +468,7 @@ qemu_graphic_console_finalize(Object *obj)
 {
     QemuGraphicConsole *c = QEMU_GRAPHIC_CONSOLE(obj);
 
+    g_clear_pointer(&c->cursor, cursor_unref);
     g_clear_pointer(&c->device, object_unref);
 }
 

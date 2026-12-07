@@ -293,6 +293,12 @@ virtio_gpu_base_device_unrealize(DeviceState *qdev)
 {
     VirtIOGPUBase *g = VIRTIO_GPU_BASE(qdev);
     VirtIODevice *vdev = VIRTIO_DEVICE(qdev);
+    int i;
+
+    for (i = 0; i < g->conf.max_outputs; i++) {
+        cursor_unref(g->scanout[i].current_cursor);
+        g->scanout[i].current_cursor = NULL;
+    }
 
     virtio_del_queue(vdev, 0);
     virtio_del_queue(vdev, 1);
