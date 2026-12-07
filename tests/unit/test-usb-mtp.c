@@ -574,6 +574,27 @@ static void test_send_object_info_reset(void)
     mtp_test_teardown(&t);
 }
 
+static void test_send_object_info_zlp(void)
+{
+    MTPTest t;
+    char name[94];
+
+    /* ObjectInfo: 2 * strlen(name) + 58 == 244, plus header == 256. */
+    memset(name, 'a', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+    get_single_handle(&t);
+
+    send_object_info(&t, name, 5);
+    send_object(&t, "hello");
+    assert_file(&t, name, "hello");
+
+    mtp_test_teardown(&t);
+}
+
 /*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
@@ -623,6 +644,7 @@ int main(int argc, char **argv)
                     test_send_object_prefix_name);
     g_test_add_func("/usb-mtp/data-out/utf8-name",
                     test_send_object_utf8_name);
+    g_test_add_func("/usb-mtp/data-out/zlp", test_send_object_info_zlp);
     g_test_add_func("/usb-mtp/data-out/object-info-reset",
                     test_send_object_info_reset);
 

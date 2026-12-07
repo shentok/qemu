@@ -200,6 +200,8 @@ struct MTPState {
     MTPControl   *result;
     /* A data-in phase ended on a packet boundary, send a ZLP next */
     bool         data_in_zlp;
+    /* A data-out phase ended on a packet boundary, expect a ZLP next */
+    bool         data_out_zlp;
     uint32_t     session;
     uint32_t     next_handle;
     bool         readonly;
@@ -1560,6 +1562,7 @@ static void usb_mtp_handle_reset(USBDevice *dev)
     s->data_in_zlp = false;
     usb_mtp_data_free(s->data_out);
     s->data_out = NULL;
+    s->data_out_zlp = false;
     g_free(s->result);
     s->result = NULL;
     g_clear_pointer(&s->dataset.filename, g_free);
@@ -1594,6 +1597,7 @@ static void usb_mtp_handle_control(USBDevice *dev, USBPacket *p,
             }
             usb_mtp_data_free(s->data_out);
             s->data_out = NULL;
+            s->data_out_zlp = false;
         } else {
             p->status = USB_RET_STALL;
         }
@@ -1865,6 +1869,14 @@ static void usb_mtp_get_data(MTPState *s, mtp_container *container,
         d->offset += dlen;
         d->data_offset += dlen;
         if (d->data_offset == d->length) {
+            /*
+             * The data phase is complete.  If the container ended on a
+             * packet boundary, the initiator terminates the transfer with
+             * a zero-length packet, which still belongs to this data phase.
+             */
+            s->data_out_zlp = p->ep->max_packet_size &&
+                (sizeof(mtp_container) + d->length) %
+                p->ep->max_packet_size == 0;
             /* The operation might have already failed */
             if (!s->result) {
                 usb_mtp_write_metadata(s);
@@ -2019,6 +2031,14 @@ static void usb_mtp_handle_data(USBDevice *dev, USBPacket *p)
         }
         break;
     case EP_DATA_OUT:
+        if (s->data_out_zlp) {
+            s->data_out_zlp = false;
+            if (p->iov.size == 0) {
+                /* Terminating ZLP of the previous data phase */
+                p->status = USB_RET_SUCCESS;
+                return;
+            }
+        }
         if ((s->data_out != NULL) && !s->data_out->first) {
             /*
              * Continuation of a data phase: no container header, so the
