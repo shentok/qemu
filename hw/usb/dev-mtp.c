@@ -1586,25 +1586,6 @@ static void usb_mtp_cancel_packet(USBDevice *dev, USBPacket *p)
     fprintf(stderr, "%s\n", __func__);
 }
 
-static char *utf16_to_str(uint8_t len, uint8_t *str16)
-{
-    wchar_t *wstr = g_new0(wchar_t, len + 1);
-    int count, dlen;
-    char *dest;
-
-    for (count = 0; count < len; count++) {
-        /* FIXME: not working for surrogate pairs */
-        wstr[count] = lduw_le_p(str16 + (count * 2));
-    }
-    wstr[count] = 0;
-
-    dlen = wcstombs(NULL, wstr, 0) + 1;
-    dest = g_malloc(dlen);
-    wcstombs(dest, wstr, dlen);
-    g_free(wstr);
-    return dest;
-}
-
 /* Wrapper around write, returns 0 on failure */
 static uint64_t write_retry(int fd, void *buf, uint64_t size, off_t offset)
 {
@@ -1762,10 +1743,11 @@ static void usb_mtp_write_metadata(MTPState *s)
     assert(!s->write_pending);
     assert(p != NULL);
 
-    filename = utf16_to_str(MIN(dataset->length, filename_chars),
-                            dataset->filename);
+    filename = g_utf16_to_utf8((const gunichar2 *)dataset->filename,
+                               MIN(dataset->length, filename_chars),
+                               NULL, NULL, NULL);
 
-    if (strchr(filename, '/')) {
+    if (!filename || strchr(filename, '/')) {
         usb_mtp_queue_result(s, RES_PARAMETER_NOT_SUPPORTED, d->trans,
                              0, 0, 0, 0);
         g_free(filename);
