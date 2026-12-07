@@ -24,6 +24,7 @@ typedef struct GPUTest {
     QOSState *qs;
     QVirtioPCIDevice *dev;
     QVirtQueue *vq;
+    QVirtQueue *cvq;
 } GPUTest;
 
 static void gpu_test_start(GPUTest *t, const char *device,
@@ -47,6 +48,7 @@ static void gpu_test_start(GPUTest *t, const char *device,
     qvirtio_set_features(&t->dev->vdev, features);
 
     t->vq = qvirtqueue_setup(&t->dev->vdev, &t->qs->alloc, 0);
+    t->cvq = qvirtqueue_setup(&t->dev->vdev, &t->qs->alloc, 1);
     qvirtio_set_driver_ok(&t->dev->vdev);
 }
 
@@ -59,32 +61,52 @@ static void gpu_test_stop(GPUTest *t)
 }
 
 /*
- * Send one command on the control queue and wait for its response.
+ * Send one command on a queue and wait for its completion.
  * Returns the length the device wrote into the response buffer.
  */
-static uint32_t gpu_cmd(GPUTest *t, const void *req, size_t req_len,
-                        void *resp, size_t resp_len)
+static uint32_t gpu_cmd_vq(GPUTest *t, QVirtQueue *vq, const void *req,
+                           size_t req_len, void *resp, size_t resp_len)
 {
     QTestState *qts = t->qs->qts;
     uint64_t req_addr = guest_alloc(&t->qs->alloc, req_len);
-    uint64_t resp_addr = guest_alloc(&t->qs->alloc, resp_len);
+    uint64_t resp_addr = resp_len ? guest_alloc(&t->qs->alloc, resp_len) : 0;
     uint32_t head, used_len = 0;
 
     qtest_memwrite(qts, req_addr, req, req_len);
-    qtest_memset(qts, resp_addr, 0, resp_len);
+    if (resp_len) {
+        qtest_memset(qts, resp_addr, 0, resp_len);
+    }
 
-    head = qvirtqueue_add(qts, t->vq, req_addr, req_len, false, true);
-    qvirtqueue_add(qts, t->vq, resp_addr, resp_len, true, false);
-    qvirtqueue_kick(qts, &t->dev->vdev, t->vq, head);
-    qvirtio_wait_used_elem(qts, &t->dev->vdev, t->vq, head, &used_len,
+    head = qvirtqueue_add(qts, vq, req_addr, req_len, false, resp_len != 0);
+    if (resp_len) {
+        qvirtqueue_add(qts, vq, resp_addr, resp_len, true, false);
+    }
+    qvirtqueue_kick(qts, &t->dev->vdev, vq, head);
+    qvirtio_wait_used_elem(qts, &t->dev->vdev, vq, head, &used_len,
                            GPU_TIMEOUT_US);
-    qtest_memread(qts, resp_addr, resp, MIN(resp_len, used_len));
+    if (resp_len) {
+        qtest_memread(qts, resp_addr, resp, MIN(resp_len, used_len));
+    }
 
-    qvirtqueue_reset_pool(t->vq);
+    qvirtqueue_reset_pool(vq);
     guest_free(&t->qs->alloc, req_addr);
-    guest_free(&t->qs->alloc, resp_addr);
+    if (resp_addr) {
+        guest_free(&t->qs->alloc, resp_addr);
+    }
 
     return used_len;
+}
+
+static uint32_t gpu_cmd(GPUTest *t, const void *req, size_t req_len,
+                        void *resp, size_t resp_len)
+{
+    return gpu_cmd_vq(t, t->vq, req, req_len, resp, resp_len);
+}
+
+/* Cursor queue commands are completed without a response payload. */
+static void gpu_cursor_cmd(GPUTest *t, const void *req, size_t req_len)
+{
+    g_assert_cmpuint(gpu_cmd_vq(t, t->cvq, req, req_len, NULL, 0), ==, 0);
 }
 
 static void gpu_cmd_nodata(GPUTest *t, void *req, size_t req_len,
@@ -117,6 +139,7 @@ static void run_2d(GPUTest *t)
     struct virtio_gpu_set_scanout ss;
     struct virtio_gpu_resource_flush flush;
     struct virtio_gpu_resource_unref unref;
+    struct virtio_gpu_update_cursor cur;
     uint64_t backing;
     uint32_t len;
 
@@ -226,6 +249,38 @@ static void run_2d(GPUTest *t)
     flush.resource_id = cpu_to_le32(1);
     gpu_cmd_nodata(t, &flush, sizeof(flush), VIRTIO_GPU_RESP_OK_NODATA);
 
+    /*
+     * The cursor queue takes UPDATE_CURSOR and MOVE_CURSOR commands and
+     * completes them without a response payload.  A resource that is not
+     * 64x64 is ignored as a cursor image.
+     */
+    memset(&cur, 0, sizeof(cur));
+    gpu_req_init(&cur.hdr, VIRTIO_GPU_CMD_UPDATE_CURSOR);
+    cur.pos.scanout_id = cpu_to_le32(0);
+    cur.resource_id = cpu_to_le32(1);
+    gpu_cursor_cmd(t, &cur, sizeof(cur));
+
+    memset(&cur, 0, sizeof(cur));
+    gpu_req_init(&cur.hdr, VIRTIO_GPU_CMD_MOVE_CURSOR);
+    cur.pos.scanout_id = cpu_to_le32(0);
+    cur.pos.x = cpu_to_le32(32);
+    cur.pos.y = cpu_to_le32(16);
+    gpu_cursor_cmd(t, &cur, sizeof(cur));
+
+    memset(&c2d, 0, sizeof(c2d));
+    gpu_req_init(&c2d.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c2d.resource_id = cpu_to_le32(3);
+    c2d.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    c2d.width = cpu_to_le32(GPU_RES_WIDTH / 2);
+    c2d.height = cpu_to_le32(GPU_RES_HEIGHT / 2);
+    gpu_cmd_nodata(t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&cur, 0, sizeof(cur));
+    gpu_req_init(&cur.hdr, VIRTIO_GPU_CMD_UPDATE_CURSOR);
+    cur.pos.scanout_id = cpu_to_le32(0);
+    cur.resource_id = cpu_to_le32(3);
+    gpu_cursor_cmd(t, &cur, sizeof(cur));
+
     /* Switching the scanout off keeps working. */
     ss.resource_id = cpu_to_le32(0);
     gpu_cmd_nodata(t, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
@@ -238,6 +293,9 @@ static void run_2d(GPUTest *t)
     /* The resource is gone now. */
     gpu_cmd_nodata(t, &unref, sizeof(unref),
                    VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    unref.resource_id = cpu_to_le32(3);
+    gpu_cmd_nodata(t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
 
     guest_free(&t->qs->alloc, backing);
 }
@@ -286,6 +344,7 @@ static void test_gl(void)
     struct virtio_gpu_transfer_host_3d t3d;
     struct virtio_gpu_set_scanout ss;
     struct virtio_gpu_resource_unref unref;
+    struct virtio_gpu_update_cursor cur;
     struct virtio_gpu_ctrl_hdr *caps;
     uint64_t backing;
     uint32_t capset_size, len;
@@ -384,6 +443,20 @@ static void test_gl(void)
 
     ss.resource_id = cpu_to_le32(0);
     gpu_cmd_nodata(&t, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* The cursor queue also works with a 3D resource. */
+    memset(&cur, 0, sizeof(cur));
+    gpu_req_init(&cur.hdr, VIRTIO_GPU_CMD_UPDATE_CURSOR);
+    cur.pos.scanout_id = cpu_to_le32(0);
+    cur.resource_id = cpu_to_le32(1);
+    gpu_cursor_cmd(&t, &cur, sizeof(cur));
+
+    memset(&cur, 0, sizeof(cur));
+    gpu_req_init(&cur.hdr, VIRTIO_GPU_CMD_MOVE_CURSOR);
+    cur.pos.scanout_id = cpu_to_le32(0);
+    cur.pos.x = cpu_to_le32(8);
+    cur.pos.y = cpu_to_le32(8);
+    gpu_cursor_cmd(&t, &cur, sizeof(cur));
 
     gpu_req_init(&ctx_res.hdr, VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE);
     ctx_res.hdr.ctx_id = cpu_to_le32(1);
