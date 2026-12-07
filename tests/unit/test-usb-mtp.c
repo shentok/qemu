@@ -370,13 +370,16 @@ static void send_data(MTPTest *t, uint16_t code, const void *payload,
 }
 
 /*
- * SendObjectInfo for a regular file of @size bytes named @name (ASCII).
+ * SendObjectInfo for a regular file of @size bytes named @name (UTF-8).
  * Returns the handle the responder reserved for the new object.
  */
 static uint32_t send_object_info(MTPTest *t, const char *name, uint32_t size)
 {
     uint32_t params[2] = { QEMU_STORAGE_ID, 0xffffffff };
-    size_t nchars = strlen(name) + 1;
+    glong n16;
+    g_autofree gunichar2 *name16 = g_utf8_to_utf16(name, -1, NULL, &n16,
+                                                   NULL);
+    size_t nchars = n16 + 1;
     /* 52 bytes of fixed fields, the filename, three empty strings */
     size_t len = 52 + 1 + nchars * 2 + 3;
     g_autofree uint8_t *info = g_malloc0(len);
@@ -387,7 +390,7 @@ static uint32_t send_object_info(MTPTest *t, const char *name, uint32_t size)
     stl_le_p(info + 8, size);
     info[52] = nchars;
     for (i = 0; i < nchars; i++) {
-        stw_le_p(info + 53 + i * 2, (uint8_t)name[i]);
+        stw_le_p(info + 53 + i * 2, i < n16 ? name16[i] : 0);
     }
 
     send_command(t, CMD_SEND_OBJECT_INFO, ARRAY_SIZE(params), params);
@@ -402,21 +405,23 @@ static void send_object(MTPTest *t, const char *content)
     read_response(t, RES_OK);
 }
 
-/* The object behind @handle must exist and be named @name (ASCII). */
+/* The object behind @handle must exist and be named @name (UTF-8). */
 static void assert_object_name(MTPTest *t, uint32_t handle, const char *name)
 {
-    size_t nchars = strlen(name) + 1;
+    glong n16;
+    g_autofree gunichar2 *name16 = g_utf8_to_utf16(name, -1, NULL, &n16,
+                                                   NULL);
     uint8_t *data;
     uint32_t len;
-    size_t i;
+    glong i;
 
     send_command(t, CMD_GET_OBJECT_INFO, 1, &handle);
-    /* ObjectInfo is 2 * strlen(name) + 134 bytes, see test_object_info_zlp */
-    data = read_data(t, &len, (2 * strlen(name) + 134) % MAX_PKT == 0);
-    g_assert_cmpuint(len, ==, 2 * strlen(name) + 134);
-    g_assert_cmpuint(data[64], ==, nchars);
-    for (i = 0; i < nchars; i++) {
-        g_assert_cmpuint(lduw_le_p(data + 65 + i * 2), ==, (uint8_t)name[i]);
+    /* ObjectInfo is 2 * n16 + 134 bytes, see test_object_info_zlp */
+    data = read_data(t, &len, (2 * n16 + 134) % MAX_PKT == 0);
+    g_assert_cmpuint(len, ==, 2 * n16 + 134);
+    g_assert_cmpuint(data[64], ==, n16 + 1);
+    for (i = 0; i < n16; i++) {
+        g_assert_cmpuint(lduw_le_p(data + 65 + i * 2), ==, name16[i]);
     }
     read_response(t, RES_OK);
     g_free(data);
@@ -508,6 +513,26 @@ static void test_send_object_prefix_name(void)
     mtp_test_teardown(&t);
 }
 
+/* Non-ASCII names must reach the host file system unchanged. */
+static void test_send_object_utf8_name(void)
+{
+    const char *name = "\xc3\x9cmlaut-\xc3\xa4.txt"; /* U+00DC, U+00E4 */
+    uint32_t handle;
+    MTPTest t;
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+
+    get_single_handle(&t);
+    handle = send_object_info(&t, name, 5);
+    send_object(&t, "hello");
+    assert_file(&t, name, "hello");
+    assert_object_name(&t, handle, name);
+
+    mtp_test_teardown(&t);
+}
+
 /*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
@@ -555,6 +580,8 @@ int main(int argc, char **argv)
                     test_send_object_info_twice);
     g_test_add_func("/usb-mtp/data-out/prefix-name",
                     test_send_object_prefix_name);
+    g_test_add_func("/usb-mtp/data-out/utf8-name",
+                    test_send_object_utf8_name);
 
     return g_test_run();
 }

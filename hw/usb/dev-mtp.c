@@ -783,20 +783,26 @@ static void usb_mtp_add_wstr(MTPData *data, const wchar_t *str)
     }
 }
 
+/* @str is UTF-8, like the file names from g_dir_read_name() */
 static void usb_mtp_add_str(MTPData *data, const char *str)
 {
-    uint32_t len = strlen(str)+1;
-    wchar_t *wstr = g_new(wchar_t, len);
-    size_t ret;
+    glong len;
+    g_autofree gunichar2 *str16 = g_utf8_to_utf16(str, -1, NULL, &len, NULL);
+    glong i;
 
-    ret = mbstowcs(wstr, str, len);
-    if (ret == -1) {
+    if (!str16) {
         usb_mtp_add_wstr(data, L"Oops");
-    } else {
-        usb_mtp_add_wstr(data, wstr);
+        return;
     }
 
-    g_free(wstr);
+    if (len > 0) {
+        len++; /* include terminating NUL */
+    }
+
+    usb_mtp_add_u8(data, len);
+    for (i = 0; i < len; i++) {
+        usb_mtp_add_u16(data, str16[i]);
+    }
 }
 
 static void usb_mtp_add_time(MTPData *data, time_t time)
