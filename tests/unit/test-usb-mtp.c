@@ -358,7 +358,10 @@ static void test_object_info_no_zlp(void)
     mtp_test_teardown(&t);
 }
 
-/* Send a data container the way a host does: in max-packet sized chunks. */
+/*
+ * Send a data container the way a host does: in max-packet sized chunks,
+ * terminated by a zero-length packet if it ends on a packet boundary.
+ */
 static void send_data(MTPTest *t, uint16_t code, const void *payload,
                       size_t payload_len)
 {
@@ -376,6 +379,9 @@ static void send_data(MTPTest *t, uint16_t code, const void *payload,
     memcpy(buf + sizeof(c), payload, payload_len);
     for (off = 0; off < len; off += MAX_PKT) {
         send_out(t, buf + off, MIN(MAX_PKT, len - off));
+    }
+    if (len % MAX_PKT == 0) {
+        send_out(t, NULL, 0);
     }
 }
 
