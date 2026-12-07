@@ -26,7 +26,10 @@ static void virtio_vga_gl_inst_initfn(Object *obj)
 
     virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev),
                                 TYPE_VIRTIO_GPU_GL);
-    VIRTIO_VGA_BASE(dev)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    VIRTIO_VGA_BASE(dev)->vdev = DEVICE(&dev->vdev);
+    if (object_dynamic_cast(OBJECT(&dev->vdev), TYPE_VIRTIO_GPU_BASE)) {
+        VIRTIO_VGA_BASE(dev)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    }
 }
 
 

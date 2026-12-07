@@ -157,9 +157,13 @@ if config_all_devices.has_key('CONFIG_VIRTIO_VGA')
   virtio_vga_ss = ss.source_set()
   virtio_vga_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_VIRTIO_GPU_C'],
                     if_true: [files('virtio-vga.c'), pixman])
+  virtio_vga_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_X_VIRTIO_GPU_RUST'],
+                    if_true: [files('virtio-vga.c'), pixman])
   virtio_vga_ss.add(when: ['CONFIG_VHOST_USER_VGA', 'CONFIG_VIRTIO_GPU_C'],
                     if_true: files('vhost-user-vga.c'))
   virtio_vga_ss.add(when: ['CONFIG_ACPI', 'CONFIG_VIRTIO_GPU_C'],
+                    if_true: files('acpi-vga.c'))
+  virtio_vga_ss.add(when: ['CONFIG_ACPI', 'CONFIG_X_VIRTIO_GPU_RUST'],
                     if_true: files('acpi-vga.c'))
   hw_display_modules += {'virtio-vga': virtio_vga_ss}
 
@@ -167,7 +171,11 @@ if config_all_devices.has_key('CONFIG_VIRTIO_VGA')
     virtio_vga_gl_ss = ss.source_set()
     virtio_vga_gl_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_VIRTIO_GPU_C', virgl, opengl],
                          if_true: [files('virtio-vga-gl.c'), pixman])
+    virtio_vga_gl_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_X_VIRTIO_GPU_RUST', virgl, opengl],
+                         if_true: [files('virtio-vga-gl.c'), pixman])
     virtio_vga_gl_ss.add(when: ['CONFIG_ACPI', 'CONFIG_VIRTIO_GPU_C'],
+                         if_true: files('acpi-vga.c'))
+    virtio_vga_gl_ss.add(when: ['CONFIG_ACPI', 'CONFIG_X_VIRTIO_GPU_RUST'],
                          if_true: files('acpi-vga.c'))
     hw_display_modules += {'virtio-vga-gl': virtio_vga_gl_ss}
   endif

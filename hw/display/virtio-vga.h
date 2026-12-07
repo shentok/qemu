@@ -15,7 +15,12 @@ OBJECT_DECLARE_TYPE(VirtIOVGABase, VirtIOVGABaseClass,
 struct VirtIOVGABase {
     VirtIOPCIProxy parent_obj;
 
+    /* Only set when the backend is the C implementation. */
     VirtIOGPUBase *vgpu;
+    /* The virtio-gpu backend, C or Rust. */
+    DeviceState *vdev;
+    /* The display callbacks of the backend, taken from its console. */
+    const GraphicHwOps *gpu_ops;
     VGACommonState vga;
     MemoryRegion vga_mrs[3];
 };

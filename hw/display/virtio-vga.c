@@ -7,13 +7,28 @@
 #include "virtio-vga.h"
 #include "qom/object.h"
 
+static bool virtio_vga_base_gpu_enabled(VirtIOVGABase *vvga)
+{
+    if (vvga->vgpu) {
+        return vvga->vgpu->enable;
+    }
+
+    /*
+     * The Rust backend does not expose a C VirtIOGPUBase; it publishes
+     * whether the guest has set up a scanout as a QOM property.
+     */
+    return object_property_get_bool(OBJECT(vvga->vdev), "scanout-enabled",
+                                    NULL);
+}
+
 static void virtio_vga_base_invalidate_display(void *opaque)
 {
     VirtIOVGABase *vvga = opaque;
-    VirtIOGPUBase *g = vvga->vgpu;
 
-    if (g->enable) {
-        g->hw_ops->invalidate(g);
+    if (virtio_vga_base_gpu_enabled(vvga)) {
+        if (vvga->gpu_ops->invalidate) {
+            vvga->gpu_ops->invalidate(vvga->vdev);
+        }
     } else {
         vvga->vga.hw_ops->invalidate(&vvga->vga);
     }
@@ -22,10 +37,12 @@ static void virtio_vga_base_invalidate_display(void *opaque)
 static bool virtio_vga_base_update_display(void *opaque)
 {
     VirtIOVGABase *vvga = opaque;
-    VirtIOGPUBase *g = vvga->vgpu;
 
-    if (g->enable) {
-        return g->hw_ops->gfx_update(g);
+    if (virtio_vga_base_gpu_enabled(vvga)) {
+        if (vvga->gpu_ops->gfx_update) {
+            return vvga->gpu_ops->gfx_update(vvga->vdev);
+        }
+        return true;
     } else {
         return vvga->vga.hw_ops->gfx_update(&vvga->vga);
     }
@@ -34,11 +51,10 @@ static bool virtio_vga_base_update_display(void *opaque)
 static void virtio_vga_base_text_update(void *opaque, uint32_t *chardata)
 {
     VirtIOVGABase *vvga = opaque;
-    VirtIOGPUBase *g = vvga->vgpu;
 
-    if (g->enable) {
-        if (g->hw_ops->text_update) {
-            g->hw_ops->text_update(g, chardata);
+    if (virtio_vga_base_gpu_enabled(vvga)) {
+        if (vvga->gpu_ops->text_update) {
+            vvga->gpu_ops->text_update(vvga->vdev, chardata);
         }
     } else {
         if (vvga->vga.hw_ops->text_update) {
@@ -50,29 +66,29 @@ static void virtio_vga_base_text_update(void *opaque, uint32_t *chardata)
 static void virtio_vga_base_ui_info(void *opaque, uint32_t idx, QemuUIInfo *info)
 {
     VirtIOVGABase *vvga = opaque;
-    VirtIOGPUBase *g = vvga->vgpu;
 
-    if (g->hw_ops->ui_info) {
-        g->hw_ops->ui_info(g, idx, info);
+    if (vvga->gpu_ops->ui_info) {
+        vvga->gpu_ops->ui_info(vvga->vdev, idx, info);
     }
 }
 
 static void virtio_vga_base_gl_block(void *opaque, bool block)
 {
     VirtIOVGABase *vvga = opaque;
-    VirtIOGPUBase *g = vvga->vgpu;
 
-    if (g->hw_ops->gl_block) {
-        g->hw_ops->gl_block(g, block);
+    if (vvga->gpu_ops->gl_block) {
+        vvga->gpu_ops->gl_block(vvga->vdev, block);
     }
 }
 
 static int virtio_vga_base_get_flags(void *opaque)
 {
     VirtIOVGABase *vvga = opaque;
-    VirtIOGPUBase *g = vvga->vgpu;
 
-    return g->hw_ops->get_flags(g);
+    if (vvga->gpu_ops->get_flags) {
+        return vvga->gpu_ops->get_flags(vvga->vdev);
+    }
+    return 0;
 }
 
 static const GraphicHwOps virtio_vga_base_ops = {
@@ -101,9 +117,17 @@ static void virtio_vga_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
 {
     VirtIOVGABase *vvga = VIRTIO_VGA_BASE(vpci_dev);
     VirtIOGPUBase *g = vvga->vgpu;
+    DeviceState *vdev = vvga->vdev;
     VGACommonState *vga = &vvga->vga;
+    QemuConsole *con;
+    uint32_t max_outputs;
     uint32_t offset;
-    int i;
+    uint32_t i;
+
+    if (!vdev) {
+        error_setg(errp, "virtio-gpu backend is missing");
+        return;
+    }
 
     /* init vga compat bits */
     vga->vram_size_mb = 8;
@@ -117,7 +141,7 @@ static void virtio_vga_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
 
     vpci_dev->modern_io_bar_idx = 5;
 
-    if (!virtio_gpu_hostmem_enabled(g->conf)) {
+    if (!g || !virtio_gpu_hostmem_enabled(g->conf)) {
         /*
          * Configure virtio bar and regions
          *
@@ -163,7 +187,7 @@ static void virtio_vga_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
 
     /* init virtio bits */
     virtio_pci_force_virtio_1(vpci_dev);
-    if (!qdev_realize(DEVICE(g), BUS(&vpci_dev->bus), errp)) {
+    if (!qdev_realize(vdev, BUS(&vpci_dev->bus), errp)) {
         return;
     }
 
@@ -171,12 +195,23 @@ static void virtio_vga_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
     pci_std_vga_mmio_region_init(vga, OBJECT(vvga), &vpci_dev->modern_bar,
                                  vvga->vga_mrs, true, false);
 
-    vga->con = g->scanout[0].con;
+    con = qemu_console_lookup_by_device(vdev, 0);
+    if (!con) {
+        error_setg(errp, "virtio-gpu has no console");
+        return;
+    }
+
+    vvga->gpu_ops = qemu_graphic_console_get_hwops(con);
+    vga->con = con;
     qemu_graphic_console_set_hwops(vga->con, &virtio_vga_base_ops, vvga);
 
-    for (i = 0; i < g->conf.max_outputs; i++) {
-        object_property_set_link(OBJECT(g->scanout[i].con), "device",
-                                 OBJECT(vpci_dev), &error_abort);
+    max_outputs = object_property_get_uint(OBJECT(vdev), "max_outputs", NULL);
+    for (i = 0; i < max_outputs; i++) {
+        con = qemu_console_lookup_by_device(vdev, i);
+        if (con) {
+            object_property_set_link(OBJECT(con), "device", OBJECT(vpci_dev),
+                                     &error_abort);
+        }
     }
 }
 
@@ -267,7 +302,10 @@ static void virtio_vga_inst_initfn(Object *obj)
 
     virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev),
                                 TYPE_VIRTIO_GPU);
-    VIRTIO_VGA_BASE(dev)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    VIRTIO_VGA_BASE(dev)->vdev = DEVICE(&dev->vdev);
+    if (object_dynamic_cast(OBJECT(&dev->vdev), TYPE_VIRTIO_GPU_BASE)) {
+        VIRTIO_VGA_BASE(dev)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    }
 }
 
 
