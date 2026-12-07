@@ -178,7 +178,7 @@ struct MTPObject {
     uint16_t     format;
     char         *name;
     char         *path;
-    struct stat  stat;
+    GStatBuf     stat;
     /* file monitor watch id */
     int64_t      watchid;
     MTPObject    *parent;
@@ -383,12 +383,17 @@ static const USBDesc desc = {
 
 /* ----------------------------------------------------------------------- */
 
-static int usb_mtp_lstat(const char *path, struct stat *st)
+/*
+ * Paths are UTF-8 (they come from g_dir_read_name() and from UTF-16 names
+ * sent by the initiator), so use the GLib wrappers, which expect UTF-8 on
+ * Windows too, instead of the CRT functions, which expect the ANSI code page.
+ */
+static int usb_mtp_lstat(const char *path, GStatBuf *st)
 {
 #ifdef _WIN32
-    return stat(path, st);
+    return g_stat(path, st);
 #else
-    return lstat(path, st);
+    return g_lstat(path, st);
 #endif
 }
 
@@ -422,7 +427,7 @@ static MTPObject *usb_mtp_object_alloc(MTPState *s, uint32_t handle,
         goto ignore;
     }
 
-    if (access(o->path, R_OK) != 0) {
+    if (g_access(o->path, R_OK) != 0) {
         goto ignore;
     }
 
@@ -1011,7 +1016,7 @@ static MTPData *usb_mtp_get_object(MTPState *s, MTPControl *c,
 
     trace_usb_mtp_op_get_object(s->dev.addr, o->handle, o->path);
 
-    d->fd = open(o->path, O_RDONLY | O_CLOEXEC | O_BINARY | O_NOFOLLOW);
+    d->fd = g_open(o->path, O_RDONLY | O_CLOEXEC | O_BINARY | O_NOFOLLOW, 0);
     if (d->fd == -1) {
         usb_mtp_data_free(d);
         return NULL;
@@ -1035,7 +1040,7 @@ static MTPData *usb_mtp_get_partial_object(MTPState *s, MTPControl *c,
                                         c->argv[1], c->argv[2]);
 
     d = usb_mtp_data_alloc(c);
-    d->fd = open(o->path, O_RDONLY | O_CLOEXEC | O_BINARY | O_NOFOLLOW);
+    d->fd = g_open(o->path, O_RDONLY | O_CLOEXEC | O_BINARY | O_NOFOLLOW, 0);
     if (d->fd == -1) {
         usb_mtp_data_free(d);
         return NULL;
@@ -1208,14 +1213,14 @@ static int usb_mtp_deletefn(MTPState *s, MTPObject *o, uint32_t trans)
     }
 
     if (o->format == FMT_UNDEFINED_OBJECT) {
-        if (remove(o->path)) {
+        if (g_remove(o->path)) {
             ret |= DELETE_FAILURE;
         } else {
             usb_mtp_object_free(s, o);
             ret |= DELETE_SUCCESS;
         }
     } else if (o->format == FMT_ASSOCIATION) {
-        if (rmdir(o->path)) {
+        if (g_rmdir(o->path)) {
             ret |= DELETE_FAILURE;
         } else {
             usb_mtp_object_free(s, o);
@@ -1665,8 +1670,8 @@ static void usb_mtp_write_data(MTPState *s, uint32_t handle)
                 goto done;
             }
 
-            d->fd = open(path, O_CREAT | O_WRONLY | O_BINARY |
-                         O_CLOEXEC | O_NOFOLLOW, mask & 0666);
+            d->fd = g_open(path, O_CREAT | O_WRONLY | O_BINARY |
+                           O_CLOEXEC | O_NOFOLLOW, mask & 0666);
             if (d->fd == -1) {
                 ret = 1;
                 goto done;
@@ -2118,10 +2123,10 @@ static void usb_mtp_realize(USBDevice *dev, Error **errp)
         return;
     }
 
-    if (access(s->root, R_OK) != 0) {
+    if (g_access(s->root, R_OK) != 0) {
         error_setg(errp, "usb-mtp: rootdir does not exist/not readable");
         return;
-    } else if (!s->readonly && access(s->root, W_OK) != 0) {
+    } else if (!s->readonly && g_access(s->root, W_OK) != 0) {
         error_setg(errp, "usb-mtp: rootdir does not have write permissions");
         return;
     }
