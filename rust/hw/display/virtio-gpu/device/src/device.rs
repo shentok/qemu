@@ -240,6 +240,12 @@ pub struct VirtIOGPURust {
     req_state: BqlRefCell<[ReqState; MAX_SCANOUTS as usize]>,
     enabled_outputs: BqlCell<u32>,
 
+    /// Set once the guest has configured a scanout since the last reset.
+    ///
+    /// The virtio-vga wrapper uses this to switch between the GPU and the
+    /// VGA display callbacks, like `VirtIOGPUBase::enable` in C.
+    gpu_enabled: BqlCell<bool>,
+
     #[cfg(VIRGL)]
     gl_mode: BqlCell<bool>,
     #[cfg(VIRGL)]
@@ -292,6 +298,14 @@ unsafe extern "C" fn ui_info(opaque: *mut c_void, head: u32, info: *mut ui::Qemu
     dev.handle_ui_info(head, info);
 }
 
+unsafe extern "C" fn get_scanout_enabled(
+    obj: *mut qom::bindings::Object,
+    _errp: *mut *mut util::bindings::Error,
+) -> bool {
+    let dev = unsafe { &*(obj as *const VirtIOGPURust) };
+    dev.gpu_enabled.get()
+}
+
 qom_isa!(VirtIOGPURust: VirtIODevice, DeviceState, Object);
 
 unsafe impl ObjectType for VirtIOGPURust {
@@ -303,8 +317,7 @@ impl ObjectImpl for VirtIOGPURust {
     type ParentType = VirtIODevice;
 
     const INSTANCE_INIT: Option<unsafe fn(ParentInit<Self>)> = Some(Self::init);
-    const CLASS_INIT: fn(&mut Self::Class) =
-        <VirtIODevice as ObjectType>::Class::class_init::<Self>;
+    const CLASS_INIT: fn(&mut Self::Class) = Self::class_init;
 }
 
 impl DeviceImpl for VirtIOGPURust {}
@@ -321,6 +334,21 @@ impl VirtioDeviceImpl for VirtIOGPURust {
 }
 
 impl VirtIOGPURust {
+    fn class_init(klass: &mut <Self as ObjectType>::Class) {
+        <VirtIODevice as ObjectType>::Class::class_init::<Self>(klass);
+
+        // The virtio-vga wrapper switches between the GPU and the VGA
+        // display callbacks based on this property.
+        unsafe {
+            qom::bindings::object_class_property_add_bool(
+                klass as *mut <Self as ObjectType>::Class as *mut qom::bindings::ObjectClass,
+                c"scanout-enabled".as_ptr(),
+                Some(get_scanout_enabled),
+                None,
+            );
+        }
+    }
+
     unsafe fn init(mut this: ParentInit<Self>) {
         uninit_field_mut!(*this, resources).write(BqlRefCell::new(HashMap::new()));
         uninit_field_mut!(*this, scanouts)
@@ -331,6 +359,7 @@ impl VirtIOGPURust {
             [ReqState::default(); MAX_SCANOUTS as usize],
         ));
         uninit_field_mut!(*this, enabled_outputs).write(BqlCell::new(0));
+        uninit_field_mut!(*this, gpu_enabled).write(BqlCell::new(false));
 
         #[cfg(VIRGL)]
         {
@@ -443,6 +472,7 @@ impl VirtIOGPURust {
         #[cfg(VIRGL)]
         self.reset_gl();
         self.resources.borrow_mut().clear();
+        self.gpu_enabled.set(false);
 
         let mut config = self.config.get();
         config.events_read = 0;
@@ -921,6 +951,9 @@ impl VirtIOGPURust {
                 };
                 let offset = cmd.r.y as usize * stride + cmd.r.x as usize * BYTES_PER_PIXEL;
                 let data = unsafe { data.as_ptr().add(offset) as *mut u8 };
+                // From here on the guest uses the GPU display, like the C
+                // device setting `VirtIOGPUBase::enable`.
+                self.gpu_enabled.set(true);
                 let surface = unsafe {
                     ui::create_surface(
                         cmd.r.width as i32,
@@ -1617,6 +1650,9 @@ impl VirtIOGPURust {
         if cmd.scanout_id >= self.max_outputs {
             return gpu::VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID;
         }
+        // The C GL device marks the GPU display as active before looking at
+        // the resource, so mirror that here.
+        self.gpu_enabled.set(true);
         if cmd.resource_id == 0 {
             self.disable_scanout(cmd.scanout_id as usize);
             return gpu::VIRTIO_GPU_RESP_OK_NODATA;
