@@ -33,6 +33,14 @@ pub struct QemuUIInfo {
     pub refresh_rate: u32,
 }
 
+/// `QEMUGLParams` from `include/ui/console.h`.
+#[cfg(VIRGL)]
+#[repr(C)]
+pub struct QemuGLParams {
+    pub major_ver: c_int,
+    pub minor_ver: c_int,
+}
+
 /// `GraphicHwOps` from `include/ui/console.h`.
 #[repr(C)]
 pub struct GraphicHwOps {
@@ -62,6 +70,32 @@ unsafe extern "C" {
         data: *mut u8,
     ) -> *mut DisplaySurface;
     fn qemu_free_displaysurface(surface: *mut DisplaySurface);
+
+    #[cfg(VIRGL)]
+    fn qemu_console_resize(con: *mut QemuConsole, width: c_int, height: c_int);
+    #[cfg(VIRGL)]
+    fn qemu_console_gl_scanout_texture(
+        con: *mut QemuConsole,
+        backing_id: u32,
+        backing_y_0_top: bool,
+        backing_width: u32,
+        backing_height: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        d3d_tex2d: *mut c_void,
+    );
+    #[cfg(VIRGL)]
+    fn qemu_console_gl_update(con: *mut QemuConsole, x: u32, y: u32, width: u32, height: u32);
+    #[cfg(VIRGL)]
+    fn qemu_console_gl_scanout_disable(con: *mut QemuConsole);
+    #[cfg(VIRGL)]
+    fn qemu_console_gl_ctx_create(con: *mut QemuConsole, params: *mut QemuGLParams) -> *mut c_void;
+    #[cfg(VIRGL)]
+    fn qemu_console_gl_ctx_destroy(con: *mut QemuConsole, ctx: *mut c_void);
+    #[cfg(VIRGL)]
+    fn qemu_console_gl_ctx_make_current(con: *mut QemuConsole, ctx: *mut c_void) -> c_int;
 }
 
 /// Create the console for one scanout.
@@ -108,4 +142,71 @@ pub unsafe fn create_surface(
 /// Free a surface that was never handed to a console.
 pub unsafe fn free_surface(surface: *mut DisplaySurface) {
     unsafe { qemu_free_displaysurface(surface) };
+}
+
+/// Create a GL context on the console for virglrenderer.
+#[cfg(VIRGL)]
+pub unsafe fn gl_ctx_create(con: *mut QemuConsole, params: &mut QemuGLParams) -> *mut c_void {
+    unsafe { qemu_console_gl_ctx_create(con, params) }
+}
+
+/// Destroy a GL context created with [`gl_ctx_create`].
+#[cfg(VIRGL)]
+pub unsafe fn gl_ctx_destroy(con: *mut QemuConsole, ctx: *mut c_void) {
+    unsafe { qemu_console_gl_ctx_destroy(con, ctx) };
+}
+
+/// Make a GL context current, returning 0 on success.
+#[cfg(VIRGL)]
+pub unsafe fn gl_ctx_make_current(con: *mut QemuConsole, ctx: *mut c_void) -> i32 {
+    unsafe { qemu_console_gl_ctx_make_current(con, ctx) }
+}
+
+/// Resize the console's window.
+#[cfg(VIRGL)]
+pub unsafe fn resize(con: *mut QemuConsole, width: i32, height: i32) {
+    unsafe { qemu_console_resize(con, width, height) };
+}
+
+/// Show a host texture on the console's scanout.
+#[cfg(VIRGL)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn gl_scanout_texture(
+    con: *mut QemuConsole,
+    backing_id: u32,
+    backing_y_0_top: bool,
+    backing_width: u32,
+    backing_height: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    d3d_tex2d: *mut c_void,
+) {
+    unsafe {
+        qemu_console_gl_scanout_texture(
+            con,
+            backing_id,
+            backing_y_0_top,
+            backing_width,
+            backing_height,
+            x,
+            y,
+            width,
+            height,
+            d3d_tex2d,
+        )
+    };
+}
+
+/// Tell the display that the GL scanout changed.
+#[cfg(VIRGL)]
+pub unsafe fn gl_update(con: *mut QemuConsole, x: u32, y: u32, width: u32, height: u32) {
+    unsafe { qemu_console_gl_update(con, x, y, width, height) };
+}
+
+/// Stop showing the console's GL scanout.
+#[cfg(VIRGL)]
+pub unsafe fn gl_scanout_disable(con: *mut QemuConsole) {
+    unsafe { qemu_console_gl_scanout_disable(con) };
 }

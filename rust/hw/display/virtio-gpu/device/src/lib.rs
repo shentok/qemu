@@ -6,4 +6,7 @@ mod bindings;
 mod device;
 mod ui;
 
+#[cfg(VIRGL)]
+mod virgl;
+
 pub use device::*;

@@ -13,16 +13,24 @@ _virtio_gpu_device_bindings_inc_rs = rust.bindgen(
   kwargs: bindgen_kwargs,
 )
 
+_virtio_gpu_device_sources = [
+  'src/lib.rs',
+  'src/bindings.rs',
+  'src/device.rs',
+  'src/ui.rs',
+]
+_virtio_gpu_device_rust_args = []
+if virgl.found() and opengl.found()
+  _virtio_gpu_device_sources += 'src/virgl.rs'
+  _virtio_gpu_device_rust_args += ['--cfg', 'VIRGL']
+endif
+
 _libvirtio_gpu_device_rs = cargo_ws.package('virtio-gpu-device').library(
   structured_sources(
-    [
-      'src/lib.rs',
-      'src/bindings.rs',
-      'src/device.rs',
-      'src/ui.rs',
-    ],
+    _virtio_gpu_device_sources,
     {'.' : _virtio_gpu_device_bindings_inc_rs},
   ),
+  rust_args: _virtio_gpu_device_rust_args,
 )
 
 rust_devices_ss.add(when: 'CONFIG_X_VIRTIO_GPU_RUST', if_true: [declare_dependency(
