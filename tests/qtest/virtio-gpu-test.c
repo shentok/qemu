@@ -1,0 +1,415 @@
+/*
+ * QTest testcase for virtio-gpu
+ *
+ * Exercises the control queue protocol of the 2D and OpenGL virtio-gpu
+ * devices.  The same sequences run against the C and the Rust
+ * implementation, so they document the expected responses of both.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "libqos/libqos-pc.h"
+#include "libqos/virtio-pci.h"
+#include "libqos/virtio.h"
+#include "qemu/bswap.h"
+#include "standard-headers/linux/virtio_gpu.h"
+
+#define GPU_TIMEOUT_US  (10 * 1000 * 1000)
+#define GPU_RES_WIDTH   64
+#define GPU_RES_HEIGHT  64
+#define GPU_RES_SIZE    (GPU_RES_WIDTH * GPU_RES_HEIGHT * 4)
+
+typedef struct GPUTest {
+    QOSState *qs;
+    QVirtioPCIDevice *dev;
+    QVirtQueue *vq;
+} GPUTest;
+
+static void gpu_test_start(GPUTest *t, const char *device,
+                           const char *extra_args)
+{
+    QPCIAddress addr = { .devfn = QPCI_DEVFN(4, 0) };
+    uint64_t features;
+
+    t->qs = qtest_pc_boot("-vga none -device %s,addr=04.0 %s",
+                          device, extra_args);
+    t->dev = virtio_pci_new(t->qs->pcibus, &addr);
+    g_assert_nonnull(t->dev);
+
+    qvirtio_pci_device_enable(t->dev);
+    qvirtio_start_device(&t->dev->vdev);
+
+    features = qvirtio_get_features(&t->dev->vdev);
+    features &= ~(QVIRTIO_F_BAD_FEATURE |
+                  (1ULL << VIRTIO_RING_F_INDIRECT_DESC) |
+                  (1ULL << VIRTIO_RING_F_EVENT_IDX));
+    qvirtio_set_features(&t->dev->vdev, features);
+
+    t->vq = qvirtqueue_setup(&t->dev->vdev, &t->qs->alloc, 0);
+    qvirtio_set_driver_ok(&t->dev->vdev);
+}
+
+static void gpu_test_stop(GPUTest *t)
+{
+    qvirtio_pci_device_disable(t->dev);
+    g_free(t->dev->pdev);
+    g_free(t->dev);
+    qtest_shutdown(t->qs);
+}
+
+/*
+ * Send one command on the control queue and wait for its response.
+ * Returns the length the device wrote into the response buffer.
+ */
+static uint32_t gpu_cmd(GPUTest *t, const void *req, size_t req_len,
+                        void *resp, size_t resp_len)
+{
+    QTestState *qts = t->qs->qts;
+    uint64_t req_addr = guest_alloc(&t->qs->alloc, req_len);
+    uint64_t resp_addr = guest_alloc(&t->qs->alloc, resp_len);
+    uint32_t head, used_len = 0;
+
+    qtest_memwrite(qts, req_addr, req, req_len);
+    qtest_memset(qts, resp_addr, 0, resp_len);
+
+    head = qvirtqueue_add(qts, t->vq, req_addr, req_len, false, true);
+    qvirtqueue_add(qts, t->vq, resp_addr, resp_len, true, false);
+    qvirtqueue_kick(qts, &t->dev->vdev, t->vq, head);
+    qvirtio_wait_used_elem(qts, &t->dev->vdev, t->vq, head, &used_len,
+                           GPU_TIMEOUT_US);
+    qtest_memread(qts, resp_addr, resp, MIN(resp_len, used_len));
+
+    qvirtqueue_reset_pool(t->vq);
+    guest_free(&t->qs->alloc, req_addr);
+    guest_free(&t->qs->alloc, resp_addr);
+
+    return used_len;
+}
+
+static void gpu_cmd_nodata(GPUTest *t, void *req, size_t req_len,
+                           uint32_t expected)
+{
+    struct virtio_gpu_ctrl_hdr resp;
+
+    gpu_cmd(t, req, req_len, &resp, sizeof(resp));
+    g_assert_cmphex(le32_to_cpu(resp.type), ==, expected);
+}
+
+static void gpu_req_init(struct virtio_gpu_ctrl_hdr *hdr, uint32_t type)
+{
+    memset(hdr, 0, sizeof(*hdr));
+    hdr->type = cpu_to_le32(type);
+}
+
+static void run_2d(GPUTest *t)
+{
+    struct virtio_gpu_ctrl_hdr req;
+    struct virtio_gpu_resp_display_info info;
+    struct virtio_gpu_cmd_get_edid edid_req;
+    struct virtio_gpu_resp_edid edid;
+    struct virtio_gpu_resource_create_2d c2d;
+    struct {
+        struct virtio_gpu_resource_attach_backing att;
+        struct virtio_gpu_mem_entry entry;
+    } att;
+    struct virtio_gpu_transfer_to_host_2d t2d;
+    struct virtio_gpu_set_scanout ss;
+    struct virtio_gpu_resource_flush flush;
+    struct virtio_gpu_resource_unref unref;
+    uint64_t backing;
+    uint32_t len;
+
+    /* One scanout with the default 1280x800 resolution. */
+    g_assert_cmpuint(qvirtio_config_readl(&t->dev->vdev,
+                                          offsetof(struct virtio_gpu_config,
+                                                   num_scanouts)), ==, 1);
+
+    gpu_req_init(&req, VIRTIO_GPU_CMD_GET_DISPLAY_INFO);
+    len = gpu_cmd(t, &req, sizeof(req), &info, sizeof(info));
+    g_assert_cmphex(le32_to_cpu(info.hdr.type), ==,
+                    VIRTIO_GPU_RESP_OK_DISPLAY_INFO);
+    g_assert_cmpuint(len, ==, sizeof(info));
+    g_assert_cmpuint(le32_to_cpu(info.pmodes[0].enabled), ==, 1);
+    g_assert_cmpuint(le32_to_cpu(info.pmodes[0].r.width), ==, 1280);
+    g_assert_cmpuint(le32_to_cpu(info.pmodes[0].r.height), ==, 800);
+
+    memset(&edid_req, 0, sizeof(edid_req));
+    gpu_req_init(&edid_req.hdr, VIRTIO_GPU_CMD_GET_EDID);
+    len = gpu_cmd(t, &edid_req, sizeof(edid_req), &edid, sizeof(edid));
+    g_assert_cmphex(le32_to_cpu(edid.hdr.type), ==, VIRTIO_GPU_RESP_OK_EDID);
+    g_assert_cmpuint(len, ==, sizeof(edid));
+    g_assert_cmpuint(le32_to_cpu(edid.size), >, 0);
+    g_assert_cmpuint(le32_to_cpu(edid.size), <=, sizeof(edid.edid));
+
+    /* Asking for an EDID of a scanout that does not exist must fail. */
+    edid_req.scanout = cpu_to_le32(VIRTIO_GPU_MAX_SCANOUTS);
+    gpu_cmd_nodata(t, &edid_req, sizeof(edid_req),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+
+    memset(&c2d, 0, sizeof(c2d));
+    gpu_req_init(&c2d.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c2d.resource_id = cpu_to_le32(1);
+    c2d.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    c2d.width = cpu_to_le32(GPU_RES_WIDTH);
+    c2d.height = cpu_to_le32(GPU_RES_HEIGHT);
+    gpu_cmd_nodata(t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Duplicate ids, id 0 and unknown formats are rejected. */
+    gpu_cmd_nodata(t, &c2d, sizeof(c2d),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    c2d.resource_id = cpu_to_le32(0);
+    gpu_cmd_nodata(t, &c2d, sizeof(c2d),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    c2d.resource_id = cpu_to_le32(2);
+    c2d.format = cpu_to_le32(0);
+    gpu_cmd_nodata(t, &c2d, sizeof(c2d),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+
+    backing = guest_alloc(&t->qs->alloc, GPU_RES_SIZE);
+    memset(&att, 0, sizeof(att));
+    gpu_req_init(&att.att.hdr, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
+    att.att.resource_id = cpu_to_le32(1);
+    att.att.nr_entries = cpu_to_le32(1);
+    att.entry.addr = cpu_to_le64(backing);
+    att.entry.length = cpu_to_le32(GPU_RES_SIZE);
+    gpu_cmd_nodata(t, &att, sizeof(att), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Backing for a resource that does not exist. */
+    att.att.resource_id = cpu_to_le32(99);
+    gpu_cmd_nodata(t, &att, sizeof(att),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+    att.att.resource_id = cpu_to_le32(1);
+
+    memset(&t2d, 0, sizeof(t2d));
+    gpu_req_init(&t2d.hdr, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    t2d.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    t2d.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    t2d.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &t2d, sizeof(t2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    t2d.resource_id = cpu_to_le32(99);
+    gpu_cmd_nodata(t, &t2d, sizeof(t2d),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+    t2d.resource_id = cpu_to_le32(1);
+
+    memset(&ss, 0, sizeof(ss));
+    gpu_req_init(&ss.hdr, VIRTIO_GPU_CMD_SET_SCANOUT);
+    ss.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ss.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ss.scanout_id = cpu_to_le32(0);
+    ss.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Illegal scanout ids, unknown resources and tiny rectangles fail. */
+    ss.scanout_id = cpu_to_le32(VIRTIO_GPU_MAX_SCANOUTS);
+    gpu_cmd_nodata(t, &ss, sizeof(ss),
+                   VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
+    ss.scanout_id = cpu_to_le32(0);
+
+    ss.resource_id = cpu_to_le32(99);
+    gpu_cmd_nodata(t, &ss, sizeof(ss),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+    ss.resource_id = cpu_to_le32(1);
+
+    ss.r.width = cpu_to_le32(8);
+    gpu_cmd_nodata(t, &ss, sizeof(ss),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+    ss.r.width = cpu_to_le32(GPU_RES_WIDTH);
+
+    memset(&flush, 0, sizeof(flush));
+    gpu_req_init(&flush.hdr, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    flush.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    flush.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    flush.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &flush, sizeof(flush), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Switching the scanout off keeps working. */
+    ss.resource_id = cpu_to_le32(0);
+    gpu_cmd_nodata(t, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&unref, 0, sizeof(unref));
+    gpu_req_init(&unref.hdr, VIRTIO_GPU_CMD_RESOURCE_UNREF);
+    unref.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* The resource is gone now. */
+    gpu_cmd_nodata(t, &unref, sizeof(unref),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    guest_free(&t->qs->alloc, backing);
+}
+
+static void test_2d_pci(void)
+{
+    GPUTest t;
+
+    gpu_test_start(&t, "virtio-gpu-pci", "");
+    run_2d(&t);
+    gpu_test_stop(&t);
+}
+
+static void test_2d_vga(void)
+{
+    GPUTest t;
+
+    if (!qtest_has_device("virtio-vga")) {
+        g_test_skip("virtio-vga is not available");
+        return;
+    }
+
+    gpu_test_start(&t, "virtio-vga", "");
+    run_2d(&t);
+    gpu_test_stop(&t);
+}
+
+static void test_gl(void)
+{
+    GPUTest t;
+    struct virtio_gpu_ctrl_hdr req;
+    struct virtio_gpu_get_capset_info gci;
+    struct virtio_gpu_resp_capset_info rci;
+    struct virtio_gpu_get_capset gc;
+    struct virtio_gpu_ctx_create cc;
+    struct virtio_gpu_resource_create_3d c3d;
+    struct {
+        struct virtio_gpu_resource_attach_backing att;
+        struct virtio_gpu_mem_entry entry;
+    } att;
+    struct virtio_gpu_ctx_resource ctx_res;
+    struct {
+        struct virtio_gpu_cmd_submit submit;
+        uint32_t cmd;
+    } submit;
+    struct virtio_gpu_transfer_host_3d t3d;
+    struct virtio_gpu_set_scanout ss;
+    struct virtio_gpu_resource_unref unref;
+    struct virtio_gpu_ctrl_hdr *caps;
+    uint64_t backing;
+    uint32_t capset_size, len;
+
+    if (!qtest_has_device("virtio-gpu-gl-pci")) {
+        g_test_skip("virtio-gpu-gl-pci is not available");
+        return;
+    }
+
+    gpu_test_start(&t, "virtio-gpu-gl-pci", "-display egl-headless");
+
+    g_assert_cmpuint(qvirtio_config_readl(&t.dev->vdev,
+                                          offsetof(struct virtio_gpu_config,
+                                                   num_capsets)), >, 0);
+
+    memset(&gci, 0, sizeof(gci));
+    gpu_req_init(&gci.hdr, VIRTIO_GPU_CMD_GET_CAPSET_INFO);
+    len = gpu_cmd(&t, &gci, sizeof(gci), &rci, sizeof(rci));
+    g_assert_cmphex(le32_to_cpu(rci.hdr.type), ==,
+                    VIRTIO_GPU_RESP_OK_CAPSET_INFO);
+    g_assert_cmpuint(len, ==, sizeof(rci));
+    g_assert_cmpuint(le32_to_cpu(rci.capset_id), ==, VIRTIO_GPU_CAPSET_VIRGL);
+    g_assert_cmpuint(le32_to_cpu(rci.capset_max_version), >, 0);
+    g_assert_cmpuint(le32_to_cpu(rci.capset_max_size), >, 0);
+
+    /* The capset blob is the response header followed by the data. */
+    capset_size = le32_to_cpu(rci.capset_max_size);
+    caps = g_malloc0(sizeof(*caps) + capset_size);
+    memset(&gc, 0, sizeof(gc));
+    gpu_req_init(&gc.hdr, VIRTIO_GPU_CMD_GET_CAPSET);
+    gc.capset_id = cpu_to_le32(VIRTIO_GPU_CAPSET_VIRGL);
+    len = gpu_cmd(&t, &gc, sizeof(gc), caps, sizeof(*caps) + capset_size);
+    g_assert_cmphex(le32_to_cpu(caps->type), ==, VIRTIO_GPU_RESP_OK_CAPSET);
+    g_assert_cmpuint(len, ==, sizeof(*caps) + capset_size);
+    g_free(caps);
+
+    memset(&cc, 0, sizeof(cc));
+    gpu_req_init(&cc.hdr, VIRTIO_GPU_CMD_CTX_CREATE);
+    cc.hdr.ctx_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &cc, sizeof(cc), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&c3d, 0, sizeof(c3d));
+    gpu_req_init(&c3d.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D);
+    c3d.resource_id = cpu_to_le32(1);
+    c3d.target = cpu_to_le32(2);       /* PIPE_TEXTURE_2D */
+    c3d.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    c3d.bind = cpu_to_le32(1 << 1);    /* VIRGL_BIND_RENDER_TARGET */
+    c3d.width = cpu_to_le32(GPU_RES_WIDTH);
+    c3d.height = cpu_to_le32(GPU_RES_HEIGHT);
+    c3d.depth = cpu_to_le32(1);
+    c3d.array_size = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &c3d, sizeof(c3d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    backing = guest_alloc(&t.qs->alloc, GPU_RES_SIZE);
+    memset(&att, 0, sizeof(att));
+    gpu_req_init(&att.att.hdr, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
+    att.att.resource_id = cpu_to_le32(1);
+    att.att.nr_entries = cpu_to_le32(1);
+    att.entry.addr = cpu_to_le64(backing);
+    att.entry.length = cpu_to_le32(GPU_RES_SIZE);
+    gpu_cmd_nodata(&t, &att, sizeof(att), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&ctx_res, 0, sizeof(ctx_res));
+    gpu_req_init(&ctx_res.hdr, VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE);
+    ctx_res.hdr.ctx_id = cpu_to_le32(1);
+    ctx_res.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &ctx_res, sizeof(ctx_res), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Submit a single NOP to the context. */
+    memset(&submit, 0, sizeof(submit));
+    gpu_req_init(&submit.submit.hdr, VIRTIO_GPU_CMD_SUBMIT_3D);
+    submit.submit.hdr.ctx_id = cpu_to_le32(1);
+    submit.submit.size = cpu_to_le32(sizeof(submit.cmd));
+    gpu_cmd_nodata(&t, &submit, sizeof(submit), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&t3d, 0, sizeof(t3d));
+    gpu_req_init(&t3d.hdr, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D);
+    t3d.hdr.ctx_id = cpu_to_le32(1);
+    t3d.box.w = cpu_to_le32(GPU_RES_WIDTH);
+    t3d.box.h = cpu_to_le32(GPU_RES_HEIGHT);
+    t3d.box.d = cpu_to_le32(1);
+    t3d.stride = cpu_to_le32(GPU_RES_WIDTH * 4);
+    t3d.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &t3d, sizeof(t3d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    t3d.hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D);
+    gpu_cmd_nodata(&t, &t3d, sizeof(t3d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&ss, 0, sizeof(ss));
+    gpu_req_init(&ss.hdr, VIRTIO_GPU_CMD_SET_SCANOUT);
+    ss.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ss.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ss.scanout_id = cpu_to_le32(0);
+    ss.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
+
+    ss.resource_id = cpu_to_le32(0);
+    gpu_cmd_nodata(&t, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
+
+    gpu_req_init(&ctx_res.hdr, VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE);
+    ctx_res.hdr.ctx_id = cpu_to_le32(1);
+    ctx_res.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &ctx_res, sizeof(ctx_res), VIRTIO_GPU_RESP_OK_NODATA);
+
+    gpu_req_init(&req, VIRTIO_GPU_CMD_CTX_DESTROY);
+    req.ctx_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &req, sizeof(req), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&unref, 0, sizeof(unref));
+    gpu_req_init(&unref.hdr, VIRTIO_GPU_CMD_RESOURCE_UNREF);
+    unref.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    guest_free(&t.qs->alloc, backing);
+    gpu_test_stop(&t);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+
+    qtest_add_func("/virtio-gpu/pci/2d", test_2d_pci);
+    qtest_add_func("/virtio-gpu/vga/2d", test_2d_vga);
+    qtest_add_func("/virtio-gpu/pci/gl", test_gl);
+
+    return g_test_run();
+}
