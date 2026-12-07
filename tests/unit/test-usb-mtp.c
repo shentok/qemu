@@ -97,12 +97,11 @@ void qdev_simple_device_unplug_cb(const HotplugHandler *hotplug_dev,
 static void mtp_test_setup(MTPTest *t, const char *name, const void *content,
                            size_t content_len)
 {
-    char tmpl[] = "/tmp/qemu-usb-mtp-XXXXXX";
     g_autofree char *path = NULL;
     g_autoptr(GError) err = NULL;
 
-    t->dir = g_strdup(g_mkdtemp(tmpl));
-    g_assert_nonnull(t->dir);
+    t->dir = g_dir_make_tmp("qemu-usb-mtp-XXXXXX", &err);
+    g_assert_no_error(err);
     path = g_build_filename(t->dir, name, NULL);
     g_assert_true(g_file_set_contents(path, content, content_len, &err));
     g_assert_no_error(err);
