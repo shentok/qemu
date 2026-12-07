@@ -1709,7 +1709,7 @@ close:
         close(d->fd);
         d->fd = -1;
     }
-    g_free(s->dataset.filename);
+    g_clear_pointer(&s->dataset.filename, g_free);
     s->dataset.size = 0;
     g_free(path);
     s->write_pending = false;
@@ -1740,7 +1740,14 @@ static void usb_mtp_write_metadata(MTPState *s)
      */
     filename_chars /= 2;
 
-    assert(!s->write_pending);
+    if (s->write_pending) {
+        /*
+         * The initiator sent a new SendObjectInfo without a SendObject
+         * for the previous one: discard the previous object info.
+         */
+        g_clear_pointer(&s->dataset.filename, g_free);
+        s->write_pending = false;
+    }
     assert(p != NULL);
 
     filename = g_utf16_to_utf8((const gunichar2 *)dataset->filename,

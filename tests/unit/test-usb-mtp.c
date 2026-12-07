@@ -429,6 +429,30 @@ static void test_send_object_short_tail(void)
 }
 
 /*
+ * An initiator may abandon an object info and send a new one without a
+ * SendObject in between; the new one replaces the old one.
+ */
+static void test_send_object_info_twice(void)
+{
+    g_autofree char *stale = NULL;
+    MTPTest t;
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+
+    send_object_info(&t, "first.txt", 5);
+    send_object_info(&t, "second.txt", 5);
+    send_object(&t, "hello");
+    assert_file(&t, "second.txt", "hello");
+
+    stale = g_build_filename(t.dir, "first.txt", NULL);
+    g_assert_false(g_file_test(stale, G_FILE_TEST_EXISTS));
+
+    mtp_test_teardown(&t);
+}
+
+/*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
  * same fake machine that test-qdev.c uses.
@@ -471,6 +495,8 @@ int main(int argc, char **argv)
     g_test_add_func("/usb-mtp/data-in/no-zlp", test_object_info_no_zlp);
     g_test_add_func("/usb-mtp/data-out/short-tail",
                     test_send_object_short_tail);
+    g_test_add_func("/usb-mtp/data-out/object-info-twice",
+                    test_send_object_info_twice);
 
     return g_test_run();
 }
