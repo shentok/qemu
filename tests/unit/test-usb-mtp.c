@@ -484,6 +484,31 @@ static void test_send_object_info_twice(void)
 }
 
 /*
+ * A new file whose name is a prefix of an existing one ("existing" next to
+ * "existing.txt") must become an object of its own.
+ */
+static void test_send_object_prefix_name(void)
+{
+    uint32_t existing, handle;
+    MTPTest t;
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+
+    existing = get_single_handle(&t);
+    handle = send_object_info(&t, "existing", 5);
+    g_assert_cmpuint(handle, !=, existing);
+    send_object(&t, "hello");
+    assert_file(&t, "existing", "hello");
+    assert_file(&t, "existing.txt", "x");
+    assert_object_name(&t, handle, "existing");
+    assert_object_name(&t, existing, "existing.txt");
+
+    mtp_test_teardown(&t);
+}
+
+/*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
  * same fake machine that test-qdev.c uses.
@@ -528,6 +553,8 @@ int main(int argc, char **argv)
                     test_send_object_short_tail);
     g_test_add_func("/usb-mtp/data-out/object-info-twice",
                     test_send_object_info_twice);
+    g_test_add_func("/usb-mtp/data-out/prefix-name",
+                    test_send_object_prefix_name);
 
     return g_test_run();
 }

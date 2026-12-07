@@ -508,7 +508,7 @@ static MTPObject *usb_mtp_object_lookup_name(MTPObject *parent,
     }
 
     QLIST_FOREACH(iter, &parent->children, list) {
-        if (strncmp(iter->name, name, len) == 0) {
+        if (strncmp(iter->name, name, len) == 0 && iter->name[len] == '\0') {
             return iter;
         }
     }
