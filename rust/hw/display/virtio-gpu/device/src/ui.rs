@@ -21,6 +21,26 @@ pub struct DisplaySurface {
     _private: [u8; 0],
 }
 
+/// `QEMUCursor` from `include/ui/console.h`.
+///
+/// The pixel data is a flexible array member that follows the header.
+#[repr(C)]
+pub struct QEMUCursor {
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: c_int,
+    pub hot_y: c_int,
+    pub refcount: c_int,
+    pub data: [u32; 0],
+}
+
+impl QEMUCursor {
+    /// The cursor's RGBA pixel data, which follows the header.
+    pub fn data_ptr(&mut self) -> *mut u32 {
+        self.data.as_mut_ptr()
+    }
+}
+
 /// `QemuUIInfo` from `include/ui/console.h`.
 #[repr(C)]
 pub struct QemuUIInfo {
@@ -70,6 +90,10 @@ unsafe extern "C" {
         data: *mut u8,
     ) -> *mut DisplaySurface;
     fn qemu_free_displaysurface(surface: *mut DisplaySurface);
+    fn cursor_alloc(width: u16, height: u16) -> *mut QEMUCursor;
+    fn cursor_unref(cursor: *mut QEMUCursor);
+    fn qemu_console_set_cursor(con: *mut QemuConsole, cursor: *mut QEMUCursor);
+    fn qemu_console_set_mouse(con: *mut QemuConsole, x: c_int, y: c_int, on: bool);
 
     #[cfg(VIRGL)]
     fn qemu_console_resize(con: *mut QemuConsole, width: c_int, height: c_int);
@@ -142,6 +166,28 @@ pub unsafe fn create_surface(
 /// Free a surface that was never handed to a console.
 pub unsafe fn free_surface(surface: *mut DisplaySurface) {
     unsafe { qemu_free_displaysurface(surface) };
+}
+
+/// Allocate a cursor with uninitialized pixel data.
+pub unsafe fn alloc_cursor(width: u16, height: u16) -> *mut QEMUCursor {
+    unsafe { cursor_alloc(width, height) }
+}
+
+/// Drop a reference to a cursor.
+pub unsafe fn unref_cursor(cursor: *mut QEMUCursor) {
+    unsafe { cursor_unref(cursor) };
+}
+
+/// Show `cursor` on the console's scanout.
+///
+/// The console takes its own reference to the cursor.
+pub unsafe fn set_cursor(con: *mut QemuConsole, cursor: *mut QEMUCursor) {
+    unsafe { qemu_console_set_cursor(con, cursor) };
+}
+
+/// Show or hide the mouse pointer at `x`/`y`.
+pub unsafe fn set_mouse(con: *mut QemuConsole, x: c_int, y: c_int, on: bool) {
+    unsafe { qemu_console_set_mouse(con, x, y, on) };
 }
 
 /// Create a GL context on the console for virglrenderer.

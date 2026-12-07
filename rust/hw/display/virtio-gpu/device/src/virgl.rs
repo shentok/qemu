@@ -159,6 +159,24 @@ unsafe extern "C" {
 
     pub fn virgl_renderer_get_cap_set(set: u32, max_ver: *mut u32, max_size: *mut u32);
     pub fn virgl_renderer_fill_caps(set: u32, version: u32, caps: *mut c_void);
+
+    pub fn virgl_renderer_get_cursor_data(
+        resource_id: u32,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> *mut c_void;
+
+    fn free(ptr: *mut c_void);
+}
+
+/// Free cursor data returned by `virgl_renderer_get_cursor_data()`.
+///
+/// # Safety
+///
+/// `data` must be null or a pointer returned by
+/// `virgl_renderer_get_cursor_data()`.
+pub unsafe fn free_cursor_data(data: *mut c_void) {
+    unsafe { free(data) };
 }
 
 /// Query the maximum version and size of a capability set.

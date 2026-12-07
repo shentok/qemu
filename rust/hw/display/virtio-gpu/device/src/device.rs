@@ -16,7 +16,7 @@
 use std::{
     cmp::min,
     collections::HashMap,
-    ffi::{c_void, CStr},
+    ffi::{c_int, c_void, CStr},
     mem::size_of,
     ptr,
 };
@@ -32,7 +32,7 @@ use virtio::{
 use virtio_gpu::{mapping, sys as vgpu};
 
 #[cfg(VIRGL)]
-use std::{ffi::c_int, pin::Pin, ptr::NonNull};
+use std::{pin::Pin, ptr::NonNull};
 #[cfg(VIRGL)]
 use util::prelude::*;
 
@@ -51,6 +51,10 @@ const DEVICE_ID: u16 = 16;
 
 const CONTROL_QUEUE_SIZE: i32 = 64;
 const CURSOR_QUEUE_SIZE: i32 = 16;
+
+/// The cursor size used by the virtio-gpu protocol.
+const CURSOR_WIDTH: u16 = 64;
+const CURSOR_HEIGHT: u16 = 64;
 
 const MAX_SCANOUTS: u32 = 16;
 
@@ -246,6 +250,11 @@ pub struct VirtIOGPURust {
     /// VGA display callbacks, like `VirtIOGPUBase::enable` in C.
     gpu_enabled: BqlCell<bool>,
 
+    /// The cursor shown on each scanout, allocated on demand.
+    cursors: BqlCell<[*mut ui::QEMUCursor; MAX_SCANOUTS as usize]>,
+    /// The cursor position and hot spot last set by the guest.
+    cursor_state: BqlRefCell<[gpu::virtio_gpu_update_cursor; MAX_SCANOUTS as usize]>,
+
     #[cfg(VIRGL)]
     gl_mode: BqlCell<bool>,
     #[cfg(VIRGL)]
@@ -360,6 +369,11 @@ impl VirtIOGPURust {
         ));
         uninit_field_mut!(*this, enabled_outputs).write(BqlCell::new(0));
         uninit_field_mut!(*this, gpu_enabled).write(BqlCell::new(false));
+        uninit_field_mut!(*this, cursors)
+            .write(BqlCell::new([ptr::null_mut(); MAX_SCANOUTS as usize]));
+        uninit_field_mut!(*this, cursor_state).write(BqlRefCell::new(
+            [gpu::virtio_gpu_update_cursor::default(); MAX_SCANOUTS as usize],
+        ));
 
         #[cfg(VIRGL)]
         {
@@ -460,6 +474,15 @@ impl VirtIOGPURust {
             }
         }
         self.consoles.set(consoles);
+
+        let mut cursors = self.cursors.get();
+        for cursor in cursors.iter_mut() {
+            if !cursor.is_null() {
+                unsafe { ui::unref_cursor(*cursor) };
+                *cursor = ptr::null_mut();
+            }
+        }
+        self.cursors.set(cursors);
 
         self.resources.borrow_mut().clear();
         self.virtio_del_queue(0);
@@ -1026,6 +1049,105 @@ impl VirtIOGPURust {
     ) -> u32 {
         let resp = self.response_header(cmd, resp_type);
         unsafe { self.respond(elem, &resp) }
+    }
+
+    /// Update the cursor of one scanout, as requested by the cursor queue.
+    fn update_cursor(&self, cmd: &gpu::virtio_gpu_update_cursor) {
+        if cmd.pos.scanout_id >= self.max_outputs {
+            return;
+        }
+        let scanout_id = cmd.pos.scanout_id as usize;
+        let con = self.consoles.get()[scanout_id];
+        if con.is_null() {
+            return;
+        }
+
+        if cmd.hdr.type_ != gpu::VIRTIO_GPU_CMD_MOVE_CURSOR {
+            let mut cursors = self.cursors.get();
+            let mut cursor = cursors[scanout_id];
+            if cursor.is_null() {
+                cursor = unsafe { ui::alloc_cursor(CURSOR_WIDTH, CURSOR_HEIGHT) };
+                cursors[scanout_id] = cursor;
+                self.cursors.set(cursors);
+            }
+            if cursor.is_null() {
+                return;
+            }
+
+            unsafe {
+                (*cursor).hot_x = cmd.hot_x as c_int;
+                (*cursor).hot_y = cmd.hot_y as c_int;
+            }
+            if cmd.resource_id > 0 {
+                self.update_cursor_data(scanout_id, cmd.resource_id);
+            }
+            unsafe { ui::set_cursor(con, cursor) };
+
+            self.cursor_state.borrow_mut()[scanout_id] = *cmd;
+        } else {
+            let mut state = self.cursor_state.borrow_mut();
+            state[scanout_id].pos.x = cmd.pos.x;
+            state[scanout_id].pos.y = cmd.pos.y;
+        }
+
+        unsafe {
+            ui::set_mouse(
+                con,
+                cmd.pos.x as c_int,
+                cmd.pos.y as c_int,
+                cmd.resource_id != 0,
+            )
+        };
+    }
+
+    /// Copy the cursor image of `resource_id` into the scanout's cursor.
+    fn update_cursor_data(&self, scanout_id: usize, resource_id: u32) {
+        let resources = self.resources.borrow();
+        let Some(res) = resources.get(&resource_id) else {
+            return;
+        };
+
+        match &res.backing {
+            Backing::Pixman { data, .. } => {
+                if res.width != u32::from(CURSOR_WIDTH)
+                    || res.height != u32::from(CURSOR_HEIGHT)
+                    || data.len() < usize::from(CURSOR_WIDTH) * usize::from(CURSOR_HEIGHT) * 4
+                {
+                    return;
+                }
+                self.copy_cursor_data(scanout_id, data.as_ptr().cast());
+            }
+            Backing::Virgl => {
+                #[cfg(VIRGL)]
+                {
+                    if !self.gl_mode.get() || !self.virgl_inited.get() {
+                        return;
+                    }
+                    let mut width = 0;
+                    let mut height = 0;
+                    let data = unsafe {
+                        virgl::virgl_renderer_get_cursor_data(resource_id, &mut width, &mut height)
+                    };
+                    if data.is_null() {
+                        return;
+                    }
+                    if width == u32::from(CURSOR_WIDTH) && height == u32::from(CURSOR_HEIGHT) {
+                        self.copy_cursor_data(scanout_id, data.cast());
+                    }
+                    unsafe { virgl::free_cursor_data(data) };
+                }
+            }
+        }
+    }
+
+    /// Copy one cursor image into the scanout's cursor.
+    fn copy_cursor_data(&self, scanout_id: usize, data: *const u32) {
+        let cursor = self.cursors.get()[scanout_id];
+        if cursor.is_null() {
+            return;
+        }
+        let len = usize::from(CURSOR_WIDTH) * usize::from(CURSOR_HEIGHT);
+        unsafe { ptr::copy_nonoverlapping(data, (*cursor).data_ptr(), len) };
     }
 }
 
@@ -2061,11 +2183,17 @@ unsafe extern "C" fn handle_control(vdev: *mut sys::VirtIODevice, vq: *mut VirtQ
 }
 
 unsafe extern "C" fn handle_cursor(vdev: *mut sys::VirtIODevice, vq: *mut VirtQueue) {
+    let dev = unsafe { &*vdev.cast::<VirtIOGPURust>() };
+
     loop {
         let elem = unsafe { sys::virtqueue_pop(vq, size_of::<VirtQueueElement>()) }
             .cast::<VirtQueueElement>();
         if elem.is_null() {
             break;
+        }
+
+        if let Some(cmd) = unsafe { read_cmd::<gpu::virtio_gpu_update_cursor>(elem) } {
+            dev.update_cursor(&cmd);
         }
 
         unsafe {
