@@ -104,6 +104,7 @@ static void mtp_test_setup(MTPTest *t, const char *name, const void *content,
 {
     g_autofree char *path = NULL;
     g_autoptr(GError) err = NULL;
+    USBPacket p;
 
     t->dir = g_dir_make_tmp("qemu-usb-mtp-XXXXXX", &err);
     g_assert_no_error(err);
@@ -122,6 +123,14 @@ static void mtp_test_setup(MTPTest *t, const char *name, const void *content,
     qdev_prop_set_bit(DEVICE(t->dev), "readonly", false);
     usb_realize_and_unref(t->dev, &t->bus, &error_abort);
     usb_device_reset(t->dev);
+
+    /* Configure the device like a host does, this sets up the endpoints. */
+    usb_packet_init(&p);
+    usb_device_handle_control(t->dev, &p,
+                              DeviceOutRequest | USB_REQ_SET_CONFIGURATION,
+                              1, 0, 0, NULL);
+    g_assert_cmpint(p.status, ==, USB_RET_SUCCESS);
+    usb_packet_cleanup(&p);
     t->trans = 1;
 }
 
