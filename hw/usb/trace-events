@@ -305,6 +305,7 @@ usb_mtp_data_in(int dev, uint32_t trans, uint32_t len) "dev %d, trans 0x%x, len 
 usb_mtp_xfer(int dev, uint32_t ep, uint32_t dlen, uint32_t plen) "dev %d, ep %d, %d/%d"
 usb_mtp_nak(int dev, uint32_t ep) "dev %d, ep %d"
 usb_mtp_stall(int dev, const char *reason) "dev %d, reason: %s"
+usb_mtp_drop_response(int dev, uint32_t trans) "dev %d, trans 0x%x"
 usb_mtp_op_get_device_info(int dev) "dev %d"
 usb_mtp_op_open_session(int dev) "dev %d"
 usb_mtp_op_close_session(int dev) "dev %d"

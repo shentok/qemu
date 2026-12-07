@@ -2057,6 +2057,17 @@ static void usb_mtp_handle_data(USBDevice *dev, USBPacket *p)
         }
         switch (container_type) {
         case TYPE_COMMAND:
+            if (s->result && !s->data_in && !s->data_out) {
+                /*
+                 * The initiator did not read the response of the previous
+                 * transaction, e.g. because its data phase failed.  A new
+                 * command starts a new transaction, so drop the stale
+                 * response instead of stalling every command from now on.
+                 */
+                trace_usb_mtp_drop_response(s->dev.addr, s->result->trans);
+                g_free(s->result);
+                s->result = NULL;
+            }
             if (s->data_in || s->data_out || s->result) {
                 trace_usb_mtp_stall(s->dev.addr, "transaction inflight");
                 p->status = USB_RET_STALL;

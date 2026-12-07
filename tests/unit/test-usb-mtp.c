@@ -595,6 +595,37 @@ static void test_send_object_info_zlp(void)
     mtp_test_teardown(&t);
 }
 
+static void test_unread_response(void)
+{
+    MTPTest t;
+    uint32_t params[2] = { QEMU_STORAGE_ID, 0xffffffff };
+    uint8_t info[52 + 1 + 6 * 2 + 3] = { 0 };
+    const char *name = "x.txt";
+    int i;
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+    get_single_handle(&t);
+
+    /* SendObjectInfo without reading its response. */
+    stl_le_p(info + 0, QEMU_STORAGE_ID);
+    stw_le_p(info + 4, FMT_UNDEFINED_OBJECT);
+    stl_le_p(info + 8, 5);
+    info[52] = strlen(name) + 1;
+    for (i = 0; name[i]; i++) {
+        stw_le_p(info + 53 + i * 2, name[i]);
+    }
+    send_command(&t, CMD_SEND_OBJECT_INFO, ARRAY_SIZE(params), params);
+    send_data(&t, CMD_SEND_OBJECT_INFO, info, sizeof(info));
+
+    /* The next transaction must not be stalled. */
+    send_object(&t, "hello");
+    assert_file(&t, name, "hello");
+
+    mtp_test_teardown(&t);
+}
+
 /*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
@@ -645,6 +676,7 @@ int main(int argc, char **argv)
     g_test_add_func("/usb-mtp/data-out/utf8-name",
                     test_send_object_utf8_name);
     g_test_add_func("/usb-mtp/data-out/zlp", test_send_object_info_zlp);
+    g_test_add_func("/usb-mtp/unread-response", test_unread_response);
     g_test_add_func("/usb-mtp/data-out/object-info-reset",
                     test_send_object_info_reset);
 
