@@ -1131,6 +1131,11 @@ void qemu_graphic_console_set_hwops(QemuConsole *con,
     con->hw = opaque;
 }
 
+const GraphicHwOps *qemu_graphic_console_get_hwops(QemuConsole *con)
+{
+    return con->hw_ops;
+}
+
 QemuConsole *qemu_graphic_console_create(DeviceState *dev, uint32_t head,
                                          const GraphicHwOps *hw_ops,
                                          void *opaque)

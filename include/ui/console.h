@@ -350,6 +350,7 @@ QemuConsole *qemu_graphic_console_create(DeviceState *dev, uint32_t head,
 void qemu_graphic_console_set_hwops(QemuConsole *con,
                                     const GraphicHwOps *hw_ops,
                                     void *opaque);
+const GraphicHwOps *qemu_graphic_console_get_hwops(QemuConsole *con);
 void qemu_graphic_console_close(QemuConsole *con);
 
 void qemu_console_hw_update(QemuConsole *con);
