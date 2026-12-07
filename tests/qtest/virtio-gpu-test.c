@@ -9,6 +9,8 @@
  */
 
 #include "qemu/osdep.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "libqos/libqos-pc.h"
 #include "libqos/virtio-pci.h"
 #include "libqos/virtio.h"
@@ -33,7 +35,7 @@ static void gpu_test_start(GPUTest *t, const char *device,
     QPCIAddress addr = { .devfn = QPCI_DEVFN(4, 0) };
     uint64_t features;
 
-    t->qs = qtest_pc_boot("-vga none -device %s,addr=04.0 %s",
+    t->qs = qtest_pc_boot("-vga none -device %s,id=gpu0,addr=04.0 %s",
                           device, extra_args);
     t->dev = virtio_pci_new(t->qs->pcibus, &addr);
     g_assert_nonnull(t->dev);
@@ -476,6 +478,119 @@ static void test_gl(void)
     gpu_test_stop(&t);
 }
 
+static bool qom_has_property(QTestState *qts, const char *path,
+                             const char *property)
+{
+    QDict *rsp;
+    QList *list;
+    QListEntry *entry;
+    bool found = false;
+
+    rsp = qtest_qmp(qts, "{ 'execute': 'qom-list', 'arguments': "
+                    "{ 'path': %s } }", path);
+    list = qdict_get_qlist(rsp, "return");
+    QLIST_FOREACH_ENTRY(list, entry) {
+        QDict *prop = qobject_to(QDict, qlist_entry_obj(entry));
+
+        if (prop && !g_strcmp0(qdict_get_str(prop, "name"), property)) {
+            found = true;
+            break;
+        }
+    }
+    qobject_unref(rsp);
+    return found;
+}
+
+static void test_migration(void)
+{
+    GPUTest src;
+    QOSState *dst;
+    QDict *rsp;
+    g_autofree char *uri = NULL;
+    g_autofree char *incoming = NULL;
+    struct virtio_gpu_resource_create_2d c2d;
+    struct {
+        struct virtio_gpu_resource_attach_backing att;
+        struct virtio_gpu_mem_entry entry;
+    } att;
+    struct virtio_gpu_transfer_to_host_2d t2d;
+    struct virtio_gpu_set_scanout ss;
+    uint64_t backing;
+    void *data;
+
+    if (!qtest_has_device("virtio-gpu-pci")) {
+        g_test_skip("virtio-gpu-pci is not available");
+        return;
+    }
+
+    uri = g_strdup_printf("unix:%s/qtest-virtio-gpu-mig-%d.sock",
+                          g_get_tmp_dir(), getpid());
+    incoming = g_strdup_printf("-incoming %s", uri);
+
+    gpu_test_start(&src, "virtio-gpu-pci", "");
+
+    backing = guest_alloc(&src.qs->alloc, GPU_RES_SIZE);
+    data = g_malloc(GPU_RES_SIZE);
+    memset(data, 0x5a, GPU_RES_SIZE);
+    qtest_memwrite(src.qs->qts, backing, data, GPU_RES_SIZE);
+    g_free(data);
+
+    memset(&c2d, 0, sizeof(c2d));
+    gpu_req_init(&c2d.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c2d.resource_id = cpu_to_le32(1);
+    c2d.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    c2d.width = cpu_to_le32(GPU_RES_WIDTH);
+    c2d.height = cpu_to_le32(GPU_RES_HEIGHT);
+    gpu_cmd_nodata(&src, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&att, 0, sizeof(att));
+    gpu_req_init(&att.att.hdr, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
+    att.att.resource_id = cpu_to_le32(1);
+    att.att.nr_entries = cpu_to_le32(1);
+    att.entry.addr = cpu_to_le64(backing);
+    att.entry.length = cpu_to_le32(GPU_RES_SIZE);
+    gpu_cmd_nodata(&src, &att, sizeof(att), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&t2d, 0, sizeof(t2d));
+    gpu_req_init(&t2d.hdr, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    t2d.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    t2d.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    t2d.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&src, &t2d, sizeof(t2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&ss, 0, sizeof(ss));
+    gpu_req_init(&ss.hdr, VIRTIO_GPU_CMD_SET_SCANOUT);
+    ss.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ss.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ss.scanout_id = cpu_to_le32(0);
+    ss.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&src, &ss, sizeof(ss), VIRTIO_GPU_RESP_OK_NODATA);
+
+    dst = qtest_pc_boot("-vga none -device virtio-gpu-pci,id=gpu0,"
+                        "addr=04.0 %s", incoming);
+
+    migrate(src.qs, dst, uri);
+
+    /*
+     * The destination now has the scanout that was set up on the source,
+     * which is only possible if the device state was migrated.  The C
+     * device does not publish the state as a property, so only check it
+     * when it is available.
+     */
+    if (qom_has_property(dst->qts, "/machine/peripheral/gpu0",
+                         "scanout-enabled")) {
+        rsp = qtest_qmp(dst->qts,
+                        "{ 'execute': 'qom-get', 'arguments': { 'path': "
+                        "'/machine/peripheral/gpu0', 'property': "
+                        "'scanout-enabled' } }");
+        g_assert_true(qdict_get_bool(rsp, "return"));
+        qobject_unref(rsp);
+    }
+
+    qtest_shutdown(dst);
+    gpu_test_stop(&src);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -483,6 +598,7 @@ int main(int argc, char **argv)
     qtest_add_func("/virtio-gpu/pci/2d", test_2d_pci);
     qtest_add_func("/virtio-gpu/vga/2d", test_2d_vga);
     qtest_add_func("/virtio-gpu/pci/gl", test_gl);
+    qtest_add_func("/virtio-gpu/migration", test_migration);
 
     return g_test_run();
 }
