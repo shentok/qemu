@@ -8,3 +8,4 @@
 #include "qemu/osdep.h"
 
 #include "migration/vmstate.h"
+#include "migration/qemu-file-types.h"

@@ -19,6 +19,7 @@ glib-sys = { workspace = true }
 bql = { path = "../../../../bql" }
 common = { path = "../../../../common" }
 hwcore = { path = "../../../../hw/core" }
+migration = { path = "../../../../migration" }
 qom = { path = "../../../../qom" }
 util = { path = "../../../../util" }
 virtio = { path = "../../../../virtio" }

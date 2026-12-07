@@ -24,6 +24,7 @@ use std::{
 use bql::prelude::*;
 use common::prelude::*;
 use hwcore::prelude::*;
+use migration::{bindings as mig, prelude::*};
 use qom::prelude::*;
 use virtio::{
     bindings::{self as sys, iovec, VirtQueue, VirtQueueElement},
@@ -84,6 +85,13 @@ const MIN_SCANOUT_SIZE: u32 = 16;
 /// All supported virtio-gpu 2D formats are 32 bits per pixel.
 const BYTES_PER_PIXEL: usize = 4;
 
+/// Version of the virtio-gpu migration stream.
+const VIRTIO_GPU_VM_VERSION: u8 = 1;
+
+const EIO: c_int = 5;
+const ENOMEM: c_int = 12;
+const EINVAL: c_int = 22;
+
 /// The host-side storage of a resource.
 enum Backing {
     /// A 2D resource rendered by QEMU's pixman display code.
@@ -101,6 +109,8 @@ enum Backing {
 struct Resource {
     width: u32,
     height: u32,
+    /// The virtio-gpu format, as sent by the guest.
+    format: u32,
     backing: Backing,
     dma_as: *mut vgpu::AddressSpace,
     iov: *mut vgpu::iovec,
@@ -109,10 +119,11 @@ struct Resource {
 }
 
 impl Resource {
-    fn new(width: u32, height: u32, backing: Backing) -> Self {
+    fn new(width: u32, height: u32, format: u32, backing: Backing) -> Self {
         Self {
             width,
             height,
+            format,
             backing,
             dma_as: ptr::null_mut(),
             iov: ptr::null_mut(),
@@ -133,6 +144,7 @@ impl Resource {
         Some(Self::new(
             width,
             height,
+            format,
             Backing::Pixman {
                 pixman_format: pixman_format(format),
                 data,
@@ -143,7 +155,7 @@ impl Resource {
     /// Create a resource owned by virglrenderer.
     #[cfg(VIRGL)]
     fn new_virgl(width: u32, height: u32) -> Self {
-        Self::new(width, height, Backing::Virgl)
+        Self::new(width, height, 0, Backing::Virgl)
     }
 
     /// Release the guest mapping, if any.
@@ -191,6 +203,12 @@ struct Scanout {
     y: u32,
     width: u32,
     height: u32,
+    /// The framebuffer state of the C device, which migration carries.
+    fb_format: u32,
+    fb_width: u32,
+    fb_height: u32,
+    fb_stride: u32,
+    fb_offset: u32,
 }
 
 /// The display configuration requested by the host UI for one output.
@@ -236,6 +254,8 @@ pub struct VirtIOGPURust {
     yres: u32,
     #[property(rename = "edid", default = true)]
     edid: bool,
+    #[property(rename = "x-scanout-vmstate-version", default = 2)]
+    scanout_vmstate_version: u32,
 
     config: BqlCell<gpu::virtio_gpu_config>,
     resources: BqlRefCell<HashMap<u32, Resource>>,
@@ -329,7 +349,9 @@ impl ObjectImpl for VirtIOGPURust {
     const CLASS_INIT: fn(&mut Self::Class) = Self::class_init;
 }
 
-impl DeviceImpl for VirtIOGPURust {}
+impl DeviceImpl for VirtIOGPURust {
+    const VMSTATE: Option<VMStateDescription<Self>> = Some(VMSTATE_VIRTIO_GPU);
+}
 
 impl ResettablePhasesImpl for VirtIOGPURust {}
 
@@ -1000,6 +1022,9 @@ impl VirtIOGPURust {
                     };
                 }
                 unsafe { ui::set_surface(con, surface) };
+                let fb_width = res.width;
+                let fb_height = res.height;
+                let fb_format = *pixman_format;
                 drop(resources);
 
                 self.scanouts.borrow_mut()[cmd.scanout_id as usize] = Scanout {
@@ -1008,6 +1033,11 @@ impl VirtIOGPURust {
                     y: cmd.r.y,
                     width: cmd.r.width,
                     height: cmd.r.height,
+                    fb_format,
+                    fb_width,
+                    fb_height,
+                    fb_stride: stride as u32,
+                    fb_offset: offset as u32,
                 };
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
@@ -1825,6 +1855,7 @@ impl VirtIOGPURust {
             y: cmd.r.y,
             width: cmd.r.width,
             height: cmd.r.height,
+            ..Scanout::default()
         };
 
         gpu::VIRTIO_GPU_RESP_OK_NODATA
@@ -2205,8 +2236,312 @@ unsafe extern "C" fn handle_cursor(vdev: *mut sys::VirtIODevice, vq: *mut VirtQu
 }
 
 unsafe extern "C" {
+    /// The virtio core state, saved by the generic virtio code.
+    static virtio_vmstate_info: mig::VMStateInfo;
+
     /// Free a `VirtQueueElement` returned by `virtqueue_pop()`.
     fn g_free(ptr: *mut c_void);
+
+    /// Allocate zeroed memory.
+    fn g_malloc0(size: usize) -> *mut c_void;
+}
+
+static VMSTATE_INFO_VIRTIO_GPU: mig::VMStateInfo = mig::VMStateInfo {
+    name: c"virtio-gpu".as_ptr(),
+    get: Some(virtio_gpu_get),
+    put: Some(virtio_gpu_put),
+    load: None,
+    save: None,
+};
+
+const VMSTATE_VIRTIO_GPU: VMStateDescription<VirtIOGPURust> =
+    VMStateDescriptionBuilder::<VirtIOGPURust>::new()
+        .name(c"virtio-gpu")
+        .version_id(VIRTIO_GPU_VM_VERSION)
+        .minimum_version_id(VIRTIO_GPU_VM_VERSION)
+        .post_load(&VirtIOGPURust::post_load)
+        .fields(vmstate_fields! {
+            mig::VMStateField {
+                name: c"virtio".as_ptr(),
+                info: std::ptr::addr_of!(virtio_vmstate_info),
+                flags: mig::VMStateFlags::VMS_SINGLE,
+                ..common::Zeroable::ZERO
+            },
+            mig::VMStateField {
+                name: c"virtio-gpu".as_ptr(),
+                info: std::ptr::addr_of!(VMSTATE_INFO_VIRTIO_GPU),
+                flags: mig::VMStateFlags::VMS_SINGLE,
+                ..common::Zeroable::ZERO
+            },
+        })
+        .build();
+
+/// Save the resources and scanouts in the format used by the C device.
+unsafe extern "C" fn virtio_gpu_put(
+    f: *mut util::bindings::QEMUFile,
+    pv: *mut c_void,
+    _size: usize,
+    _field: *const mig::VMStateField,
+    _vmdesc: *mut util::bindings::JSONWriter,
+) -> c_int {
+    let dev = unsafe { &*pv.cast::<VirtIOGPURust>() };
+    let resources = unsafe { &*dev.resources.as_ptr() };
+
+    for (id, res) in resources {
+        let Backing::Pixman { data, .. } = &res.backing else {
+            continue;
+        };
+        unsafe {
+            mig::qemu_put_be32(f, *id);
+            mig::qemu_put_be32(f, res.width);
+            mig::qemu_put_be32(f, res.height);
+            mig::qemu_put_be32(f, res.format);
+            mig::qemu_put_be32(f, res.iov_cnt);
+            for i in 0..res.iov_cnt as usize {
+                mig::qemu_put_be64(f, *res.addrs.add(i));
+                mig::qemu_put_be32(f, (*res.iov.add(i)).iov_len as u32);
+            }
+            mig::qemu_put_buffer(f, data.as_ptr(), data.len());
+        }
+    }
+
+    let scanouts = unsafe { &*dev.scanouts.as_ptr() };
+    let cursors = unsafe { &*dev.cursor_state.as_ptr() };
+    unsafe {
+        mig::qemu_put_be32(f, 0);
+        mig::qemu_put_be32(f, u32::from(*dev.gpu_enabled.as_ptr()));
+        mig::qemu_put_be32(f, dev.max_outputs);
+    }
+    for i in 0..dev.max_outputs as usize {
+        let scanout = &scanouts[i];
+        let cursor = &cursors[i];
+        unsafe {
+            mig::qemu_put_be32(f, scanout.resource_id);
+            mig::qemu_put_be32(f, scanout.width);
+            mig::qemu_put_be32(f, scanout.height);
+            mig::qemu_put_be32(f, scanout.x);
+            mig::qemu_put_be32(f, scanout.y);
+            mig::qemu_put_be32(f, cursor.resource_id);
+            mig::qemu_put_be32(f, cursor.hot_x);
+            mig::qemu_put_be32(f, cursor.hot_y);
+            mig::qemu_put_be32(f, cursor.pos.x);
+            mig::qemu_put_be32(f, cursor.pos.y);
+            if dev.scanout_vmstate_version >= 2 {
+                mig::qemu_put_be32(f, scanout.fb_format);
+                mig::qemu_put_be32(f, 0);
+                mig::qemu_put_be32(f, scanout.fb_width);
+                mig::qemu_put_be32(f, scanout.fb_height);
+                mig::qemu_put_be32(f, scanout.fb_stride);
+                mig::qemu_put_be32(f, scanout.fb_offset);
+            }
+        }
+    }
+
+    unsafe { mig::qemu_file_get_error(f) }
+}
+
+/// Load the resources and scanouts in the format used by the C device.
+unsafe extern "C" fn virtio_gpu_get(
+    f: *mut util::bindings::QEMUFile,
+    pv: *mut c_void,
+    _size: usize,
+    _field: *const mig::VMStateField,
+) -> c_int {
+    let dev = unsafe { &*pv.cast::<VirtIOGPURust>() };
+    let resources = unsafe { &mut *dev.resources.as_ptr() };
+    resources.clear();
+
+    loop {
+        let id = unsafe { mig::qemu_get_be32(f) };
+        if id == 0 {
+            break;
+        }
+        if resources.contains_key(&id) {
+            return -EINVAL;
+        }
+
+        let width = unsafe { mig::qemu_get_be32(f) };
+        let height = unsafe { mig::qemu_get_be32(f) };
+        let format = unsafe { mig::qemu_get_be32(f) };
+        if pixman_format(format) == 0 {
+            return -EINVAL;
+        }
+        let Some(mut res) = Resource::new_pixman(width, height, format) else {
+            return -ENOMEM;
+        };
+
+        let iov_cnt = unsafe { mig::qemu_get_be32(f) };
+        let mut addrs = ptr::null_mut::<u64>();
+        let mut iov = ptr::null_mut::<vgpu::iovec>();
+        if iov_cnt > 0 {
+            addrs = unsafe { g_malloc0(iov_cnt as usize * size_of::<u64>()) }.cast::<u64>();
+            iov = unsafe { g_malloc0(iov_cnt as usize * size_of::<vgpu::iovec>()) }
+                .cast::<vgpu::iovec>();
+            if addrs.is_null() || iov.is_null() {
+                unsafe {
+                    g_free(addrs.cast());
+                    g_free(iov.cast());
+                }
+                return -ENOMEM;
+            }
+            for i in 0..iov_cnt as usize {
+                unsafe {
+                    *addrs.add(i) = mig::qemu_get_be64(f);
+                    (*iov.add(i)).iov_len = mig::qemu_get_be32(f) as usize;
+                }
+            }
+        }
+
+        let Backing::Pixman { data, .. } = &mut res.backing else {
+            unreachable!();
+        };
+        let n = unsafe { mig::qemu_get_buffer(f, data.as_mut_ptr(), data.len()) };
+        if n != data.len() {
+            unsafe {
+                g_free(addrs.cast());
+                g_free(iov.cast());
+            }
+            return -EIO;
+        }
+
+        let mut mapped = iov_cnt;
+        if iov_cnt > 0
+            && !unsafe {
+                mapping::restore_mapping(
+                    dev.dma_as().cast::<vgpu::AddressSpace>(),
+                    addrs,
+                    iov,
+                    &mut mapped,
+                )
+            }
+        {
+            unsafe {
+                mapping::cleanup_iov(dev.dma_as().cast::<vgpu::AddressSpace>(), iov, mapped);
+                g_free(addrs.cast());
+            }
+            return -EIO;
+        }
+
+        res.dma_as = dev.dma_as().cast();
+        res.addrs = addrs;
+        res.iov = iov;
+        res.iov_cnt = iov_cnt;
+        resources.insert(id, res);
+    }
+
+    let enabled = unsafe { mig::qemu_get_be32(f) };
+    unsafe {
+        *dev.gpu_enabled.as_ptr() = enabled != 0;
+    }
+
+    let max_outputs = unsafe { mig::qemu_get_be32(f) };
+    if max_outputs != dev.max_outputs {
+        return -EINVAL;
+    }
+
+    let scanouts = unsafe { &mut *dev.scanouts.as_ptr() };
+    let cursors = unsafe { &mut *dev.cursor_state.as_ptr() };
+    for i in 0..dev.max_outputs as usize {
+        let mut scanout = Scanout::default();
+        let mut cursor = gpu::virtio_gpu_update_cursor::default();
+        unsafe {
+            scanout.resource_id = mig::qemu_get_be32(f);
+            scanout.width = mig::qemu_get_be32(f);
+            scanout.height = mig::qemu_get_be32(f);
+            scanout.x = mig::qemu_get_be32(f);
+            scanout.y = mig::qemu_get_be32(f);
+            cursor.resource_id = mig::qemu_get_be32(f);
+            cursor.hot_x = mig::qemu_get_be32(f);
+            cursor.hot_y = mig::qemu_get_be32(f);
+            cursor.pos.x = mig::qemu_get_be32(f);
+            cursor.pos.y = mig::qemu_get_be32(f);
+            cursor.pos.scanout_id = i as u32;
+            if dev.scanout_vmstate_version >= 2 {
+                scanout.fb_format = mig::qemu_get_be32(f);
+                let _ = mig::qemu_get_be32(f);
+                scanout.fb_width = mig::qemu_get_be32(f);
+                scanout.fb_height = mig::qemu_get_be32(f);
+                scanout.fb_stride = mig::qemu_get_be32(f);
+                scanout.fb_offset = mig::qemu_get_be32(f);
+            }
+        }
+        scanouts[i] = scanout;
+        cursors[i] = cursor;
+    }
+
+    unsafe { mig::qemu_file_get_error(f) }
+}
+
+impl VirtIOGPURust {
+    fn post_load(&self, _version_id: u8) -> Result<(), migration::InvalidError> {
+        let scanouts = self.scanouts.borrow();
+        let resources = self.resources.borrow();
+        let consoles = self.consoles.get();
+
+        for i in 0..self.max_outputs as usize {
+            let scanout = &scanouts[i];
+            if scanout.resource_id == 0 {
+                continue;
+            }
+            let Some(res) = resources.get(&scanout.resource_id) else {
+                return Err(migration::InvalidError);
+            };
+            let con = consoles[i];
+            if con.is_null() {
+                continue;
+            }
+
+            let Backing::Pixman {
+                pixman_format,
+                data,
+            } = &res.backing
+            else {
+                continue;
+            };
+
+            let (width, height, stride, offset, format) = if scanout.fb_format != 0 {
+                (
+                    scanout.fb_width,
+                    scanout.fb_height,
+                    scanout.fb_stride as i32,
+                    scanout.fb_offset as usize,
+                    scanout.fb_format,
+                )
+            } else {
+                (
+                    res.width,
+                    res.height,
+                    res.width as i32 * BYTES_PER_PIXEL as i32,
+                    0,
+                    *pixman_format,
+                )
+            };
+
+            let surface = unsafe {
+                ui::create_surface(
+                    width as i32,
+                    height as i32,
+                    format,
+                    stride,
+                    data.as_ptr().add(offset) as *mut u8,
+                )
+            };
+            if surface.is_null() {
+                return Err(migration::InvalidError);
+            }
+            unsafe {
+                ui::set_surface(con, surface);
+                ui::update(con, 0, 0, 0, 0);
+            }
+
+            let cursor = self.cursor_state.borrow()[i];
+            if cursor.resource_id != 0 {
+                self.update_cursor(&cursor);
+            }
+        }
+
+        Ok(())
+    }
 }
 
 /// Read a fixed-size command structure from the guest's readable
