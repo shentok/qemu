@@ -41,6 +41,7 @@
 #define TYPE_RESPONSE  3
 
 #define RES_OK         0x2001
+#define RES_INVALID_OBJECTINFO 0x2015
 
 typedef struct {
     uint32_t length;
@@ -534,6 +535,31 @@ static void test_send_object_utf8_name(void)
 }
 
 /*
+ * A reset discards an object info that was not followed by a SendObject,
+ * so a SendObject after the reset must be rejected right away.
+ */
+static void test_send_object_info_reset(void)
+{
+    MTPTest t;
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+    get_single_handle(&t);
+    send_object_info(&t, "stale.txt", 5);
+
+    usb_device_reset(t.dev);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+    get_single_handle(&t);
+
+    send_command(&t, CMD_SEND_OBJECT, 0, NULL);
+    read_response(&t, RES_INVALID_OBJECTINFO);
+
+    mtp_test_teardown(&t);
+}
+
+/*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
  * same fake machine that test-qdev.c uses.
@@ -582,6 +608,8 @@ int main(int argc, char **argv)
                     test_send_object_prefix_name);
     g_test_add_func("/usb-mtp/data-out/utf8-name",
                     test_send_object_utf8_name);
+    g_test_add_func("/usb-mtp/data-out/object-info-reset",
+                    test_send_object_info_reset);
 
     return g_test_run();
 }

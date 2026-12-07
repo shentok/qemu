@@ -1562,6 +1562,9 @@ static void usb_mtp_handle_reset(USBDevice *dev)
     s->data_out = NULL;
     g_free(s->result);
     s->result = NULL;
+    g_clear_pointer(&s->dataset.filename, g_free);
+    s->write_pending = false;
+    s->dataset.size = 0;
 }
 
 static void usb_mtp_handle_control(USBDevice *dev, USBPacket *p,
