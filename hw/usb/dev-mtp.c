@@ -1981,14 +1981,18 @@ static void usb_mtp_handle_data(USBDevice *dev, USBPacket *p)
         }
         break;
     case EP_DATA_OUT:
-        if (p->iov.size < sizeof(container)) {
-            trace_usb_mtp_stall(s->dev.addr, "packet too small");
-            p->status = USB_RET_STALL;
-            return;
-        }
         if ((s->data_out != NULL) && !s->data_out->first) {
+            /*
+             * Continuation of a data phase: no container header, so the
+             * last packet may well be shorter than one.
+             */
             container_type = TYPE_DATA;
         } else {
+            if (p->iov.size < sizeof(container)) {
+                trace_usb_mtp_stall(s->dev.addr, "packet too small");
+                p->status = USB_RET_STALL;
+                return;
+            }
             usb_packet_copy(p, &container, sizeof(container));
             container_type = le16_to_cpu(container.type);
         }

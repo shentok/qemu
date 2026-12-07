@@ -31,6 +31,10 @@
 #define CMD_GET_OBJECT_HANDLES 0x1007
 #define CMD_GET_OBJECT_INFO   0x1008
 #define CMD_GET_OBJECT        0x1009
+#define CMD_SEND_OBJECT_INFO  0x100c
+#define CMD_SEND_OBJECT       0x100d
+
+#define FMT_UNDEFINED_OBJECT  0x3000
 
 #define TYPE_COMMAND   1
 #define TYPE_DATA      2
@@ -114,6 +118,7 @@ static void mtp_test_setup(MTPTest *t, const char *name, const void *content,
     t->dev = USB_DEVICE(qdev_new("usb-mtp"));
     qdev_prop_set_string(DEVICE(t->dev), "rootdir", t->dir);
     qdev_prop_set_string(DEVICE(t->dev), "port", "1");
+    qdev_prop_set_bit(DEVICE(t->dev), "readonly", false);
     usb_realize_and_unref(t->dev, &t->bus, &error_abort);
     usb_device_reset(t->dev);
     t->trans = 1;
@@ -341,6 +346,88 @@ static void test_object_info_no_zlp(void)
     mtp_test_teardown(&t);
 }
 
+/* Send a data container the way a host does: in max-packet sized chunks. */
+static void send_data(MTPTest *t, uint16_t code, const void *payload,
+                      size_t payload_len)
+{
+    size_t len = sizeof(mtp_container) + payload_len;
+    g_autofree uint8_t *buf = g_malloc(len);
+    mtp_container c = {
+        .length = cpu_to_le32(len),
+        .type   = cpu_to_le16(TYPE_DATA),
+        .code   = cpu_to_le16(code),
+        .trans  = cpu_to_le32(t->trans - 1),
+    };
+    size_t off;
+
+    memcpy(buf, &c, sizeof(c));
+    memcpy(buf + sizeof(c), payload, payload_len);
+    for (off = 0; off < len; off += MAX_PKT) {
+        send_out(t, buf + off, MIN(MAX_PKT, len - off));
+    }
+}
+
+/* SendObjectInfo for a regular file of @size bytes named @name (ASCII). */
+static void send_object_info(MTPTest *t, const char *name, uint32_t size)
+{
+    uint32_t params[2] = { QEMU_STORAGE_ID, 0xffffffff };
+    size_t nchars = strlen(name) + 1;
+    /* 52 bytes of fixed fields, the filename, three empty strings */
+    size_t len = 52 + 1 + nchars * 2 + 3;
+    g_autofree uint8_t *info = g_malloc0(len);
+    size_t i;
+
+    stl_le_p(info + 0, QEMU_STORAGE_ID);
+    stw_le_p(info + 4, FMT_UNDEFINED_OBJECT);
+    stl_le_p(info + 8, size);
+    info[52] = nchars;
+    for (i = 0; i < nchars; i++) {
+        stw_le_p(info + 53 + i * 2, (uint8_t)name[i]);
+    }
+
+    send_command(t, CMD_SEND_OBJECT_INFO, ARRAY_SIZE(params), params);
+    send_data(t, CMD_SEND_OBJECT_INFO, info, len);
+    read_response(t, RES_OK);
+}
+
+static void send_object(MTPTest *t, const char *content)
+{
+    send_command(t, CMD_SEND_OBJECT, 0, NULL);
+    send_data(t, CMD_SEND_OBJECT, content, strlen(content));
+    read_response(t, RES_OK);
+}
+
+static void assert_file(MTPTest *t, const char *name, const char *content)
+{
+    g_autofree char *path = g_build_filename(t->dir, name, NULL);
+    g_autofree char *data = NULL;
+    gsize len;
+
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpstr(data, ==, content);
+}
+
+/*
+ * A 32 character filename makes the SendObjectInfo data container 134 bytes
+ * long, so its last packet (6 bytes) is shorter than a container header.
+ * It must still be accepted as a data continuation.
+ */
+static void test_send_object_short_tail(void)
+{
+    const char *name = "abcdefghijklmnopqrstuvwxyz012345";
+    MTPTest t;
+
+    mtp_test_setup(&t, "existing.txt", "x", 1);
+    send_command(&t, CMD_OPEN_SESSION, 1, (uint32_t[]) { 1 });
+    read_response(&t, RES_OK);
+
+    send_object_info(&t, name, 5);
+    send_object(&t, "hello");
+    assert_file(&t, name, "hello");
+
+    mtp_test_teardown(&t);
+}
+
 /*
  * Anonymous qdevs (those without a parent object) are attached to the
  * machine's "unattached" container when they are realized, so provide the
@@ -382,6 +469,8 @@ int main(int argc, char **argv)
 
     g_test_add_func("/usb-mtp/data-in/zlp", test_object_info_zlp);
     g_test_add_func("/usb-mtp/data-in/no-zlp", test_object_info_no_zlp);
+    g_test_add_func("/usb-mtp/data-out/short-tail",
+                    test_send_object_short_tail);
 
     return g_test_run();
 }
