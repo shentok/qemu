@@ -70,7 +70,7 @@ system_ss.add(when: [pvg, 'CONFIG_MAC_PVG_MMIO'],    if_true: [files('apple-gfx.
 
 if config_all_devices.has_key('CONFIG_VIRTIO_GPU')
   virtio_gpu_ss = ss.source_set()
-  virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
+  virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
                     if_true: [files('virtio-gpu-base.c', 'virtio-gpu.c'), pixman])
   # The Rust static library is linked as one relocatable object; the
   # localization script currently only supports ELF targets.
@@ -96,33 +96,36 @@ if config_all_devices.has_key('CONFIG_VIRTIO_GPU')
     _virtio_gpu_lib = static_library('virtio-gpu-mapping',
                                      objects: _virtio_gpu_obj,
                                      pic: true)
-    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
                       if_true: [declare_dependency(
                         link_with: _virtio_gpu_lib,
                         link_args: ['-lgcc_s', '-lutil', '-lrt', '-lpthread',
                                     '-lm', '-ldl'])])
   else
-    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
                       if_true: files('virtio-gpu-mapping-c.c'))
   endif
   if host_os == 'linux'
-    virtio_gpu_ss.add(files('virtio-gpu-udmabuf.c'))
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
+                      if_true: files('virtio-gpu-udmabuf.c'))
   else
-    virtio_gpu_ss.add(files('virtio-gpu-udmabuf-stubs.c'))
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
+                      if_true: files('virtio-gpu-udmabuf-stubs.c'))
   endif
-  virtio_gpu_ss.add(when: 'CONFIG_VHOST_USER_GPU', if_true: files('vhost-user-gpu.c'))
+  virtio_gpu_ss.add(when: ['CONFIG_VHOST_USER_GPU', 'CONFIG_VIRTIO_GPU_C'],
+                    if_true: files('vhost-user-gpu.c'))
   hw_display_modules += {'virtio-gpu': virtio_gpu_ss}
 
   if virgl.found() and opengl.found()
     virtio_gpu_gl_ss = ss.source_set()
-    virtio_gpu_gl_ss.add(when: ['CONFIG_VIRTIO_GPU', virgl, opengl],
+    virtio_gpu_gl_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_GPU_C', virgl, opengl],
                          if_true: [files('virtio-gpu-gl.c', 'virtio-gpu-virgl.c'), pixman, virgl])
     hw_display_modules += {'virtio-gpu-gl': virtio_gpu_gl_ss}
   endif
 
   if rutabaga.found()
     virtio_gpu_rutabaga_ss = ss.source_set()
-    virtio_gpu_rutabaga_ss.add(when: ['CONFIG_VIRTIO_GPU', rutabaga],
+    virtio_gpu_rutabaga_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_GPU_C', rutabaga],
                                if_true: [files('virtio-gpu-rutabaga.c'), pixman])
     hw_display_modules += {'virtio-gpu-rutabaga': virtio_gpu_rutabaga_ss}
   endif
@@ -132,7 +135,7 @@ if config_all_devices.has_key('CONFIG_VIRTIO_PCI')
   virtio_gpu_pci_ss = ss.source_set()
   virtio_gpu_pci_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_PCI'],
                         if_true: [files('virtio-gpu-pci.c'), pixman])
-  virtio_gpu_pci_ss.add(when: ['CONFIG_VHOST_USER_GPU', 'CONFIG_VIRTIO_PCI'],
+  virtio_gpu_pci_ss.add(when: ['CONFIG_VHOST_USER_GPU', 'CONFIG_VIRTIO_PCI', 'CONFIG_VIRTIO_GPU_C'],
                         if_true: files('vhost-user-gpu-pci.c'))
   hw_display_modules += {'virtio-gpu-pci': virtio_gpu_pci_ss}
 
@@ -144,7 +147,7 @@ if config_all_devices.has_key('CONFIG_VIRTIO_PCI')
   endif
   if rutabaga.found()
     virtio_gpu_pci_rutabaga_ss = ss.source_set()
-    virtio_gpu_pci_rutabaga_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_PCI', rutabaga],
+    virtio_gpu_pci_rutabaga_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_PCI', 'CONFIG_VIRTIO_GPU_C', rutabaga],
                                    if_true: [files('virtio-gpu-pci-rutabaga.c'), pixman])
     hw_display_modules += {'virtio-gpu-pci-rutabaga': virtio_gpu_pci_rutabaga_ss}
   endif
@@ -152,26 +155,29 @@ endif
 
 if config_all_devices.has_key('CONFIG_VIRTIO_VGA')
   virtio_vga_ss = ss.source_set()
-  virtio_vga_ss.add(when: 'CONFIG_VIRTIO_VGA',
+  virtio_vga_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_VIRTIO_GPU_C'],
                     if_true: [files('virtio-vga.c'), pixman])
-  virtio_vga_ss.add(when: 'CONFIG_VHOST_USER_VGA',
+  virtio_vga_ss.add(when: ['CONFIG_VHOST_USER_VGA', 'CONFIG_VIRTIO_GPU_C'],
                     if_true: files('vhost-user-vga.c'))
-  virtio_vga_ss.add(when: 'CONFIG_ACPI', if_true: files('acpi-vga.c'))
+  virtio_vga_ss.add(when: ['CONFIG_ACPI', 'CONFIG_VIRTIO_GPU_C'],
+                    if_true: files('acpi-vga.c'))
   hw_display_modules += {'virtio-vga': virtio_vga_ss}
 
   if virgl.found() and opengl.found()
     virtio_vga_gl_ss = ss.source_set()
-    virtio_vga_gl_ss.add(when: ['CONFIG_VIRTIO_VGA', virgl, opengl],
+    virtio_vga_gl_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_VIRTIO_GPU_C', virgl, opengl],
                          if_true: [files('virtio-vga-gl.c'), pixman])
-    virtio_vga_gl_ss.add(when: 'CONFIG_ACPI', if_true: files('acpi-vga.c'))
+    virtio_vga_gl_ss.add(when: ['CONFIG_ACPI', 'CONFIG_VIRTIO_GPU_C'],
+                         if_true: files('acpi-vga.c'))
     hw_display_modules += {'virtio-vga-gl': virtio_vga_gl_ss}
   endif
 
   if rutabaga.found()
     virtio_vga_rutabaga_ss = ss.source_set()
-    virtio_vga_rutabaga_ss.add(when: ['CONFIG_VIRTIO_VGA', rutabaga],
+    virtio_vga_rutabaga_ss.add(when: ['CONFIG_VIRTIO_VGA', 'CONFIG_VIRTIO_GPU_C', rutabaga],
                                if_true: [files('virtio-vga-rutabaga.c'), pixman])
-    virtio_vga_rutabaga_ss.add(when: 'CONFIG_ACPI', if_true: files('acpi-vga.c'))
+    virtio_vga_rutabaga_ss.add(when: ['CONFIG_ACPI', 'CONFIG_VIRTIO_GPU_C'],
+                               if_true: files('acpi-vga.c'))
     hw_display_modules += {'virtio-vga-rutabaga': virtio_vga_rutabaga_ss}
   endif
 endif

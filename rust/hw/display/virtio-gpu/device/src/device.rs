@@ -42,9 +42,9 @@ use crate::{bindings as gpu, ui};
 
 /// QOM type name of the Rust device.
 ///
-/// It intentionally differs from the C device's `virtio-gpu-device` so that
-/// both implementations can coexist while the port is in progress.
-pub const TYPE_VIRTIO_GPU_RUST: &CStr = c"virtio-gpu-rust-device";
+/// This is the canonical virtio-gpu type name, shared with the C
+/// implementation; only one of the two is built.
+pub const TYPE_VIRTIO_GPU: &CStr = c"virtio-gpu-device";
 
 /// `VIRTIO_ID_GPU`.
 const DEVICE_ID: u16 = 16;
@@ -296,7 +296,7 @@ qom_isa!(VirtIOGPURust: VirtIODevice, DeviceState, Object);
 
 unsafe impl ObjectType for VirtIOGPURust {
     type Class = <VirtIODevice as ObjectType>::Class;
-    const TYPE_NAME: &'static CStr = TYPE_VIRTIO_GPU_RUST;
+    const TYPE_NAME: &'static CStr = TYPE_VIRTIO_GPU;
 }
 
 impl ObjectImpl for VirtIOGPURust {
@@ -1767,7 +1767,7 @@ unsafe extern "C" fn make_current(
 
 /// QOM type name of the Rust GL device.
 #[cfg(VIRGL)]
-pub const TYPE_VIRTIO_GPU_RUST_GL: &CStr = c"virtio-gpu-rust-gl-device";
+pub const TYPE_VIRTIO_GPU_GL: &CStr = c"virtio-gpu-gl-device";
 
 /// The OpenGL variant of the Rust virtio-gpu device.
 #[cfg(VIRGL)]
@@ -1783,7 +1783,7 @@ qom_isa!(VirtIOGPURustGl: VirtIOGPURust, VirtIODevice, DeviceState, Object);
 #[cfg(VIRGL)]
 unsafe impl ObjectType for VirtIOGPURustGl {
     type Class = <VirtIOGPURust as ObjectType>::Class;
-    const TYPE_NAME: &'static CStr = TYPE_VIRTIO_GPU_RUST_GL;
+    const TYPE_NAME: &'static CStr = TYPE_VIRTIO_GPU_GL;
 }
 
 #[cfg(VIRGL)]
@@ -1824,13 +1824,13 @@ impl VirtIOGPURustGl {
         let existing = unsafe {
             qom::bindings::object_resolve_path_type(
                 c"".as_ptr(),
-                TYPE_VIRTIO_GPU_RUST_GL.as_ptr(),
+                TYPE_VIRTIO_GPU_GL.as_ptr(),
                 ptr::null_mut(),
             )
         };
         if existing.is_null() {
             return Err(util::Error::msg(
-                "at most one virtio-gpu-rust-gl-device is permitted",
+                "at most one virtio-gpu-gl-device is permitted",
             ));
         }
         if unsafe { display_opengl } == 0 {

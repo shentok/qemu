@@ -25,14 +25,28 @@ static const Property virtio_gpu_pci_base_properties[] = {
     DEFINE_VIRTIO_GPU_PCI_PROPERTIES(VirtIOPCIProxy),
 };
 
+static DeviceState *virtio_gpu_pci_backend(VirtIOGPUPCIBase *vgpu)
+{
+    Object *obj = object_resolve_path_component(OBJECT(vgpu),
+                                                "virtio-backend");
+
+    return obj ? DEVICE(obj) : NULL;
+}
+
 static void virtio_gpu_pci_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
 {
     VirtIOGPUPCIBase *vgpu = VIRTIO_GPU_PCI_BASE(vpci_dev);
     VirtIOGPUBase *g = vgpu->vgpu;
-    DeviceState *vdev = DEVICE(g);
+    DeviceState *vdev = virtio_gpu_pci_backend(vgpu);
+    uint32_t max_outputs;
     int i;
 
-    if (virtio_gpu_hostmem_enabled(g->conf)) {
+    if (!vdev) {
+        error_setg(errp, "virtio-gpu backend is missing");
+        return;
+    }
+
+    if (g && virtio_gpu_hostmem_enabled(g->conf)) {
         vpci_dev->msix_bar_idx = 1;
         vpci_dev->modern_mem_bar_idx = 2;
         memory_region_init(&g->hostmem, OBJECT(g), "virtio-gpu-hostmem",
@@ -51,9 +65,14 @@ static void virtio_gpu_pci_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
         return;
     }
 
-    for (i = 0; i < g->conf.max_outputs; i++) {
-        object_property_set_link(OBJECT(g->scanout[i].con), "device",
-                                 OBJECT(vpci_dev), &error_abort);
+    max_outputs = object_property_get_uint(OBJECT(vdev), "max_outputs", NULL);
+    for (i = 0; i < max_outputs; i++) {
+        QemuConsole *con = qemu_console_lookup_by_device(vdev, i);
+
+        if (con) {
+            object_property_set_link(OBJECT(con), "device", OBJECT(vpci_dev),
+                                     &error_abort);
+        }
     }
 }
 
@@ -96,7 +115,9 @@ static void virtio_gpu_initfn(Object *obj)
 
     virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev),
                                 TYPE_VIRTIO_GPU);
-    VIRTIO_GPU_PCI_BASE(obj)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    if (object_dynamic_cast(OBJECT(&dev->vdev), TYPE_VIRTIO_GPU_BASE)) {
+        VIRTIO_GPU_PCI_BASE(obj)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    }
 }
 
 static const VirtioPCIDeviceTypeInfo virtio_gpu_pci_info = {

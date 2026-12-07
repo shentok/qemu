@@ -103,6 +103,12 @@ config VIRTIO_GPU
     default y
     depends on VIRTIO
     select EDID
+    # The virtio-gpu device has both a Rust and a C implementation
+    select VIRTIO_GPU_C if !HAVE_RUST
+    select X_VIRTIO_GPU_RUST if HAVE_RUST
+
+config VIRTIO_GPU_C
+    bool
 
 config VIRTIO_VGA
     bool

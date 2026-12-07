@@ -37,7 +37,9 @@ static void virtio_gpu_gl_initfn(Object *obj)
 
     virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev),
                                 TYPE_VIRTIO_GPU_GL);
-    VIRTIO_GPU_PCI_BASE(obj)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    if (object_dynamic_cast(OBJECT(&dev->vdev), TYPE_VIRTIO_GPU_BASE)) {
+        VIRTIO_GPU_PCI_BASE(obj)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
+    }
 }
 
 static const VirtioPCIDeviceTypeInfo virtio_gpu_gl_pci_info = {
