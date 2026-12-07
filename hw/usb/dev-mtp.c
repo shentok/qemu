@@ -1585,7 +1585,7 @@ static void usb_mtp_handle_control(USBDevice *dev, USBPacket *p,
             s->data_in = NULL;
             s->data_in_zlp = false;
             if (s->write_pending) {
-                g_free(s->dataset.filename);
+                g_clear_pointer(&s->dataset.filename, g_free);
                 s->write_pending = false;
                 s->dataset.size = 0;
             }
