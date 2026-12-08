@@ -27,6 +27,7 @@ typedef struct GPUTest {
     QVirtioPCIDevice *dev;
     QVirtQueue *vq;
     QVirtQueue *cvq;
+    uint64_t features;
 } GPUTest;
 
 static void gpu_test_start(GPUTest *t, const char *device,
@@ -47,6 +48,7 @@ static void gpu_test_start(GPUTest *t, const char *device,
     features &= ~(QVIRTIO_F_BAD_FEATURE |
                   (1ULL << VIRTIO_RING_F_INDIRECT_DESC) |
                   (1ULL << VIRTIO_RING_F_EVENT_IDX));
+    t->features = features;
     qvirtio_set_features(&t->dev->vdev, features);
 
     t->vq = qvirtqueue_setup(&t->dev->vdev, &t->qs->alloc, 0);
@@ -133,6 +135,7 @@ static void run_2d(GPUTest *t)
     struct virtio_gpu_cmd_get_edid edid_req;
     struct virtio_gpu_resp_edid edid;
     struct virtio_gpu_resource_create_2d c2d;
+    struct virtio_gpu_resource_create_blob cblob;
     struct {
         struct virtio_gpu_resource_attach_backing att;
         struct virtio_gpu_mem_entry entry;
@@ -170,6 +173,15 @@ static void run_2d(GPUTest *t)
     /* Asking for an EDID of a scanout that does not exist must fail. */
     edid_req.scanout = cpu_to_le32(VIRTIO_GPU_MAX_SCANOUTS);
     gpu_cmd_nodata(t, &edid_req, sizeof(edid_req),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+
+    /* Blob commands are rejected unless the device was started with blob=on. */
+    memset(&cblob, 0, sizeof(cblob));
+    gpu_req_init(&cblob.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+    cblob.resource_id = cpu_to_le32(7);
+    cblob.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_GUEST);
+    cblob.size = cpu_to_le64(GPU_RES_SIZE);
+    gpu_cmd_nodata(t, &cblob, sizeof(cblob),
                    VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
 
     memset(&c2d, 0, sizeof(c2d));
@@ -322,6 +334,210 @@ static void test_2d_vga(void)
 
     gpu_test_start(&t, "virtio-vga", "");
     run_2d(&t);
+    gpu_test_stop(&t);
+}
+
+#define GPU_BLOB_ARGS \
+    "-m 64M -object memory-backend-memfd,id=mem,size=64M " \
+    "-numa node,memdev=mem"
+
+static void run_blob(GPUTest *t)
+{
+    struct {
+        struct virtio_gpu_resource_create_blob cb;
+        struct virtio_gpu_mem_entry entry;
+    } blob;
+    struct virtio_gpu_resource_create_2d c2d;
+    struct {
+        struct virtio_gpu_resource_attach_backing att;
+        struct virtio_gpu_mem_entry entry;
+    } att;
+    struct virtio_gpu_set_scanout_blob ssb;
+    struct virtio_gpu_set_scanout ss;
+    struct virtio_gpu_transfer_to_host_2d t2d;
+    struct virtio_gpu_resource_flush flush;
+    struct virtio_gpu_resource_unref unref;
+    uint64_t backing;
+
+    g_assert_true(t->features & (1ULL << VIRTIO_GPU_F_RESOURCE_BLOB));
+
+    backing = guest_alloc(&t->qs->alloc, GPU_RES_SIZE);
+
+    /* Create a blob and attach its backing in one command. */
+    memset(&blob, 0, sizeof(blob));
+    gpu_req_init(&blob.cb.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+    blob.cb.resource_id = cpu_to_le32(1);
+    blob.cb.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_GUEST);
+    blob.cb.nr_entries = cpu_to_le32(1);
+    blob.cb.size = cpu_to_le64(GPU_RES_SIZE);
+    blob.entry.addr = cpu_to_le64(backing);
+    blob.entry.length = cpu_to_le32(GPU_RES_SIZE);
+    gpu_cmd_nodata(t, &blob, sizeof(blob), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Id 0, duplicate ids and unsupported memory types are rejected. */
+    blob.cb.resource_id = cpu_to_le32(0);
+    gpu_cmd_nodata(t, &blob, sizeof(blob),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+    blob.cb.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &blob, sizeof(blob),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+    blob.cb.resource_id = cpu_to_le32(2);
+    blob.cb.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_HOST3D);
+    blob.cb.nr_entries = cpu_to_le32(0);
+    gpu_cmd_nodata(t, &blob.cb, sizeof(blob.cb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+
+    memset(&ssb, 0, sizeof(ssb));
+    gpu_req_init(&ssb.hdr, VIRTIO_GPU_CMD_SET_SCANOUT_BLOB);
+    ssb.scanout_id = cpu_to_le32(0);
+    ssb.resource_id = cpu_to_le32(1);
+    ssb.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ssb.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ssb.width = cpu_to_le32(GPU_RES_WIDTH);
+    ssb.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ssb.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    ssb.strides[0] = cpu_to_le32(GPU_RES_WIDTH * 4);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Illegal scanout ids, formats, rectangles and strides are rejected. */
+    ssb.scanout_id = cpu_to_le32(VIRTIO_GPU_MAX_SCANOUTS);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
+    ssb.scanout_id = cpu_to_le32(0);
+    ssb.format = cpu_to_le32(0);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+    ssb.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    ssb.r.width = cpu_to_le32(8);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+    ssb.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ssb.strides[0] = cpu_to_le32(GPU_RES_WIDTH * 4 - 4);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+    ssb.strides[0] = cpu_to_le32(GPU_RES_WIDTH * 4);
+
+    /* The non-blob commands do not accept blobs. */
+    memset(&ss, 0, sizeof(ss));
+    gpu_req_init(&ss.hdr, VIRTIO_GPU_CMD_SET_SCANOUT);
+    ss.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ss.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ss.scanout_id = cpu_to_le32(0);
+    ss.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &ss, sizeof(ss),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    memset(&t2d, 0, sizeof(t2d));
+    gpu_req_init(&t2d.hdr, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    t2d.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    t2d.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    t2d.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &t2d, sizeof(t2d),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    /* A flush has to touch a scanout that shows the blob. */
+    memset(&flush, 0, sizeof(flush));
+    gpu_req_init(&flush.hdr, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    flush.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    flush.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    flush.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &flush, sizeof(flush), VIRTIO_GPU_RESP_OK_NODATA);
+
+    flush.r.x = cpu_to_le32(2 * GPU_RES_WIDTH);
+    gpu_cmd_nodata(t, &flush, sizeof(flush),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+
+    /* A 2D resource cannot be shown with SET_SCANOUT_BLOB. */
+    memset(&c2d, 0, sizeof(c2d));
+    gpu_req_init(&c2d.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c2d.resource_id = cpu_to_le32(3);
+    c2d.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    c2d.width = cpu_to_le32(GPU_RES_WIDTH);
+    c2d.height = cpu_to_le32(GPU_RES_HEIGHT);
+    gpu_cmd_nodata(t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    ssb.resource_id = cpu_to_le32(3);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    /* A blob created without entries can be attached later. */
+    memset(&blob.cb, 0, sizeof(blob.cb));
+    gpu_req_init(&blob.cb.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+    blob.cb.resource_id = cpu_to_le32(4);
+    blob.cb.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_GUEST);
+    blob.cb.size = cpu_to_le64(GPU_RES_SIZE);
+    gpu_cmd_nodata(t, &blob.cb, sizeof(blob.cb), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&att, 0, sizeof(att));
+    gpu_req_init(&att.att.hdr, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
+    att.att.resource_id = cpu_to_le32(4);
+    att.att.nr_entries = cpu_to_le32(1);
+    att.entry.addr = cpu_to_le64(backing);
+    att.entry.length = cpu_to_le32(16);
+    gpu_cmd_nodata(t, &att, sizeof(att),
+                   VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+
+    att.entry.length = cpu_to_le32(GPU_RES_SIZE);
+    gpu_cmd_nodata(t, &att, sizeof(att), VIRTIO_GPU_RESP_OK_NODATA);
+
+    ssb.resource_id = cpu_to_le32(4);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /*
+     * A blob may span several guest ranges.  The device cannot hand such a
+     * blob to the display directly and maps it with udmabuf instead.
+     */
+    {
+        struct {
+            struct virtio_gpu_resource_create_blob cb;
+            struct virtio_gpu_mem_entry entries[2];
+        } blob2;
+
+        memset(&blob2, 0, sizeof(blob2));
+        gpu_req_init(&blob2.cb.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+        blob2.cb.resource_id = cpu_to_le32(5);
+        blob2.cb.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_GUEST);
+        blob2.cb.nr_entries = cpu_to_le32(2);
+        blob2.cb.size = cpu_to_le64(GPU_RES_SIZE);
+        blob2.entries[0].addr = cpu_to_le64(backing);
+        blob2.entries[0].length = cpu_to_le32(GPU_RES_SIZE / 2);
+        blob2.entries[1].addr = cpu_to_le64(backing + GPU_RES_SIZE / 2);
+        blob2.entries[1].length = cpu_to_le32(GPU_RES_SIZE / 2);
+        gpu_cmd_nodata(t, &blob2, sizeof(blob2), VIRTIO_GPU_RESP_OK_NODATA);
+
+        ssb.resource_id = cpu_to_le32(5);
+        gpu_cmd_nodata(t, &ssb, sizeof(ssb), VIRTIO_GPU_RESP_OK_NODATA);
+    }
+
+    memset(&unref, 0, sizeof(unref));
+    gpu_req_init(&unref.hdr, VIRTIO_GPU_CMD_RESOURCE_UNREF);
+    unref.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+    unref.resource_id = cpu_to_le32(3);
+    gpu_cmd_nodata(t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+    unref.resource_id = cpu_to_le32(4);
+    gpu_cmd_nodata(t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+    unref.resource_id = cpu_to_le32(5);
+    gpu_cmd_nodata(t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    ssb.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(t, &ssb, sizeof(ssb),
+                   VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
+
+    guest_free(&t->qs->alloc, backing);
+}
+
+static void test_blob_pci(void)
+{
+    GPUTest t;
+
+    if (!qtest_has_device("virtio-gpu-pci")) {
+        g_test_skip("virtio-gpu-pci is not available");
+        return;
+    }
+
+    gpu_test_start(&t, "virtio-gpu-pci,blob=on", GPU_BLOB_ARGS);
+    run_blob(&t);
     gpu_test_stop(&t);
 }
 
@@ -591,14 +807,141 @@ static void test_migration(void)
     gpu_test_stop(&src);
 }
 
+static void test_blob_migration(void)
+{
+    GPUTest src;
+    QOSState *dst;
+    QDict *rsp;
+    g_autofree char *uri = NULL;
+    g_autofree char *incoming = NULL;
+    struct {
+        struct virtio_gpu_resource_create_blob cb;
+        struct virtio_gpu_mem_entry entry;
+    } blob;
+    struct virtio_gpu_set_scanout_blob ssb;
+    uint64_t backing;
+
+    if (!qtest_has_device("virtio-gpu-pci")) {
+        g_test_skip("virtio-gpu-pci is not available");
+        return;
+    }
+
+    uri = g_strdup_printf("unix:%s/qtest-virtio-gpu-blob-mig-%d.sock",
+                          g_get_tmp_dir(), getpid());
+    incoming = g_strdup_printf("-incoming %s " GPU_BLOB_ARGS, uri);
+
+    gpu_test_start(&src, "virtio-gpu-pci,blob=on", GPU_BLOB_ARGS);
+
+    backing = guest_alloc(&src.qs->alloc, GPU_RES_SIZE);
+
+    memset(&blob, 0, sizeof(blob));
+    gpu_req_init(&blob.cb.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+    blob.cb.resource_id = cpu_to_le32(1);
+    blob.cb.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_GUEST);
+    blob.cb.nr_entries = cpu_to_le32(1);
+    blob.cb.size = cpu_to_le64(GPU_RES_SIZE);
+    blob.entry.addr = cpu_to_le64(backing);
+    blob.entry.length = cpu_to_le32(GPU_RES_SIZE);
+    gpu_cmd_nodata(&src, &blob, sizeof(blob), VIRTIO_GPU_RESP_OK_NODATA);
+
+    memset(&ssb, 0, sizeof(ssb));
+    gpu_req_init(&ssb.hdr, VIRTIO_GPU_CMD_SET_SCANOUT_BLOB);
+    ssb.scanout_id = cpu_to_le32(0);
+    ssb.resource_id = cpu_to_le32(1);
+    ssb.r.width = cpu_to_le32(GPU_RES_WIDTH);
+    ssb.r.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ssb.width = cpu_to_le32(GPU_RES_WIDTH);
+    ssb.height = cpu_to_le32(GPU_RES_HEIGHT);
+    ssb.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+    ssb.strides[0] = cpu_to_le32(GPU_RES_WIDTH * 4);
+    gpu_cmd_nodata(&src, &ssb, sizeof(ssb), VIRTIO_GPU_RESP_OK_NODATA);
+
+    dst = qtest_pc_boot("-vga none -device virtio-gpu-pci,blob=on,id=gpu0,"
+                        "addr=04.0 %s", incoming);
+
+    migrate(src.qs, dst, uri);
+
+    /*
+     * The migration only succeeds if the destination restored the blob
+     * resource and the scanout that refers to it.
+     */
+    if (qom_has_property(dst->qts, "/machine/peripheral/gpu0",
+                         "scanout-enabled")) {
+        rsp = qtest_qmp(dst->qts,
+                        "{ 'execute': 'qom-get', 'arguments': { 'path': "
+                        "'/machine/peripheral/gpu0', 'property': "
+                        "'scanout-enabled' } }");
+        g_assert_true(qdict_get_bool(rsp, "return"));
+        qobject_unref(rsp);
+    }
+
+    qtest_shutdown(dst);
+    gpu_test_stop(&src);
+}
+
+static void test_large_blob(void)
+{
+    GPUTest src;
+    QOSState *dst;
+    QDict *rsp, *error;
+    g_autofree char *uri = NULL;
+    g_autofree char *incoming = NULL;
+    struct virtio_gpu_resource_create_blob cblob;
+    struct virtio_gpu_resource_unref unref;
+
+    if (!qtest_has_device("virtio-gpu-pci")) {
+        g_test_skip("virtio-gpu-pci is not available");
+        return;
+    }
+
+    uri = g_strdup_printf("unix:%s/qtest-virtio-gpu-large-mig-%d.sock",
+                          g_get_tmp_dir(), getpid());
+
+    gpu_test_start(&src, "virtio-gpu-pci,blob=on", GPU_BLOB_ARGS);
+
+    memset(&cblob, 0, sizeof(cblob));
+    gpu_req_init(&cblob.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+    cblob.resource_id = cpu_to_le32(1);
+    cblob.blob_mem = cpu_to_le32(VIRTIO_GPU_BLOB_MEM_GUEST);
+    cblob.size = cpu_to_le64(5ULL * 1024 * 1024 * 1024);
+    gpu_cmd_nodata(&src, &cblob, sizeof(cblob), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* A blob that does not fit the migration stream blocks migration. */
+    rsp = qtest_qmp(src.qs->qts,
+                    "{ 'execute': 'migrate', 'arguments': { 'uri': %s } }",
+                    uri);
+    g_assert(qdict_haskey(rsp, "error"));
+    error = qdict_get_qdict(rsp, "error");
+    g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
+                            "a large virtio-gpu blob is present"));
+    qobject_unref(rsp);
+
+    memset(&unref, 0, sizeof(unref));
+    gpu_req_init(&unref.hdr, VIRTIO_GPU_CMD_RESOURCE_UNREF);
+    unref.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&src, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Removing the blob lifts the blocker again. */
+    incoming = g_strdup_printf("-incoming %s " GPU_BLOB_ARGS, uri);
+    dst = qtest_pc_boot("-vga none -device virtio-gpu-pci,blob=on,id=gpu0,"
+                        "addr=04.0 %s", incoming);
+    migrate(src.qs, dst, uri);
+    qtest_shutdown(dst);
+
+    gpu_test_stop(&src);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/virtio-gpu/pci/2d", test_2d_pci);
     qtest_add_func("/virtio-gpu/vga/2d", test_2d_vga);
+    qtest_add_func("/virtio-gpu/pci/blob", test_blob_pci);
     qtest_add_func("/virtio-gpu/pci/gl", test_gl);
     qtest_add_func("/virtio-gpu/migration", test_migration);
+    qtest_add_func("/virtio-gpu/blob-migration", test_blob_migration);
+    qtest_add_func("/virtio-gpu/large-blob", test_large_blob);
 
     return g_test_run();
 }
