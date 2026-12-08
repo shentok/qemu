@@ -3096,8 +3096,8 @@ impl VirtIOGPURust {
                 } => {
                     let (width, height, stride, offset, format) = if scanout.fb_format != 0 {
                         (
-                            scanout.fb_width,
-                            scanout.fb_height,
+                            scanout.width,
+                            scanout.height,
                             scanout.fb_stride as i32,
                             scanout.fb_offset as usize,
                             scanout.fb_format,
