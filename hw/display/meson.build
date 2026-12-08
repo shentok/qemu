@@ -106,12 +106,14 @@ if config_all_devices.has_key('CONFIG_VIRTIO_GPU')
                       if_true: files('virtio-gpu-mapping-c.c'))
   endif
   if host_os == 'linux'
-    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
                       if_true: files('virtio-gpu-udmabuf.c'))
   else
-    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU_C',
+    virtio_gpu_ss.add(when: 'CONFIG_VIRTIO_GPU',
                       if_true: files('virtio-gpu-udmabuf-stubs.c'))
   endif
+  virtio_gpu_ss.add(when: 'CONFIG_X_VIRTIO_GPU_RUST',
+                    if_true: files('virtio-gpu-udmabuf-rust.c'))
   virtio_gpu_ss.add(when: ['CONFIG_VHOST_USER_GPU', 'CONFIG_VIRTIO_GPU_C'],
                     if_true: files('vhost-user-gpu.c'))
   hw_display_modules += {'virtio-gpu': virtio_gpu_ss}

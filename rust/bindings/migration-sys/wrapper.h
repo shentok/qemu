@@ -9,3 +9,4 @@
 
 #include "migration/vmstate.h"
 #include "migration/qemu-file-types.h"
+#include "migration/blocker.h"

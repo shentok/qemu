@@ -6,6 +6,9 @@ pub use qemu_macros::ToMigrationState;
 pub mod migratable;
 pub use migratable::*;
 
+pub mod blocker;
+pub use blocker::MigrationBlocker;
+
 // preserve one-item-per-"use" syntax, it is clearer
 // for prelude-like modules
 #[rustfmt::skip]

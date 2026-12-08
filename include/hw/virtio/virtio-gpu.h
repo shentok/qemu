@@ -398,6 +398,16 @@ int virtio_gpu_update_dmabuf(VirtIOGPU *g,
                              struct virtio_gpu_framebuffer *fb,
                              struct virtio_gpu_rect *r);
 
+/* virtio-gpu-udmabuf-rust.c */
+struct virtio_gpu_rust_udmabuf;
+
+bool virtio_gpu_rust_have_udmabuf(void);
+struct virtio_gpu_rust_udmabuf *
+virtio_gpu_rust_udmabuf_map(struct iovec *iov, unsigned int iov_cnt,
+                            uint64_t blob_size);
+void *virtio_gpu_rust_udmabuf_ptr(struct virtio_gpu_rust_udmabuf *udmabuf);
+void virtio_gpu_rust_udmabuf_unmap(struct virtio_gpu_rust_udmabuf *udmabuf);
+
 void virtio_gpu_update_scanout(VirtIOGPU *g,
                                uint32_t scanout_id,
                                struct virtio_gpu_simple_resource *res,

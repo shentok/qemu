@@ -17,6 +17,7 @@ _virtio_gpu_device_sources = [
   'src/lib.rs',
   'src/bindings.rs',
   'src/device.rs',
+  'src/udmabuf.rs',
   'src/ui.rs',
 ]
 _virtio_gpu_device_rust_args = []

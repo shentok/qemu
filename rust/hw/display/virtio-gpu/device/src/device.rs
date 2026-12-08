@@ -19,12 +19,13 @@ use std::{
     ffi::{c_int, c_void, CStr},
     mem::size_of,
     ptr,
+    sync::Mutex,
 };
 
 use bql::prelude::*;
 use common::prelude::*;
 use hwcore::prelude::*;
-use migration::{bindings as mig, prelude::*};
+use migration::{bindings as mig, prelude::*, MigrationBlocker};
 use qom::prelude::*;
 use virtio::{
     bindings::{self as sys, iovec, VirtQueue, VirtQueueElement},
@@ -39,7 +40,7 @@ use util::prelude::*;
 
 #[cfg(VIRGL)]
 use crate::virgl;
-use crate::{bindings as gpu, ui};
+use crate::{bindings as gpu, udmabuf, ui};
 
 /// QOM type name of the Rust device.
 ///
@@ -61,6 +62,9 @@ const MAX_SCANOUTS: u32 = 16;
 
 /// `VIRTIO_GPU_F_EDID`.
 const FEATURE_EDID: u64 = 1 << 1;
+
+/// `VIRTIO_GPU_F_RESOURCE_BLOB`.
+const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
 
 /// `VIRTIO_GPU_FLAG_FENCE`.
 const FLAG_FENCE: u32 = 1 << 0;
@@ -96,6 +100,12 @@ const EINVAL: c_int = 22;
 enum Backing {
     /// A 2D resource rendered by QEMU's pixman display code.
     Pixman { pixman_format: u32, data: Vec<u8> },
+    /// A resource backed by guest memory, described by a blob command.
+    Blob {
+        blob_size: u64,
+        /// The host view of the guest mapping, created on demand.
+        udmabuf: Option<udmabuf::Mapping>,
+    },
     /// A resource owned by virglrenderer.
     #[cfg_attr(not(VIRGL), allow(dead_code))]
     Virgl,
@@ -112,6 +122,8 @@ struct Resource {
     /// The virtio-gpu format, as sent by the guest.
     format: u32,
     backing: Backing,
+    /// Whether this resource holds one of the registered large blobs.
+    large_blob: bool,
     dma_as: *mut vgpu::AddressSpace,
     iov: *mut vgpu::iovec,
     iov_cnt: u32,
@@ -125,6 +137,7 @@ impl Resource {
             height,
             format,
             backing,
+            large_blob: false,
             dma_as: ptr::null_mut(),
             iov: ptr::null_mut(),
             iov_cnt: 0,
@@ -158,6 +171,37 @@ impl Resource {
         Self::new(width, height, 0, Backing::Virgl)
     }
 
+    /// Create a guest-backed blob resource.
+    ///
+    /// The pixels live in guest memory and are mapped by a later
+    /// `RESOURCE_ATTACH_BACKING` or by the create command itself.
+    fn new_blob(blob_size: u64) -> Self {
+        Self::new(
+            0,
+            0,
+            0,
+            Backing::Blob {
+                blob_size,
+                udmabuf: None,
+            },
+        )
+    }
+
+    /// Whether this is a blob resource.
+    fn is_blob(&self) -> bool {
+        matches!(&self.backing, Backing::Blob { .. })
+    }
+
+    /// The host view of a blob's pixels, if it has been mapped.
+    fn blob_ptr(&self) -> *mut u8 {
+        match &self.backing {
+            Backing::Blob { udmabuf, .. } => udmabuf
+                .as_ref()
+                .map_or(ptr::null_mut(), udmabuf::Mapping::as_ptr),
+            _ => ptr::null_mut(),
+        }
+    }
+
     /// Release the guest mapping, if any.
     fn detach(&mut self) {
         if self.iov.is_null() {
@@ -169,6 +213,9 @@ impl Resource {
         self.iov = ptr::null_mut();
         self.iov_cnt = 0;
         self.addrs = ptr::null_mut();
+        if let Backing::Blob { udmabuf, .. } = &mut self.backing {
+            *udmabuf = None;
+        }
     }
 
     /// Destroy a virgl resource, detaching its guest mapping first.
@@ -189,9 +236,42 @@ impl Resource {
     }
 }
 
+/// The number of large blobs and the migration blocker they install.
+///
+/// Large blobs cannot be represented in the 32-bit migration stream, so the
+/// C device blocks migration while one exists.  The state is global because
+/// migration blockers affect the whole machine.
+static LARGE_BLOBS: Mutex<(usize, Option<MigrationBlocker>)> = Mutex::new((0, None));
+
+/// Block migration if this is the first large blob.
+fn add_large_blob() -> bool {
+    let mut state = LARGE_BLOBS.lock().unwrap();
+    if state.0 == 0 {
+        let Some(blocker) = MigrationBlocker::new(c"a large virtio-gpu blob is present") else {
+            return false;
+        };
+        state.1 = Some(blocker);
+    }
+    state.0 += 1;
+    true
+}
+
+/// Account for a destroyed large blob, allowing migration again if it was the
+/// last one.
+fn remove_large_blob() {
+    let mut state = LARGE_BLOBS.lock().unwrap();
+    state.0 = state.0.saturating_sub(1);
+    if state.0 == 0 {
+        state.1 = None;
+    }
+}
+
 impl Drop for Resource {
     fn drop(&mut self) {
         self.detach();
+        if self.large_blob {
+            remove_large_blob();
+        }
     }
 }
 
@@ -254,6 +334,8 @@ pub struct VirtIOGPURust {
     yres: u32,
     #[property(rename = "edid", default = true)]
     edid: bool,
+    #[property(rename = "blob", default = false)]
+    blob: bool,
     #[property(rename = "x-scanout-vmstate-version", default = 2)]
     scanout_vmstate_version: u32,
 
@@ -437,6 +519,16 @@ impl VirtIOGPURust {
             return Err(util::Error::msg("invalid max_outputs > 16"));
         }
 
+        // Guest-backed blobs need a way to turn guest memory into a host
+        // mapping, just like the C device.
+        #[cfg(VIRGL)]
+        let blob_backend = self.gl_mode.get() || udmabuf::available();
+        #[cfg(not(VIRGL))]
+        let blob_backend = udmabuf::available();
+        if self.blob && !blob_backend {
+            return Err(util::Error::msg("need udmabuf for blob resources"));
+        }
+
         self.req_state.borrow_mut()[0] = ReqState {
             width: self.xres,
             height: self.yres,
@@ -525,11 +617,14 @@ impl VirtIOGPURust {
     }
 
     fn get_features(&self, features: u64) -> u64 {
+        let mut features = features;
         if self.edid {
-            features | FEATURE_EDID
-        } else {
-            features
+            features |= FEATURE_EDID;
         }
+        if self.blob {
+            features |= FEATURE_RESOURCE_BLOB;
+        }
+        features
     }
 
     fn get_config(&self, config: &mut [u8]) {
@@ -727,6 +822,113 @@ impl VirtIOGPURust {
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
             }
 
+            gpu::VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB => {
+                if !self.blob {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+                let Some(cmd) = (unsafe { read_cmd::<gpu::virtio_gpu_resource_create_blob>(elem) })
+                else {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                };
+
+                if cmd.resource_id == 0 {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                }
+                if cmd.blob_mem != gpu::VIRTIO_GPU_BLOB_MEM_GUEST
+                    && cmd.blob_flags != gpu::VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE
+                {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+
+                let mut resources = self.resources.borrow_mut();
+                if resources.contains_key(&cmd.resource_id) {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                }
+
+                let mut res = Resource::new_blob(cmd.size);
+                if cmd.nr_entries != 0 {
+                    let mut addrs = ptr::null_mut();
+                    let mut iov = ptr::null_mut();
+                    let mut iov_cnt = 0;
+                    let ret = unsafe {
+                        mapping::create_mapping(
+                            c"virtio-gpu".as_ptr(),
+                            self.dma_as().cast::<vgpu::AddressSpace>(),
+                            (*elem).out_sg.cast(),
+                            (*elem).out_num,
+                            size_of::<gpu::virtio_gpu_resource_create_blob>(),
+                            cmd.nr_entries,
+                            &mut addrs,
+                            &mut iov,
+                            &mut iov_cnt,
+                        )
+                    };
+                    if ret < 0 {
+                        return unsafe {
+                            self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                        };
+                    }
+                    res.dma_as = self.dma_as().cast::<vgpu::AddressSpace>();
+                    res.addrs = addrs;
+                    res.iov = iov;
+                    res.iov_cnt = iov_cnt;
+                    if unsafe { iov_size(res.iov, res.iov_cnt) } < cmd.size {
+                        // Dropping `res` cleans up the mapping.
+                        return unsafe {
+                            self.respond_nodata(
+                                elem,
+                                &hdr,
+                                gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
+                            )
+                        };
+                    }
+                    let Some(mapping) = udmabuf::Mapping::new(res.iov, res.iov_cnt, cmd.size)
+                    else {
+                        // Dropping `res` cleans up the mapping.
+                        return unsafe {
+                            self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                        };
+                    };
+                    if let Backing::Blob { udmabuf, .. } = &mut res.backing {
+                        *udmabuf = Some(mapping);
+                    }
+                }
+
+                // Large blobs cannot be stored in the migration stream, so
+                // block migration while one exists.
+                if cmd.size > u64::from(u32::MAX) {
+                    if !add_large_blob() {
+                        return unsafe {
+                            self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                        };
+                    }
+                    res.large_blob = true;
+                }
+
+                resources.insert(cmd.resource_id, res);
+                drop(resources);
+
+                unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
+            }
+
             gpu::VIRTIO_GPU_CMD_RESOURCE_UNREF => {
                 let Some(cmd) = (unsafe { read_cmd::<gpu::virtio_gpu_resource_unref>(elem) })
                 else {
@@ -804,6 +1006,31 @@ impl VirtIOGPURust {
                 res.iov = iov;
                 res.iov_cnt = iov_cnt;
 
+                if let Backing::Blob { blob_size, .. } = &res.backing {
+                    let blob_size = *blob_size;
+                    if unsafe { iov_size(res.iov, res.iov_cnt) } < blob_size {
+                        res.detach();
+                        return unsafe {
+                            self.respond_nodata(
+                                elem,
+                                &hdr,
+                                gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
+                            )
+                        };
+                    }
+                    let Some(mapping) = udmabuf::Mapping::new(res.iov, res.iov_cnt, blob_size)
+                    else {
+                        res.detach();
+                        return unsafe {
+                            self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                        };
+                    };
+                    let Backing::Blob { udmabuf, .. } = &mut res.backing else {
+                        unreachable!()
+                    };
+                    *udmabuf = Some(mapping);
+                }
+
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
             }
 
@@ -826,6 +1053,11 @@ impl VirtIOGPURust {
                         )
                     };
                 };
+                // The display surface of a blob points into the guest
+                // mapping, so remove it before unmapping.
+                if res.is_blob() {
+                    self.disable_scanouts(cmd.resource_id);
+                }
                 res.detach();
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
@@ -849,6 +1081,15 @@ impl VirtIOGPURust {
                         )
                     };
                 };
+                if res.is_blob() {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                }
                 if res.iov.is_null() || !rect_fits(&cmd.r, res.width, res.height) {
                     return unsafe {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
@@ -914,10 +1155,41 @@ impl VirtIOGPURust {
                         )
                     };
                 };
-                if !rect_fits(&cmd.r, res.width, res.height) {
+                let is_blob = res.is_blob();
+                if !is_blob && !rect_fits(&cmd.r, res.width, res.height) {
                     return unsafe {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
                     };
+                }
+                if is_blob {
+                    // Blobs have no resource dimensions of their own; the
+                    // flush rectangle only has to touch a scanout that shows
+                    // the resource.
+                    let scanouts = self.scanouts.borrow();
+                    let within_bounds =
+                        scanouts
+                            .iter()
+                            .take(self.max_outputs as usize)
+                            .any(|scanout| {
+                                scanout.resource_id == cmd.resource_id
+                                    && u64::from(cmd.r.x)
+                                        < u64::from(scanout.x) + u64::from(scanout.width)
+                                    && u64::from(cmd.r.x) + u64::from(cmd.r.width)
+                                        >= u64::from(scanout.x)
+                                    && u64::from(cmd.r.y)
+                                        < u64::from(scanout.y) + u64::from(scanout.height)
+                                    && u64::from(cmd.r.y) + u64::from(cmd.r.height)
+                                        >= u64::from(scanout.y)
+                            });
+                    if !within_bounds {
+                        return unsafe {
+                            self.respond_nodata(
+                                elem,
+                                &hdr,
+                                gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
+                            )
+                        };
+                    }
                 }
 
                 let scanouts = self.scanouts.borrow();
@@ -969,6 +1241,16 @@ impl VirtIOGPURust {
                         )
                     };
                 };
+
+                if res.is_blob() {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                }
 
                 if cmd.r.width < MIN_SCANOUT_SIZE
                     || cmd.r.height < MIN_SCANOUT_SIZE
@@ -1037,6 +1319,150 @@ impl VirtIOGPURust {
                     fb_width,
                     fb_height,
                     fb_stride: stride as u32,
+                    fb_offset: offset as u32,
+                };
+
+                unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
+            }
+
+            gpu::VIRTIO_GPU_CMD_SET_SCANOUT_BLOB => {
+                if !self.blob {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+                let Some(cmd) = (unsafe { read_cmd::<gpu::virtio_gpu_set_scanout_blob>(elem) })
+                else {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                };
+
+                if cmd.scanout_id >= self.max_outputs {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID)
+                    };
+                }
+                if cmd.resource_id == 0 {
+                    self.disable_scanout(cmd.scanout_id as usize);
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA)
+                    };
+                }
+
+                let resources = self.resources.borrow();
+                let Some(res) = resources.get(&cmd.resource_id) else {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                };
+                let Backing::Blob { blob_size, .. } = &res.backing else {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                };
+                if res.iov.is_null() {
+                    return unsafe {
+                        self.respond_nodata(
+                            elem,
+                            &hdr,
+                            gpu::VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID,
+                        )
+                    };
+                }
+
+                let pixman_format = pixman_format(cmd.format);
+                if pixman_format == 0 {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+
+                // All supported formats are 32 bits per pixel.
+                let bytes_pp = BYTES_PER_PIXEL as u64;
+                let width = u64::from(cmd.width);
+                let stride = u64::from(cmd.strides[0]);
+                if stride < width * bytes_pp || stride > i32::MAX as u64 {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+                let offset = u64::from(cmd.offsets[0])
+                    + u64::from(cmd.r.x) * bytes_pp
+                    + u64::from(cmd.r.y) * stride;
+                let fbend = offset + stride * u64::from(cmd.r.height);
+                if offset > u64::from(u32::MAX) || fbend > *blob_size {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+                if cmd.r.width < MIN_SCANOUT_SIZE
+                    || cmd.r.height < MIN_SCANOUT_SIZE
+                    || u64::from(cmd.r.x) + u64::from(cmd.r.width) > width
+                    || u64::from(cmd.r.y) + u64::from(cmd.r.height) > u64::from(cmd.height)
+                {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+
+                // The pixels may live in non-contiguous guest ranges, which
+                // the C helper maps as a udmabuf.
+                let data = res.blob_ptr();
+                if data.is_null() {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    };
+                }
+                // From here on the guest uses the GPU display, like the C
+                // device setting `VirtIOGPUBase::enable`.
+                self.gpu_enabled.set(true);
+                let surface = unsafe {
+                    ui::create_surface(
+                        cmd.r.width as i32,
+                        cmd.r.height as i32,
+                        pixman_format,
+                        stride as i32,
+                        data.add(offset as usize),
+                    )
+                };
+                if surface.is_null() {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    };
+                }
+
+                let con = self.consoles.get()[cmd.scanout_id as usize];
+                if con.is_null() {
+                    unsafe { ui::free_surface(surface) };
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    };
+                }
+                unsafe { ui::set_surface(con, surface) };
+                let fb_width = cmd.width;
+                let fb_height = cmd.height;
+                let fb_stride = cmd.strides[0];
+                drop(resources);
+
+                self.scanouts.borrow_mut()[cmd.scanout_id as usize] = Scanout {
+                    resource_id: cmd.resource_id,
+                    x: cmd.r.x,
+                    y: cmd.r.y,
+                    width: cmd.r.width,
+                    height: cmd.r.height,
+                    fb_format: pixman_format,
+                    fb_width,
+                    fb_height,
+                    fb_stride,
                     fb_offset: offset as u32,
                 };
 
@@ -1146,6 +1572,17 @@ impl VirtIOGPURust {
                     return;
                 }
                 self.copy_cursor_data(scanout_id, data.as_ptr().cast());
+            }
+            Backing::Blob { blob_size, .. } => {
+                let len = usize::from(CURSOR_WIDTH) * usize::from(CURSOR_HEIGHT) * 4;
+                if *blob_size < len as u64 {
+                    return;
+                }
+                let data = res.blob_ptr();
+                if data.is_null() {
+                    return;
+                }
+                self.copy_cursor_data(scanout_id, data.cast());
             }
             Backing::Virgl => {
                 #[cfg(VIRGL)]
@@ -2032,9 +2469,9 @@ impl VirtIOGPURustGl {
     }
 
     fn gl_get_features(&self, features: u64) -> u64 {
-        self.parent_obj.get_features(features)
-            | (1 << gpu::VIRTIO_GPU_F_VIRGL)
-            | (1 << gpu::VIRTIO_GPU_F_CONTEXT_INIT)
+        // Blob resources are not implemented by the GL device yet.
+        let features = self.parent_obj.get_features(features) & !FEATURE_RESOURCE_BLOB;
+        features | (1 << gpu::VIRTIO_GPU_F_VIRGL) | (1 << gpu::VIRTIO_GPU_F_CONTEXT_INIT)
     }
 
     fn gl_get_config(&self, config: &mut [u8]) {
@@ -2167,6 +2604,15 @@ fn intersect(r: &gpu::virtio_gpu_rect, scanout: &Scanout) -> Option<(u32, u32, u
         (x1 - x0) as u32,
         (y1 - y0) as u32,
     ))
+}
+
+/// Total length of the mapped guest buffers.
+unsafe fn iov_size(iov: *const vgpu::iovec, count: u32) -> u64 {
+    let mut size = 0u64;
+    for i in 0..count as usize {
+        size += unsafe { (*iov.add(i)).iov_len } as u64;
+    }
+    size
 }
 
 /// Return whether `r` lies completely inside a `width` x `height` resource.
