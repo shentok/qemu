@@ -2700,6 +2700,30 @@ static VMSTATE_INFO_VIRTIO_GPU: mig::VMStateInfo = mig::VMStateInfo {
     save: None,
 };
 
+static VMSTATE_INFO_VIRTIO_GPU_BLOB: mig::VMStateInfo = mig::VMStateInfo {
+    name: c"blob".as_ptr(),
+    get: Some(virtio_gpu_blob_get),
+    put: Some(virtio_gpu_blob_put),
+    load: None,
+    save: None,
+};
+
+const VMSTATE_VIRTIO_GPU_BLOB: VMStateDescription<VirtIOGPURust> =
+    VMStateDescriptionBuilder::<VirtIOGPURust>::new()
+        .name(c"virtio-gpu/blob")
+        .version_id(VIRTIO_GPU_VM_VERSION)
+        .minimum_version_id(VIRTIO_GPU_VM_VERSION)
+        .needed(&VirtIOGPURust::blob_needed)
+        .fields(vmstate_fields! {
+            mig::VMStateField {
+                name: c"virtio-gpu/blob".as_ptr(),
+                info: std::ptr::addr_of!(VMSTATE_INFO_VIRTIO_GPU_BLOB),
+                flags: mig::VMStateFlags::VMS_SINGLE,
+                ..common::Zeroable::ZERO
+            },
+        })
+        .build();
+
 const VMSTATE_VIRTIO_GPU: VMStateDescription<VirtIOGPURust> =
     VMStateDescriptionBuilder::<VirtIOGPURust>::new()
         .name(c"virtio-gpu")
@@ -2719,6 +2743,9 @@ const VMSTATE_VIRTIO_GPU: VMStateDescription<VirtIOGPURust> =
                 flags: mig::VMStateFlags::VMS_SINGLE,
                 ..common::Zeroable::ZERO
             },
+        })
+        .subsections(vmstate_subsections! {
+            VMSTATE_VIRTIO_GPU_BLOB
         })
         .build();
 
@@ -2918,7 +2945,132 @@ unsafe extern "C" fn virtio_gpu_get(
     unsafe { mig::qemu_file_get_error(f) }
 }
 
+/// Save the guest-backed blobs in the format used by the C device.
+unsafe extern "C" fn virtio_gpu_blob_put(
+    f: *mut util::bindings::QEMUFile,
+    pv: *mut c_void,
+    _size: usize,
+    _field: *const mig::VMStateField,
+    _vmdesc: *mut util::bindings::JSONWriter,
+) -> c_int {
+    let dev = unsafe { &*pv.cast::<VirtIOGPURust>() };
+    let resources = unsafe { &*dev.resources.as_ptr() };
+
+    for (id, res) in resources {
+        let Backing::Blob { blob_size, .. } = &res.backing else {
+            continue;
+        };
+        unsafe {
+            mig::qemu_put_be32(f, *id);
+            // The C stream stores the size in 32 bits.
+            mig::qemu_put_be32(f, *blob_size as u32);
+            mig::qemu_put_be32(f, res.iov_cnt);
+            for i in 0..res.iov_cnt as usize {
+                mig::qemu_put_be64(f, *res.addrs.add(i));
+                mig::qemu_put_be32(f, (*res.iov.add(i)).iov_len as u32);
+            }
+        }
+    }
+    unsafe { mig::qemu_put_be32(f, 0) };
+
+    unsafe { mig::qemu_file_get_error(f) }
+}
+
+/// Load the guest-backed blobs in the format used by the C device.
+unsafe extern "C" fn virtio_gpu_blob_get(
+    f: *mut util::bindings::QEMUFile,
+    pv: *mut c_void,
+    _size: usize,
+    _field: *const mig::VMStateField,
+) -> c_int {
+    let dev = unsafe { &*pv.cast::<VirtIOGPURust>() };
+    let resources = unsafe { &mut *dev.resources.as_ptr() };
+
+    loop {
+        let id = unsafe { mig::qemu_get_be32(f) };
+        if id == 0 {
+            break;
+        }
+        if resources.contains_key(&id) {
+            return -EINVAL;
+        }
+
+        let blob_size = u64::from(unsafe { mig::qemu_get_be32(f) });
+        let mut res = Resource::new_blob(blob_size);
+        let mut blob_mapping = None;
+        let iov_cnt = unsafe { mig::qemu_get_be32(f) };
+        let mut addrs = ptr::null_mut::<u64>();
+        let mut iov = ptr::null_mut::<vgpu::iovec>();
+        if iov_cnt > 0 {
+            addrs = unsafe { g_malloc0(iov_cnt as usize * size_of::<u64>()) }.cast::<u64>();
+            iov = unsafe { g_malloc0(iov_cnt as usize * size_of::<vgpu::iovec>()) }
+                .cast::<vgpu::iovec>();
+            if addrs.is_null() || iov.is_null() {
+                unsafe {
+                    g_free(addrs.cast());
+                    g_free(iov.cast());
+                }
+                return -EINVAL;
+            }
+            for i in 0..iov_cnt as usize {
+                unsafe {
+                    *addrs.add(i) = mig::qemu_get_be64(f);
+                    (*iov.add(i)).iov_len = mig::qemu_get_be32(f) as usize;
+                }
+            }
+            if unsafe { iov_size(iov, iov_cnt) } < blob_size {
+                unsafe {
+                    g_free(addrs.cast());
+                    g_free(iov.cast());
+                }
+                return -EINVAL;
+            }
+
+            let mut mapped = iov_cnt;
+            if !unsafe {
+                mapping::restore_mapping(
+                    dev.dma_as().cast::<vgpu::AddressSpace>(),
+                    addrs,
+                    iov,
+                    &mut mapped,
+                )
+            } {
+                unsafe {
+                    mapping::cleanup_iov(dev.dma_as().cast::<vgpu::AddressSpace>(), iov, mapped);
+                    g_free(addrs.cast());
+                }
+                return -EINVAL;
+            }
+
+            let Some(mapping) = udmabuf::Mapping::new(iov, iov_cnt, blob_size) else {
+                unsafe {
+                    mapping::cleanup_iov(dev.dma_as().cast::<vgpu::AddressSpace>(), iov, mapped);
+                    g_free(addrs.cast());
+                }
+                return -EINVAL;
+            };
+            blob_mapping = Some(mapping);
+        }
+
+        res.backing = Backing::Blob {
+            blob_size,
+            udmabuf: blob_mapping,
+        };
+        res.dma_as = dev.dma_as().cast();
+        res.addrs = addrs;
+        res.iov = iov;
+        res.iov_cnt = iov_cnt;
+        resources.insert(id, res);
+    }
+
+    unsafe { mig::qemu_file_get_error(f) }
+}
+
 impl VirtIOGPURust {
+    fn blob_needed(&self) -> bool {
+        self.blob
+    }
+
     fn post_load(&self, _version_id: u8) -> Result<(), migration::InvalidError> {
         let scanouts = self.scanouts.borrow();
         let resources = self.resources.borrow();
@@ -2937,30 +3089,54 @@ impl VirtIOGPURust {
                 continue;
             }
 
-            let Backing::Pixman {
-                pixman_format,
-                data,
-            } = &res.backing
-            else {
-                continue;
-            };
-
-            let (width, height, stride, offset, format) = if scanout.fb_format != 0 {
-                (
-                    scanout.fb_width,
-                    scanout.fb_height,
-                    scanout.fb_stride as i32,
-                    scanout.fb_offset as usize,
-                    scanout.fb_format,
-                )
-            } else {
-                (
-                    res.width,
-                    res.height,
-                    res.width as i32 * BYTES_PER_PIXEL as i32,
-                    0,
-                    *pixman_format,
-                )
+            let (data, width, height, stride, format, offset) = match &res.backing {
+                Backing::Pixman {
+                    pixman_format,
+                    data,
+                } => {
+                    let (width, height, stride, offset, format) = if scanout.fb_format != 0 {
+                        (
+                            scanout.fb_width,
+                            scanout.fb_height,
+                            scanout.fb_stride as i32,
+                            scanout.fb_offset as usize,
+                            scanout.fb_format,
+                        )
+                    } else {
+                        (
+                            res.width,
+                            res.height,
+                            res.width as i32 * BYTES_PER_PIXEL as i32,
+                            0,
+                            *pixman_format,
+                        )
+                    };
+                    (
+                        data.as_ptr() as *mut u8,
+                        width,
+                        height,
+                        stride,
+                        format,
+                        offset,
+                    )
+                }
+                Backing::Blob { .. } => {
+                    // The pixels live in guest memory and are mapped again
+                    // when the blob subsection is loaded.
+                    let data = res.blob_ptr();
+                    if scanout.fb_format == 0 || data.is_null() {
+                        return Err(migration::InvalidError);
+                    }
+                    (
+                        data,
+                        scanout.width,
+                        scanout.height,
+                        scanout.fb_stride as i32,
+                        scanout.fb_format,
+                        scanout.fb_offset as usize,
+                    )
+                }
+                Backing::Virgl => continue,
             };
 
             let surface = unsafe {
@@ -2969,7 +3145,7 @@ impl VirtIOGPURust {
                     height as i32,
                     format,
                     stride,
-                    data.as_ptr().add(offset) as *mut u8,
+                    data.add(offset),
                 )
             };
             if surface.is_null() {
