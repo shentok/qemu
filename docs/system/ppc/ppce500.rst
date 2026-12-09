@@ -150,6 +150,107 @@ You can specify a real world SoC device that QEMU has built-in support but all
 these SoCs are e500v2 based MPC85xx series, hence you cannot test anything
 built for P4080 (e500mc), P5020 (e5500) and T2080 (e6500).
 
+Running U-Boot of NXP's reference boards
+----------------------------------------
+
+Given the device tree of a real board, the machine emulates that board,
+so mainline U-Boot for NXP's reference design boards (RDB) runs on it
+unmodified.  The following boards are known to work, with the device
+trees from Linux (``arch/powerpc/boot/dts/fsl``):
+
+============== ===================== ========== ========== ============ ======
+Board          Device tree           NOR flash  SPI flash  SD sector    ``-m``
+============== ===================== ========== ========== ============ ======
+P1020RDB-PC    ``p1020rdb-pc_32b``   16 MiB     16 MiB     0            1G
+P1020RDB-PC    ``p1020rdb-pc_36b``   16 MiB     16 MiB     0            1G
+(36-bit)
+P1020RDB-PD    ``p1020rdb-pd``       64 MiB     16 MiB     0            2G
+T1042D4RDB     ``t1042d4rdb``        128 MiB    64 MiB     8            4G
+============== ===================== ========== ========== ============ ======
+
+The ``qemu-e500`` branch of https://github.com/shentok/u-boot builds
+U-Boot for these boards on GitHub, one image for each boot source, and
+publishes the images together with the device trees as releases, e.g.
+``qemu-e500-v1``.  The images for NOR flash (``<board>-u-boot.bin``), SD
+cards (``<board>_SDCARD-u-boot-with-spl.bin`` and
+``T1042D4RDB_SDCARD-u-boot-with-spl-pbl.bin``) and SPI flash
+(``<board>_SPIFLASH-u-boot-with-spl.bin`` and
+``T1042D4RDB_SPIFLASH-u-boot-with-spl-pbl.bin``) boot on the machine;
+the images for NAND flash do not, since the machine does not boot from
+it.  To build an image yourself, configure U-Boot with the board's
+defconfig, e.g. ``P1020RDB-PC_SDCARD_defconfig``, and set
+``SYS_MALLOC_F_LEN`` to ``0x800``, which the I2C bus needs on which
+U-Boot looks for the memory's SPD.  For the SD card and SPI flash images
+of the P1020, also enable ``FSL_PREPBL_ESDHC_BOOT_SECTOR``, which
+prepends the boot block that the SoC's boot ROM reads.
+
+U-Boot sizes the memory from an SPD that QEMU synthesizes from ``-m``,
+except on the P1020RDB-PD, whose 2 GiB are soldered down.  Give the
+machine at least the amount listed above.  The T1042D4RDB needs ``-cpu
+e5500``; the machine takes the number of cores from the device tree.
+
+To boot from NOR flash, place the image at the end of an erased image of
+the board's flash, and attach it to the flash that the machine creates
+from the ``nor@0,0`` node of the device tree:
+
+.. code-block:: bash
+
+  $ size=$((16 * 1024 * 1024))
+  $ tr '\000' '\377' < /dev/zero | head -c $size > nor.img
+  $ dd if=P1020RDB-PC-u-boot.bin of=nor.img bs=1 conv=notrunc \
+       seek=$((size - $(stat -c %s P1020RDB-PC-u-boot.bin)))
+  $ qemu-system-ppc64 -M ppce500 -m 1G -dtb p1020rdb-pc_32b.dtb \
+      -blockdev driver=file,filename=nor.img,node-name=nor \
+      -object id=nor.0.0,drive=nor \
+      -nographic
+
+The machine boots from what the core fetches at its reset vector, which
+is the top of the flash once the flash has a backend.  ``-object``
+without a type sets properties of a device that the machine created from
+the device tree, here the backend of the flash.
+
+To boot from an SD card, write the image to the given sector of a card
+image whose size is a power of two.  The P1020 boots it from the boot
+block at the start of the card, the T1042 through the pre-boot loader
+(PBL) of the SoC, which starts at sector 8:
+
+.. code-block:: bash
+
+  $ truncate -s 64M sd.img
+  $ dd if=T1042D4RDB_SDCARD-u-boot-with-spl-pbl.bin of=sd.img bs=512 \
+       seek=8 conv=notrunc
+  $ qemu-system-ppc64 -M ppce500 -cpu e5500 -m 4G -dtb t1042d4rdb.dtb \
+      -drive if=none,id=sd,format=raw,file=sd.img \
+      -device sd-card,drive=sd \
+      -nographic
+
+To boot from SPI flash, place the image at the start of an erased image
+of the board's SPI flash, and attach it to the flash that the machine
+creates from the ``flash@0`` node of the eSPI controller.  The P1020
+boots it from the boot block, the T1042 through its PBL, both at the
+start of the flash.  The real boards select the boot source with
+switches; the machine boots from the SD card if it holds a boot image,
+otherwise from the SPI flash:
+
+.. code-block:: bash
+
+  $ size=$((16 * 1024 * 1024))
+  $ tr '\000' '\377' < /dev/zero | head -c $size > spi.img
+  $ dd if=P1020RDB-PC_SPIFLASH-u-boot-with-spl.bin of=spi.img \
+       conv=notrunc
+  $ qemu-system-ppc64 -M ppce500 -m 1G -dtb p1020rdb-pc_32b.dtb \
+      -blockdev driver=file,filename=spi.img,node-name=spi \
+      -object id=flash.0,drive=spi \
+      -nographic
+
+U-Boot then stops at the ``=>`` prompt after its autoboot fails, as
+there is no operating system to boot.  It reports the P1020 as an
+unknown CPU, since the machine does not report the SoC's version
+register value.  Messages about the I2C bus of the SPD and failed SPD
+reads are expected, as are the QMan and BMan errors on the T1042, whose
+data path is not emulated.  ``tests/functional/ppc64/test_e500.py`` boots
+all of these images.
+
 Networking
 ----------
 
