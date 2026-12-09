@@ -72,7 +72,7 @@ static void imx8mp_analog_reset(DeviceState *dev)
     s->analog[ANALOG_SYS_PLL3_MNIT_CTRL] = 0x00280081;
     s->analog[ANALOG_OSC_MISC_CFG] = 0x00000000;
     s->analog[ANALOG_ANAMIX_PLL_MNIT_CTL] = 0x00000000;
-    s->analog[ANALOG_DIGPROG] = 0x00824010;
+    s->analog[ANALOG_DIGPROG] = 0x00824310;
 
     /* all PLLs need to be locked */
     s->analog[ANALOG_AUDIO_PLL1_GEN_CTRL] |= ANALOG_PLL_LOCK;
