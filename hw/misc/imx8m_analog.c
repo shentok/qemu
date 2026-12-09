@@ -71,7 +71,7 @@ static void imx8m_analog_reset(DeviceState *dev)
     s->analog[ANALOG_SYS_PLL3_MNIT_CTRL] = 0x00280081;
     s->analog[ANALOG_OSC_MISC_CFG] = 0x00000000;
     s->analog[ANALOG_ANAMIX_PLL_MNIT_CTL] = 0x00000000;
-    s->analog[ANALOG_DIGPROG] = 0x00824010;
+    s->analog[ANALOG_DIGPROG] = k->digprog_reset;
 
     /* all PLLs need to be locked */
     s->analog[ANALOG_AUDIO_PLL1_GEN_CTRL] |= ANALOG_PLL_LOCK;
@@ -157,6 +157,7 @@ static void imx8mp_analog_class_init(ObjectClass *klass, const void *data)
     IMX8MAnalogClass *k = IMX8M_ANALOG_CLASS(klass);
 
     k->arm_pll_fdiv_ctl0_reset = 0x000fa031;
+    k->digprog_reset = 0x00824310;
     dc->desc = "i.MX 8M Plus Analog Module";
 }
 
@@ -166,6 +167,7 @@ static void imx8mm_analog_class_init(ObjectClass *klass, const void *data)
     IMX8MAnalogClass *k = IMX8M_ANALOG_CLASS(klass);
 
     k->arm_pll_fdiv_ctl0_reset = 0x000fa030;
+    k->digprog_reset = 0x00824110;
     dc->desc = "i.MX 8M Mini Analog Module";
 }
 

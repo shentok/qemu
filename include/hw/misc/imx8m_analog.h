@@ -86,6 +86,7 @@ struct IMX8MAnalogClass {
     SysBusDeviceClass parent_class;
 
     uint32_t arm_pll_fdiv_ctl0_reset;
+    uint32_t digprog_reset;
 };
 
 #endif /* IMX8M_ANALOG_H */
