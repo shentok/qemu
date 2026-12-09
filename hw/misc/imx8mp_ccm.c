@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 
+#include "hw/core/qdev-clock.h"
 #include "hw/misc/imx8mp_ccm.h"
 #include "migration/vmstate.h"
 
@@ -18,11 +19,36 @@
 
 #define CKIH_FREQ 16000000 /* 16MHz crystal input */
 
+#define CCM_WDOG_GATE_BASE      0x4530
+#define CCM_WDOG_GATE_STRIDE    0x10
+#define CCM_WDOG_GATE_MASK      0x3
+#define CCM_WDOG_GATE_ON        0x3
+#define CCM_WDOG_CLK_FREQ       24000000
+
+static inline uint32_t imx8mp_ccm_wdog_index(unsigned int i)
+{
+    return (CCM_WDOG_GATE_BASE + i * CCM_WDOG_GATE_STRIDE) / sizeof(uint32_t);
+}
+
+static void imx8mp_ccm_update_wdog_clk(IMX8MPCCMState *s, unsigned int i)
+{
+    bool enabled = (s->ccm[imx8mp_ccm_wdog_index(i)] & CCM_WDOG_GATE_MASK) ==
+                   CCM_WDOG_GATE_ON;
+
+    clock_update_hz(s->wdog_clk[i], enabled ? CCM_WDOG_CLK_FREQ : 0);
+}
+
 static void imx8mp_ccm_reset(DeviceState *dev)
 {
     IMX8MPCCMState *s = IMX8MP_CCM(dev);
+    unsigned int i;
 
     memset(s->ccm, 0, sizeof(s->ccm));
+
+    for (i = 0; i < ARRAY_SIZE(s->wdog_clk); i++) {
+        s->ccm[imx8mp_ccm_wdog_index(i)] = CCM_WDOG_GATE_ON;
+        imx8mp_ccm_update_wdog_clk(s, i);
+    }
 }
 
 #define CCM_INDEX(offset)   (((offset) & ~(hwaddr)0xF) / sizeof(uint32_t))
@@ -38,32 +64,39 @@ enum {
 static uint64_t imx8mp_set_clr_tog_read(void *opaque, hwaddr offset,
                                         unsigned size)
 {
-    const uint32_t *mmio = opaque;
+    IMX8MPCCMState *s = opaque;
 
-    return mmio[CCM_INDEX(offset)];
+    return s->ccm[CCM_INDEX(offset)];
 }
 
 static void imx8mp_set_clr_tog_write(void *opaque, hwaddr offset,
                                      uint64_t value, unsigned size)
 {
+    IMX8MPCCMState *s = opaque;
     const uint8_t  bitop = CCM_BITOP(offset);
     const uint32_t index = CCM_INDEX(offset);
-    uint32_t *mmio = opaque;
+    unsigned int i;
 
     switch (bitop) {
     case CCM_BITOP_NONE:
-        mmio[index]  = value;
+        s->ccm[index]  = value;
         break;
     case CCM_BITOP_SET:
-        mmio[index] |= value;
+        s->ccm[index] |= value;
         break;
     case CCM_BITOP_CLR:
-        mmio[index] &= ~value;
+        s->ccm[index] &= ~value;
         break;
     case CCM_BITOP_TOG:
-        mmio[index] ^= value;
+        s->ccm[index] ^= value;
         break;
     };
+
+    for (i = 0; i < ARRAY_SIZE(s->wdog_clk); i++) {
+        if (index == imx8mp_ccm_wdog_index(i)) {
+            imx8mp_ccm_update_wdog_clk(s, i);
+        }
+    }
 }
 
 static const struct MemoryRegionOps imx8mp_set_clr_tog_ops = {
@@ -87,21 +120,41 @@ static void imx8mp_ccm_init(Object *obj)
 {
     SysBusDevice *sd = SYS_BUS_DEVICE(obj);
     IMX8MPCCMState *s = IMX8MP_CCM(obj);
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(s->wdog_clk); i++) {
+        g_autofree char *name = g_strdup_printf("wdog%u_clk", i);
+
+        s->wdog_clk[i] = qdev_init_clock_out(DEVICE(s), name);
+    }
 
     memory_region_init_io(&s->iomem,
                           obj,
                           &imx8mp_set_clr_tog_ops,
-                          s->ccm,
+                          s,
                           TYPE_IMX8MP_CCM ".ccm",
                           sizeof(s->ccm));
 
     sysbus_init_mmio(sd, &s->iomem);
 }
 
+static int imx8mp_ccm_post_load(void *opaque, int version_id)
+{
+    IMX8MPCCMState *s = opaque;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(s->wdog_clk); i++) {
+        imx8mp_ccm_update_wdog_clk(s, i);
+    }
+
+    return 0;
+}
+
 static const VMStateDescription imx8mp_ccm_vmstate = {
     .name = TYPE_IMX8MP_CCM,
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = imx8mp_ccm_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(ccm, IMX8MPCCMState, CCM_MAX),
         VMSTATE_END_OF_LIST()

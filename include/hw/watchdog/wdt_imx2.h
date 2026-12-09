@@ -13,6 +13,7 @@
 #define WDT_IMX2_H
 
 #include "qemu/bitops.h"
+#include "hw/core/clock.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "hw/core/ptimer.h"
@@ -70,6 +71,7 @@ struct IMX2WdtState {
     /*< public >*/
     MemoryRegion mmio;
     qemu_irq irq;
+    Clock *clk;
 
     struct ptimer_state *timer;
     struct ptimer_state *itimer;

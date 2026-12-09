@@ -14,10 +14,16 @@
 #include "qemu/module.h"
 #include "system/watchdog.h"
 #include "migration/vmstate.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 
 #include "hw/watchdog/wdt_imx2.h"
 #include "trace.h"
+
+static bool imx2_wdt_clock_enabled(IMX2WdtState *s)
+{
+    return !clock_has_source(s->clk) || clock_is_enabled(s->clk);
+}
 
 static void imx2_wdt_interrupt(void *opaque)
 {
@@ -34,6 +40,10 @@ static void imx2_wdt_expired(void *opaque)
     IMX2WdtState *s = IMX2_WDT(opaque);
 
     trace_imx2_wdt_expired(DEVICE(s)->canonical_path);
+
+    if (!imx2_wdt_clock_enabled(s)) {
+        return;
+    }
 
     s->wrsr = IMX2_WDT_WRSR_TOUT;
 
@@ -71,6 +81,11 @@ static uint64_t imx2_wdt_read(void *opaque, hwaddr addr, unsigned int size)
 {
     IMX2WdtState *s = IMX2_WDT(opaque);
     uint16_t value = 0;
+
+    if (!imx2_wdt_clock_enabled(s)) {
+        trace_imx2_wdt_read(DEVICE(s)->canonical_path, addr, 0);
+        return 0;
+    }
 
     switch (addr) {
     case IMX2_WDT_WCR:
@@ -144,12 +159,35 @@ static void imx_wdt2_update_timer(IMX2WdtState *s, bool start)
     }
 }
 
+static void imx2_wdt_clock_update(void *opaque, ClockEvent event)
+{
+    IMX2WdtState *s = IMX2_WDT(opaque);
+
+    if (event != ClockUpdate || !s->timer || clock_is_enabled(s->clk)) {
+        return;
+    }
+
+    ptimer_transaction_begin(s->timer);
+    ptimer_stop(s->timer);
+    ptimer_transaction_commit(s->timer);
+
+    if (s->pretimeout_support) {
+        ptimer_transaction_begin(s->itimer);
+        ptimer_stop(s->itimer);
+        ptimer_transaction_commit(s->itimer);
+    }
+}
+
 static void imx2_wdt_write(void *opaque, hwaddr addr,
                            uint64_t value, unsigned int size)
 {
     IMX2WdtState *s = IMX2_WDT(opaque);
 
     trace_imx2_wdt_write(DEVICE(s)->canonical_path, addr, value);
+
+    if (!imx2_wdt_clock_enabled(s)) {
+        return;
+    }
 
     switch (addr) {
     case IMX2_WDT_WCR:
@@ -257,6 +295,14 @@ static const VMStateDescription vmstate_imx2_wdt = {
     }
 };
 
+static void imx2_wdt_init(Object *obj)
+{
+    IMX2WdtState *s = IMX2_WDT(obj);
+
+    s->clk = qdev_init_clock_in(DEVICE(s), "clk", imx2_wdt_clock_update, s,
+                                ClockUpdate);
+}
+
 static void imx2_wdt_realize(DeviceState *dev, Error **errp)
 {
     IMX2WdtState *s = IMX2_WDT(dev);
@@ -310,6 +356,7 @@ static const TypeInfo imx2_wdt_info = {
     .name          = TYPE_IMX2_WDT,
     .parent        = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(IMX2WdtState),
+    .instance_init = imx2_wdt_init,
     .class_init    = imx2_wdt_class_init,
 };
 

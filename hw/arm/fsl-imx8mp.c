@@ -12,6 +12,7 @@
 #include "system/address-spaces.h"
 #include "hw/arm/bsa.h"
 #include "hw/arm/fsl-imx8mp.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/misc/unimp.h"
 #include "hw/core/boards.h"
 #include "system/kvm.h"
@@ -740,8 +741,12 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
             { fsl_imx8mp_memmap[FSL_IMX8MP_WDOG3].addr, FSL_IMX8MP_WDOG3_IRQ },
         };
 
+        g_autofree char *clk_name = g_strdup_printf("wdog%d_clk", i);
+
         object_property_set_bool(OBJECT(&s->wdt[i]), "pretimeout-support",
                                  true, &error_abort);
+        qdev_connect_clock_in(DEVICE(&s->wdt[i]), "clk",
+                              qdev_get_clock_out(DEVICE(&s->ccm), clk_name));
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->wdt[i]), errp)) {
             return;
         }
