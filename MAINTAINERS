@@ -1611,6 +1611,7 @@ F: hw/intc/openpic_kvm.c
 F: include/hw/ppc/openpic_kvm.h
 F: docs/system/ppc/ppce500.rst
 F: tests/functional/ppc64/test_e500.py
+F: tests/functional/ppc64/test_rdb.py
 F: tests/functional/ppc/test_tuxrun.py
 
 mpc8544ds

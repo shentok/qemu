@@ -25,6 +25,7 @@ tests_ppc64_system_thorough = [
   'openbsd',
   'powernv',
   'pseries',
+  'rdb',
   'replay',
   'reverse_debug',
   'tabor',
