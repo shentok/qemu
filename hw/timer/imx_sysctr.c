@@ -13,6 +13,7 @@
 #include "hw/core/registerfields.h"
 #include "migration/vmstate.h"
 #include "qemu/bitops.h"
+#include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "trace.h"
@@ -44,12 +45,17 @@ REG32(CMPCR1, 0x12c)
 
 static uint64_t imx_sysctr_to_ticks(const IMXSysCtrState *s, uint64_t ns)
 {
-    return (ns * imx_sysctr_base_freq(s)) / NANOSECONDS_PER_SECOND;
+    return muldiv64(ns, imx_sysctr_base_freq(s), NANOSECONDS_PER_SECOND);
 }
 
+/*
+ * Rounds up, so that the counter has reached a compare value by the time
+ * a timer armed with the result expires.
+ */
 static uint64_t imx_sysctr_to_ns(IMXSysCtrState *s, uint64_t ticks)
 {
-    return (ticks * NANOSECONDS_PER_SECOND) / imx_sysctr_base_freq(s);
+    return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND,
+                             imx_sysctr_base_freq(s));
 }
 
 static uint64_t imx_sysctr_get_cntcv(const IMXSysCtrState *s)
@@ -79,13 +85,18 @@ static void imx_sysctr_update_int(IMXSysCtrState *s, int index)
 
 static void imx_sysctr_timer_update(IMXSysCtrState *s, int index)
 {
-    if (!(s->cmp[index].cr & CMPCR_EN) || !(s->cntcr & CNTCR_EN)) {
+    uint64_t cntcv = imx_sysctr_get_cntcv(s);
+
+    if (!(s->cmp[index].cr & CMPCR_EN) || !(s->cntcr & CNTCR_EN) ||
+        cntcv >= s->cmp[index].cv) {
+        /* Disabled, or already expired, which raises ISTAT below */
         timer_del(s->cmp[index].timer);
     } else {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        uint64_t delta = imx_sysctr_to_ns(s, s->cmp[index].cv - cntcv);
+
         timer_mod(s->cmp[index].timer,
-                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                    imx_sysctr_to_ns(s, s->cmp[index].cv -
-                                        imx_sysctr_get_cntcv(s)));
+                  delta < INT64_MAX - now ? now + delta : INT64_MAX);
     }
 
     imx_sysctr_update_int(s, index);
@@ -395,7 +406,7 @@ static void imx_sysctr_timeout0(void *opaque)
 
     trace_imx_sysctr_timeout(0);
 
-    imx_sysctr_update_int(s, 0);
+    imx_sysctr_timer_update(s, 0);
 }
 
 static void imx_sysctr_timeout1(void *opaque)
@@ -404,7 +415,7 @@ static void imx_sysctr_timeout1(void *opaque)
 
     trace_imx_sysctr_timeout(1);
 
-    imx_sysctr_update_int(s, 1);
+    imx_sysctr_timer_update(s, 1);
 }
 
 static void imx_sysctr_init(Object *obj)
