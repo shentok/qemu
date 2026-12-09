@@ -1505,7 +1505,9 @@ static void ppce500_add_spd_eeprom(QDevFdtContext *context, void *opaque)
     uint8_t spd[SPD_SIZE];
     I2CBus *bus;
 
-    if (fdt_node_check_compatible(context->fdt, 0, "fsl,T1040D4RDB") == 0) {
+    /* The T104xD4RDB boards share the layout of their DDR4 UDIMM slot */
+    if (fdt_node_check_compatible(context->fdt, 0, "fsl,T1040D4RDB") == 0 ||
+        fdt_node_check_compatible(context->fdt, 0, "fsl,T1042D4RDB") == 0) {
         bus = ppce500_find_i2c_bus(context, 0x118000);
         if (bus && ppce500_build_spd_ddr4(spd, machine->ram_size)) {
             at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, DDR4_SPD_SIZE, spd,
