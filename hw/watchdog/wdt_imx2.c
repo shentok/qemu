@@ -97,7 +97,7 @@ static uint64_t imx2_wdt_read(void *opaque, hwaddr addr, unsigned int size)
 
 static void imx_wdt2_update_itimer(IMX2WdtState *s, bool start)
 {
-    bool running = (s->wcr & IMX2_WDT_WCR_WDE) && (s->wcr & IMX2_WDT_WCR_WT);
+    bool running = s->wcr & IMX2_WDT_WCR_WDE;
     bool enabled = s->wicr & IMX2_WDT_WICR_WIE;
 
     ptimer_transaction_begin(s->itimer);
@@ -129,7 +129,7 @@ static void imx_wdt2_update_timer(IMX2WdtState *s, bool start)
     if (start) {
         ptimer_stop(s->timer);
     }
-    if ((s->wcr & IMX2_WDT_WCR_WDE) && (s->wcr & IMX2_WDT_WCR_WT)) {
+    if (s->wcr & IMX2_WDT_WCR_WDE) {
         int count = (s->wcr & IMX2_WDT_WCR_WT) >> 8;
 
         /* A value of 0 reflects one period (0.5s). */
@@ -165,10 +165,6 @@ static void imx2_wdt_write(void *opaque, hwaddr addr,
         s->wcr = value;
         if (!(value & IMX2_WDT_WCR_SRS)) {
             s->wrsr = IMX2_WDT_WRSR_SFTW;
-        }
-        if (!(value & (IMX2_WDT_WCR_WDA | IMX2_WDT_WCR_SRS)) ||
-            (!(value & IMX2_WDT_WCR_WT) && (value & IMX2_WDT_WCR_WDE))) {
-            watchdog_perform_action();
         }
         s->wcr |= IMX2_WDT_WCR_SRS;
         imx_wdt2_update_timer(s, true);
