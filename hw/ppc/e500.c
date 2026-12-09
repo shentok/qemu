@@ -29,6 +29,7 @@
 #include "hw/block/flash.h"
 #include "hw/char/serial-mm.h"
 #include "hw/pci/pci.h"
+#include "system/block-backend-global-state.h"
 #include "system/block-backend-io.h"
 #include "system/physmem.h"
 #include "system/system.h"
@@ -1043,21 +1044,34 @@ static BlockBackend *ppce500_sd_boot_drive(void)
 }
 
 /*
- * The pre-boot loader (PBL) of the QorIQ SoCs reads its image from sector 8
- * of an SD card.  Its commands address the CCSR at its reset address, and
- * the ALTCBAR registers at CCSR offset 0x10.
+ * They can also boot from the SPI flash of their eSPI controller, whose
+ * image starts at offset 0.
  */
-#define PBL_OFFSET          0x1000
+static BlockBackend *ppce500_spi_boot_flash(void)
+{
+    Object *flash = object_resolve_type_unambiguous(TYPE_M25P80, NULL);
 
-static bool ppce500_has_pbl(BlockBackend *blk)
+    return flash ? blk_by_dev(DEVICE(flash)) : NULL;
+}
+
+/*
+ * The pre-boot loader (PBL) of the QorIQ SoCs reads its image from sector 8
+ * of an SD card or from offset 0 of an SPI flash.  Its commands address the
+ * CCSR at its reset address, and the ALTCBAR registers at CCSR offset 0x10.
+ */
+#define PBL_SD_OFFSET       0x1000
+#define PBL_SPI_OFFSET      0
+
+static bool ppce500_has_pbl(BlockBackend *blk, int64_t offset)
 {
     uint32_t preamble;
 
-    return blk && blk_pread(blk, PBL_OFFSET, 4, &preamble, 0) >= 0 &&
+    return blk && blk_pread(blk, offset, 4, &preamble, 0) >= 0 &&
            qoriq_pbl_present(&preamble, sizeof(preamble));
 }
 
-static void ppce500_pbl_boot(PowerPCCPU *cpu, BlockBackend *blk)
+static void ppce500_pbl_boot(PowerPCCPU *cpu, BlockBackend *blk,
+                             int64_t offset)
 {
     Object *law = object_resolve_type_unambiguous("fsl,corenet-law", NULL);
     g_autofree uint8_t *pbl = g_malloc(QORIQ_PBL_MAX_SIZE);
@@ -1067,7 +1081,7 @@ static void ppce500_pbl_boot(PowerPCCPU *cpu, BlockBackend *blk)
         .altcbarh = 0x000010,
     };
 
-    if (!law || blk_pread(blk, PBL_OFFSET, QORIQ_PBL_MAX_SIZE, pbl, 0) < 0) {
+    if (!law || blk_pread(blk, offset, QORIQ_PBL_MAX_SIZE, pbl, 0) < 0) {
         return;
     }
     /* The LAW registers start the CCSR, which is at its reset address */
@@ -1161,25 +1175,51 @@ static void ppce500_boot_block_boot(PowerPCCPU *cpu, BlockBackend *blk)
     booke206_set_tlb(tlb, 0, 0, 4 * GiB);
 }
 
-/* Whether the SoC boots itself from the SD card */
-static bool ppce500_boots_from_sd(MachineState *machine)
+/*
+ * The drive the SoC boots itself from, if any, and where a PBL image would
+ * start on it.  The real boards select the drive with their boot location
+ * strapping; here it is the first one that carries a PBL image or a boot
+ * block: the SD card, then the SPI flash.
+ */
+static BlockBackend *ppce500_boot_drive(MachineState *machine,
+                                        int64_t *pbl_offset)
 {
-    BlockBackend *blk = ppce500_sd_boot_drive();
+    const struct {
+        BlockBackend *blk;
+        int64_t pbl_offset;
+    } drives[] = {
+        { ppce500_sd_boot_drive(), PBL_SD_OFFSET },
+        { ppce500_spi_boot_flash(), PBL_SPI_OFFSET },
+    };
 
-    return ppce500_populate_from_dtb(machine) && !machine->kernel_filename &&
-           (ppce500_has_pbl(blk) || ppce500_has_boot_block(blk));
+    if (!ppce500_populate_from_dtb(machine) || machine->kernel_filename) {
+        return NULL;
+    }
+
+    for (int i = 0; i < ARRAY_SIZE(drives); i++) {
+        BlockBackend *blk = drives[i].blk;
+
+        if (ppce500_has_pbl(blk, drives[i].pbl_offset) ||
+            ppce500_has_boot_block(blk)) {
+            *pbl_offset = drives[i].pbl_offset;
+            return blk;
+        }
+    }
+
+    return NULL;
 }
 
 static void ppce500_boot_reset(PPCE500MachineState *pms, PowerPCCPU *cpu)
 {
-    BlockBackend *blk = ppce500_sd_boot_drive();
+    int64_t pbl_offset;
+    BlockBackend *blk = ppce500_boot_drive(MACHINE(pms), &pbl_offset);
 
-    if (!ppce500_boots_from_sd(MACHINE(pms))) {
+    if (!blk) {
         return;
     }
 
-    if (ppce500_has_pbl(blk)) {
-        ppce500_pbl_boot(cpu, blk);
+    if (ppce500_has_pbl(blk, pbl_offset)) {
+        ppce500_pbl_boot(cpu, blk, pbl_offset);
     } else {
         ppce500_boot_block_boot(cpu, blk);
     }
@@ -1502,6 +1542,7 @@ void ppce500_init(MachineState *machine)
     MachineClass *mc = MACHINE_CLASS(pmc);
     uint64_t loadaddr;
     hwaddr kernel_base = -1LL;
+    int64_t pbl_offset;
     int kernel_size = 0;
     hwaddr dt_base = 0;
     hwaddr initrd_base = 0;
@@ -1797,7 +1838,8 @@ void ppce500_init(MachineState *machine)
         }
     }
 
-    if (!ppce500_boots_from_flash(machine) && !ppce500_boots_from_sd(machine)) {
+    if (!ppce500_boots_from_flash(machine) &&
+        !ppce500_boot_drive(machine, &pbl_offset)) {
         /*
          * Smart firmware defaults ahead!
          *
