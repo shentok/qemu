@@ -141,17 +141,7 @@ static void virtio_vga_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
 
     vpci_dev->modern_io_bar_idx = 5;
 
-    if (!g || !virtio_gpu_hostmem_enabled(g->conf)) {
-        /*
-         * Configure virtio bar and regions
-         *
-         * We use bar #2 for the mmio regions, to be compatible with stdvga.
-         * virtio regions are moved to the end of bar #2, to make room for
-         * the stdvga mmio registers at the start of bar #2.
-         */
-        vpci_dev->modern_mem_bar_idx = 2;
-        vpci_dev->msix_bar_idx = 4;
-    } else {
+    if (g && virtio_gpu_hostmem_enabled(g->conf)) {
         vpci_dev->msix_bar_idx = 1;
         vpci_dev->modern_mem_bar_idx = 2;
         memory_region_init(&g->hostmem, OBJECT(g), "virtio-gpu-hostmem",
@@ -163,6 +153,19 @@ static void virtio_vga_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
                          &g->hostmem);
         virtio_pci_add_shm_cap(vpci_dev, 4, 0, g->conf.hostmem,
                                VIRTIO_GPU_SHM_ID_HOST_VISIBLE);
+    } else if (!g && virtio_gpu_pci_hostmem(vpci_dev, vdev, &vvga->hostmem)) {
+        vpci_dev->msix_bar_idx = 1;
+        vpci_dev->modern_mem_bar_idx = 2;
+    } else {
+        /*
+         * Configure virtio bar and regions
+         *
+         * We use bar #2 for the mmio regions, to be compatible with stdvga.
+         * virtio regions are moved to the end of bar #2, to make room for
+         * the stdvga mmio registers at the start of bar #2.
+         */
+        vpci_dev->modern_mem_bar_idx = 2;
+        vpci_dev->msix_bar_idx = 4;
     }
 
     if (!(vpci_dev->flags & VIRTIO_PCI_FLAG_PAGE_PER_VQ)) {

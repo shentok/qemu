@@ -39,6 +39,8 @@ use std::{pin::Pin, ptr::NonNull};
 use util::prelude::*;
 
 #[cfg(VIRGL)]
+use crate::hostmem;
+#[cfg(VIRGL)]
 use crate::virgl;
 use crate::{bindings as gpu, udmabuf, ui};
 
@@ -343,6 +345,8 @@ pub struct VirtIOGPURust {
     blob: bool,
     #[property(rename = "hostmem", default = 0)]
     hostmem: hwcore::Size,
+    #[property(rename = "hostmem-mr", default = 0)]
+    hostmem_mr: u64,
     #[property(rename = "max_hostmem", default = 268435456)]
     max_hostmem: hwcore::Size,
     #[property(rename = "x-scanout-vmstate-version", default = 2)]
@@ -386,6 +390,9 @@ pub struct VirtIOGPURust {
     /// Blocks migration while virgl resources may be in use.
     #[cfg(VIRGL)]
     migration_blocker: BqlCell<Option<MigrationBlocker>>,
+    /// The host memory mapping shared with the guest, if any.
+    #[cfg(VIRGL)]
+    hostmem_handle: BqlCell<*mut hostmem::Hostmem>,
 }
 
 static GRAPHIC_OPS: ui::GraphicHwOps = ui::GraphicHwOps {
@@ -496,6 +503,7 @@ impl VirtIOGPURust {
         #[cfg(VIRGL)]
         {
             uninit_field_mut!(*this, migration_blocker).write(BqlCell::new(None));
+            uninit_field_mut!(*this, hostmem_handle).write(BqlCell::new(ptr::null_mut()));
             uninit_field_mut!(*this, gl_mode).write(BqlCell::new(false));
             uninit_field_mut!(*this, virgl_inited).write(BqlCell::new(false));
             uninit_field_mut!(*this, virgl_failed).write(BqlCell::new(false));
@@ -2514,6 +2522,19 @@ impl VirtIOGPURustGl {
 
         self.parent_obj.gl_mode.set(true);
         *self.parent_obj.capsets.borrow_mut() = VirtIOGPURust::gl_capsets();
+
+        // The PCI wrapper provides the shared memory region.  Map it
+        // before the parent realize, like the C GL device does.
+        let parent = &self.parent_obj;
+        if parent.hostmem.0 > 0 {
+            let Some(handle) = hostmem::init(parent.hostmem_mr, parent.hostmem.0) else {
+                return Err(util::Error::msg(
+                    "virgl hostmem region could not be initialized",
+                ));
+            };
+            parent.hostmem_handle.set(handle);
+        }
+
         self.parent_obj.realize()
     }
 

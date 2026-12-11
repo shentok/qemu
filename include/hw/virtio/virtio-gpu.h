@@ -408,6 +408,9 @@ virtio_gpu_rust_udmabuf_map(struct iovec *iov, unsigned int iov_cnt,
 void *virtio_gpu_rust_udmabuf_ptr(struct virtio_gpu_rust_udmabuf *udmabuf);
 void virtio_gpu_rust_udmabuf_unmap(struct virtio_gpu_rust_udmabuf *udmabuf);
 
+/* virtio-gpu-rust-gl.c */
+void *virtio_gpu_rust_hostmem_init(void *mr, uint64_t size);
+
 void virtio_gpu_update_scanout(VirtIOGPU *g,
                                uint32_t scanout_id,
                                struct virtio_gpu_simple_resource *res,

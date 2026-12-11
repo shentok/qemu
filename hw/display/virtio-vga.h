@@ -19,6 +19,8 @@ struct VirtIOVGABase {
     VirtIOGPUBase *vgpu;
     /* The virtio-gpu backend, C or Rust. */
     DeviceState *vdev;
+    /* Shared memory region of a Rust backend; unused for the C device. */
+    MemoryRegion hostmem;
     /* The display callbacks of the backend, taken from its console. */
     const GraphicHwOps *gpu_ops;
     VGACommonState vga;

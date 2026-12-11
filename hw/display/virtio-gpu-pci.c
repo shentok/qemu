@@ -58,6 +58,9 @@ static void virtio_gpu_pci_base_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
                          &g->hostmem);
         virtio_pci_add_shm_cap(vpci_dev, 4, 0, g->conf.hostmem,
                                VIRTIO_GPU_SHM_ID_HOST_VISIBLE);
+    } else if (!g && virtio_gpu_pci_hostmem(vpci_dev, vdev, &vgpu->hostmem)) {
+        vpci_dev->msix_bar_idx = 1;
+        vpci_dev->modern_mem_bar_idx = 2;
     }
 
     virtio_pci_force_virtio_1(vpci_dev);

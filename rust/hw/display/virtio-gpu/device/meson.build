@@ -22,7 +22,7 @@ _virtio_gpu_device_sources = [
 ]
 _virtio_gpu_device_rust_args = []
 if virgl.found() and opengl.found()
-  _virtio_gpu_device_sources += 'src/virgl.rs'
+  _virtio_gpu_device_sources += ['src/hostmem.rs', 'src/virgl.rs']
   _virtio_gpu_device_rust_args += ['--cfg', 'VIRGL']
 endif
 

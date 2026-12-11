@@ -4,6 +4,8 @@
 
 mod bindings;
 mod device;
+#[cfg(VIRGL)]
+mod hostmem;
 mod udmabuf;
 mod ui;
 
