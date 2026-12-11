@@ -526,7 +526,9 @@ impl VirtIOGPURust {
         #[cfg(not(VIRGL))]
         let blob_backend = udmabuf::available();
         if self.blob && !blob_backend {
-            return Err(util::Error::msg("need udmabuf for blob resources"));
+            return Err(util::Error::msg(
+                "need rutabaga or udmabuf for blob resources",
+            ));
         }
 
         self.req_state.borrow_mut()[0] = ReqState {
