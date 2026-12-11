@@ -337,6 +337,63 @@ static void test_2d_vga(void)
     gpu_test_stop(&t);
 }
 
+static void test_max_hostmem(void)
+{
+    GPUTest t;
+    struct virtio_gpu_resource_create_2d c2d;
+    struct virtio_gpu_resource_unref unref;
+
+    if (!qtest_has_device("virtio-gpu-pci")) {
+        g_test_skip("virtio-gpu-pci is not available");
+        return;
+    }
+
+    /* The default budget is 256 MiB; make it small enough to reach. */
+    gpu_test_start(&t, "virtio-gpu-pci",
+                   "-global virtio-gpu-device.max_hostmem=16384");
+
+    memset(&c2d, 0, sizeof(c2d));
+    gpu_req_init(&c2d.hdr, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c2d.resource_id = cpu_to_le32(1);
+    c2d.format = cpu_to_le32(VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM);
+
+    /* An image of exactly the budget does not fit, the check is strict. */
+    c2d.width = cpu_to_le32(64);
+    c2d.height = cpu_to_le32(64);
+    gpu_cmd_nodata(&t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY);
+
+    /* A smaller image fits and consumes part of the budget. */
+    c2d.width = cpu_to_le32(63);
+    gpu_cmd_nodata(&t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    c2d.resource_id = cpu_to_le32(2);
+    c2d.width = cpu_to_le32(1);
+    c2d.height = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* The remaining budget is too small for another image. */
+    c2d.resource_id = cpu_to_le32(3);
+    c2d.width = cpu_to_le32(16);
+    c2d.height = cpu_to_le32(16);
+    gpu_cmd_nodata(&t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY);
+
+    /* Releasing a resource returns its memory to the budget. */
+    memset(&unref, 0, sizeof(unref));
+    gpu_req_init(&unref.hdr, VIRTIO_GPU_CMD_RESOURCE_UNREF);
+    unref.resource_id = cpu_to_le32(1);
+    gpu_cmd_nodata(&t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    c2d.resource_id = cpu_to_le32(3);
+    gpu_cmd_nodata(&t, &c2d, sizeof(c2d), VIRTIO_GPU_RESP_OK_NODATA);
+
+    unref.resource_id = cpu_to_le32(2);
+    gpu_cmd_nodata(&t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+    unref.resource_id = cpu_to_le32(3);
+    gpu_cmd_nodata(&t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    gpu_test_stop(&t);
+}
+
 #define GPU_BLOB_ARGS \
     "-m 64M -object memory-backend-memfd,id=mem,size=64M " \
     "-numa node,memdev=mem"
@@ -950,6 +1007,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/virtio-gpu/pci/2d", test_2d_pci);
+    qtest_add_func("/virtio-gpu/max-hostmem", test_max_hostmem);
     qtest_add_func("/virtio-gpu/vga/2d", test_2d_vga);
     qtest_add_func("/virtio-gpu/pci/blob", test_blob_pci);
     qtest_add_func("/virtio-gpu/pci/gl", test_gl);
