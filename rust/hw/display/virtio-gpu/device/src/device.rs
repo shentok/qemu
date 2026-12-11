@@ -372,6 +372,9 @@ pub struct VirtIOGPURust {
     callbacks: BqlCell<virgl::Callbacks>,
     #[cfg(VIRGL)]
     fence_timer: FenceTimer,
+    /// Blocks migration while virgl resources may be in use.
+    #[cfg(VIRGL)]
+    migration_blocker: BqlCell<Option<MigrationBlocker>>,
 }
 
 static GRAPHIC_OPS: ui::GraphicHwOps = ui::GraphicHwOps {
@@ -481,6 +484,7 @@ impl VirtIOGPURust {
 
         #[cfg(VIRGL)]
         {
+            uninit_field_mut!(*this, migration_blocker).write(BqlCell::new(None));
             uninit_field_mut!(*this, gl_mode).write(BqlCell::new(false));
             uninit_field_mut!(*this, virgl_inited).write(BqlCell::new(false));
             uninit_field_mut!(*this, virgl_failed).write(BqlCell::new(false));
@@ -574,6 +578,15 @@ impl VirtIOGPURust {
         }
         self.consoles.set(consoles);
 
+        // virglrenderer resources cannot be recreated on the destination, so
+        // migration is blocked, like the C device does.
+        #[cfg(VIRGL)]
+        if self.gl_mode.get() {
+            let blocker = MigrationBlocker::new(c"virgl is not yet migratable")
+                .ok_or_else(|| util::Error::msg("virgl is not yet migratable"))?;
+            self.migration_blocker.set(Some(blocker));
+        }
+
         Ok(())
     }
 
@@ -604,6 +617,9 @@ impl VirtIOGPURust {
         self.virtio_del_queue(0);
         self.virtio_del_queue(1);
         self.virtio_cleanup();
+
+        #[cfg(VIRGL)]
+        self.migration_blocker.set(None);
     }
 
     fn reset(&self) {
