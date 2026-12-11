@@ -564,6 +564,8 @@ static void test_gl(void)
     struct virtio_gpu_resource_unref unref;
     struct virtio_gpu_update_cursor cur;
     struct virtio_gpu_ctrl_hdr *caps;
+    QDict *rsp, *error;
+    g_autofree char *uri = NULL;
     uint64_t backing;
     uint32_t capset_size, len;
 
@@ -689,6 +691,18 @@ static void test_gl(void)
     gpu_req_init(&unref.hdr, VIRTIO_GPU_CMD_RESOURCE_UNREF);
     unref.resource_id = cpu_to_le32(1);
     gpu_cmd_nodata(&t, &unref, sizeof(unref), VIRTIO_GPU_RESP_OK_NODATA);
+
+    /* Virgl resources cannot be migrated. */
+    uri = g_strdup_printf("unix:%s/qtest-virtio-gpu-gl-mig-%d.sock",
+                          g_get_tmp_dir(), getpid());
+    rsp = qtest_qmp(t.qs->qts,
+                    "{ 'execute': 'migrate', 'arguments': { 'uri': %s } }",
+                    uri);
+    g_assert(qdict_haskey(rsp, "error"));
+    error = qdict_get_qdict(rsp, "error");
+    g_assert(strstr(qdict_get_str(error, "desc"),
+                    "virgl is not yet migratable"));
+    qobject_unref(rsp);
 
     guest_free(&t.qs->alloc, backing);
     gpu_test_stop(&t);
