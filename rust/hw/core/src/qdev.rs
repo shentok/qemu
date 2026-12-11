@@ -159,6 +159,13 @@ impl_qdev_prop!(i32, qdev_prop_int32);
 impl_qdev_prop!(i64, qdev_prop_int64);
 impl_qdev_prop!(chardev::CharFrontend, qdev_prop_chr);
 
+/// A size in bytes, settable with binary suffixes such as `"1M"`.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Size(pub u64);
+
+impl_qdev_prop!(Size, qdev_prop_size);
+
 /// Trait to define device properties.
 ///
 /// # Safety

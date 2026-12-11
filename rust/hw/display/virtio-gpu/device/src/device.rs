@@ -122,6 +122,8 @@ struct Resource {
     /// The virtio-gpu format, as sent by the guest.
     format: u32,
     backing: Backing,
+    /// Host memory the 2D image occupies, like the C resource's `hostmem`.
+    hostmem: u64,
     /// Whether this resource holds one of the registered large blobs.
     large_blob: bool,
     dma_as: *mut vgpu::AddressSpace,
@@ -137,6 +139,7 @@ impl Resource {
             height,
             format,
             backing,
+            hostmem: 0,
             large_blob: false,
             dma_as: ptr::null_mut(),
             iov: ptr::null_mut(),
@@ -154,7 +157,7 @@ impl Resource {
         data.try_reserve_exact(size).ok()?;
         data.resize(size, 0);
 
-        Some(Self::new(
+        let mut res = Self::new(
             width,
             height,
             format,
@@ -162,7 +165,9 @@ impl Resource {
                 pixman_format: pixman_format(format),
                 data,
             },
-        ))
+        );
+        res.hostmem = image_hostmem(width, height)?;
+        Some(res)
     }
 
     /// Create a resource owned by virglrenderer.
@@ -336,11 +341,17 @@ pub struct VirtIOGPURust {
     edid: bool,
     #[property(rename = "blob", default = false)]
     blob: bool,
+    #[property(rename = "hostmem", default = 0)]
+    hostmem: hwcore::Size,
+    #[property(rename = "max_hostmem", default = 268435456)]
+    max_hostmem: hwcore::Size,
     #[property(rename = "x-scanout-vmstate-version", default = 2)]
     scanout_vmstate_version: u32,
 
     config: BqlCell<gpu::virtio_gpu_config>,
     resources: BqlRefCell<HashMap<u32, Resource>>,
+    /// Host memory currently used by 2D resources.
+    hostmem_used: BqlCell<u64>,
     scanouts: BqlRefCell<[Scanout; MAX_SCANOUTS as usize]>,
     consoles: BqlCell<[*mut ui::QemuConsole; MAX_SCANOUTS as usize]>,
     req_state: BqlRefCell<[ReqState; MAX_SCANOUTS as usize]>,
@@ -614,6 +625,7 @@ impl VirtIOGPURust {
         self.cursors.set(cursors);
 
         self.resources.borrow_mut().clear();
+        self.hostmem_used.set(0);
         self.virtio_del_queue(0);
         self.virtio_del_queue(1);
         self.virtio_cleanup();
@@ -627,6 +639,7 @@ impl VirtIOGPURust {
         #[cfg(VIRGL)]
         self.reset_gl();
         self.resources.borrow_mut().clear();
+        self.hostmem_used.set(0);
         self.gpu_enabled.set(false);
 
         let mut config = self.config.get();
@@ -822,11 +835,21 @@ impl VirtIOGPURust {
                         )
                     };
                 }
-                if !is_supported_format(cmd.format)
-                    || u64::from(cmd.width) * u64::from(cmd.height) * 4 > u64::from(u32::MAX)
-                {
+                if !is_supported_format(cmd.format) {
                     return unsafe {
                         self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)
+                    };
+                }
+                let Some(hostmem) = image_hostmem(cmd.width, cmd.height) else {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY)
+                    };
+                };
+                let used = self.hostmem_used.get();
+                // C only allocates the image if it stays below the budget.
+                if hostmem + used >= self.max_hostmem.0 {
+                    return unsafe {
+                        self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY)
                     };
                 }
                 let Some(res) = Resource::new_pixman(cmd.width, cmd.height, cmd.format) else {
@@ -836,6 +859,7 @@ impl VirtIOGPURust {
                 };
                 resources.insert(cmd.resource_id, res);
                 drop(resources);
+                self.hostmem_used.set(used + hostmem);
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
             }
@@ -967,7 +991,14 @@ impl VirtIOGPURust {
                 // The surfaces reference the resource's pixel buffer, so
                 // remove them before dropping the resource.
                 self.disable_scanouts(cmd.resource_id);
+                let hostmem = self
+                    .resources
+                    .borrow()
+                    .get(&cmd.resource_id)
+                    .map_or(0, |res| res.hostmem);
                 self.resources.borrow_mut().remove(&cmd.resource_id);
+                self.hostmem_used
+                    .set(self.hostmem_used.get().saturating_sub(hostmem));
 
                 unsafe { self.respond_nodata(elem, &hdr, gpu::VIRTIO_GPU_RESP_OK_NODATA) }
             }
@@ -2585,6 +2616,16 @@ fn pixman_format(format: u32) -> u32 {
 
 /// Return whether the host supports a virtio-gpu 2D pixel format.
 ///
+/// The host memory a 2D image of the given size occupies.
+///
+/// This mirrors `calc_image_hostmem()` in C, which fails for images that
+/// do not fit in 32 bits.
+fn image_hostmem(width: u32, height: u32) -> Option<u64> {
+    let stride = u64::from(width) * BYTES_PER_PIXEL as u64;
+    let size = u64::from(height) * stride;
+    (size <= u64::from(u32::MAX)).then_some(size)
+}
+
 /// Mirrors `virtio_gpu_get_pixman_format()`: all supported formats are
 /// 32 bits per pixel.
 fn is_supported_format(format: u32) -> bool {
@@ -2841,6 +2882,7 @@ unsafe extern "C" fn virtio_gpu_get(
     let dev = unsafe { &*pv.cast::<VirtIOGPURust>() };
     let resources = unsafe { &mut *dev.resources.as_ptr() };
     resources.clear();
+    dev.hostmem_used.set(0);
 
     loop {
         let id = unsafe { mig::qemu_get_be32(f) };
@@ -2855,6 +2897,10 @@ unsafe extern "C" fn virtio_gpu_get(
         let height = unsafe { mig::qemu_get_be32(f) };
         let format = unsafe { mig::qemu_get_be32(f) };
         if pixman_format(format) == 0 {
+            return -EINVAL;
+        }
+        // C rejects images it cannot account for instead of allocating them.
+        if image_hostmem(width, height).is_none() {
             return -EINVAL;
         }
         let Some(mut res) = Resource::new_pixman(width, height, format) else {
@@ -2917,6 +2963,7 @@ unsafe extern "C" fn virtio_gpu_get(
         res.addrs = addrs;
         res.iov = iov;
         res.iov_cnt = iov_cnt;
+        dev.hostmem_used.set(dev.hostmem_used.get() + res.hostmem);
         resources.insert(id, res);
     }
 
