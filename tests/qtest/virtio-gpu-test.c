@@ -15,7 +15,9 @@
 #include "libqos/virtio-pci.h"
 #include "libqos/virtio.h"
 #include "qemu/bswap.h"
+#include "qemu/units.h"
 #include "standard-headers/linux/virtio_gpu.h"
+#include "standard-headers/linux/virtio_pci.h"
 
 #define GPU_TIMEOUT_US  (10 * 1000 * 1000)
 #define GPU_RES_WIDTH   64
@@ -320,6 +322,56 @@ static void test_2d_pci(void)
 
     gpu_test_start(&t, "virtio-gpu-pci", "");
     run_2d(&t);
+    gpu_test_stop(&t);
+}
+
+/*
+ * Check that the shared memory BAR and its capability exist.
+ */
+static void gpu_check_hostmem_bar(GPUTest *t, uint32_t size)
+{
+    unsigned cap = qpci_config_readb(t->dev->pdev, 0x34) & ~3;
+    bool found = false;
+
+    while (cap) {
+        if (qpci_config_readb(t->dev->pdev, cap) == 0x09) {
+            unsigned cfg_type = qpci_config_readb(t->dev->pdev, cap + 3);
+
+            if (cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG) {
+                g_assert_cmpuint(qpci_config_readb(t->dev->pdev, cap + 4),
+                                 ==, 4);
+                g_assert_cmpuint(qpci_config_readl(t->dev->pdev, cap + 12),
+                                 ==, size);
+                found = true;
+            }
+        }
+        cap = qpci_config_readb(t->dev->pdev, cap + 1) & ~3;
+    }
+
+    g_assert_true(found);
+}
+
+static void test_hostmem(void)
+{
+    GPUTest t;
+
+    if (!qtest_has_device("virtio-gpu-pci")) {
+        g_test_skip("virtio-gpu-pci is not available");
+        return;
+    }
+
+    gpu_test_start(&t, "virtio-gpu-pci",
+                   "-global virtio-gpu-device.hostmem=1M");
+    gpu_check_hostmem_bar(&t, 1 * MiB);
+    gpu_test_stop(&t);
+
+    if (!qtest_has_device("virtio-vga")) {
+        return;
+    }
+
+    gpu_test_start(&t, "virtio-vga",
+                   "-global virtio-gpu-device.hostmem=2M");
+    gpu_check_hostmem_bar(&t, 2 * MiB);
     gpu_test_stop(&t);
 }
 
@@ -1008,6 +1060,7 @@ int main(int argc, char **argv)
 
     qtest_add_func("/virtio-gpu/pci/2d", test_2d_pci);
     qtest_add_func("/virtio-gpu/max-hostmem", test_max_hostmem);
+    qtest_add_func("/virtio-gpu/hostmem", test_hostmem);
     qtest_add_func("/virtio-gpu/vga/2d", test_2d_vga);
     qtest_add_func("/virtio-gpu/pci/blob", test_blob_pci);
     qtest_add_func("/virtio-gpu/pci/gl", test_gl);
