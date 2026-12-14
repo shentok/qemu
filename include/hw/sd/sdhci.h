@@ -118,6 +118,8 @@ typedef struct SDHCIState SDHCIState;
  * intermediate buffer-boundary stop and address-update handshake
  */
 #define SDHCI_QUIRK_NO_SDMA_BOUNDARY     BIT(1)
+/* The block size field of the block attributes register is 13 bits wide */
+#define SDHCI_QUIRK_13BIT_BLKSIZE        BIT(2)
 
 #define TYPE_PCI_SDHCI "sdhci-pci"
 DECLARE_INSTANCE_CHECKER(SDHCIState, PCI_SDHCI,
