@@ -355,6 +355,16 @@ static void sdhci_data_transfer(void *opaque);
 
 #define BLOCK_SIZE_MASK (4 * KiB - 1)
 
+static unsigned sdhci_blksize_bits(SDHCIState *s)
+{
+    return (s->quirks & SDHCI_QUIRK_13BIT_BLKSIZE) ? 13 : 12;
+}
+
+static uint32_t sdhci_block_size(SDHCIState *s)
+{
+    return extract32(s->blksize, 0, sdhci_blksize_bits(s));
+}
+
 static void sdhci_send_command(SDHCIState *s)
 {
     SDRequest request;
@@ -405,7 +415,7 @@ static void sdhci_send_command(SDHCIState *s)
 
     sdhci_update_irq(s);
 
-    if (!timeout && (s->blksize & BLOCK_SIZE_MASK) &&
+    if (!timeout && sdhci_block_size(s) &&
         (s->cmdreg & SDHC_CMD_DATA_PRESENT)) {
         s->data_count = 0;
         sdhci_data_transfer(s);
@@ -457,7 +467,7 @@ static void sdhci_end_transfer(SDHCIState *s)
 /* Fill host controller's read buffer with BLKSIZE bytes of data from card */
 static void sdhci_read_block_from_card(SDHCIState *s)
 {
-    const uint16_t blk_size = s->blksize & BLOCK_SIZE_MASK;
+    const uint16_t blk_size = sdhci_block_size(s);
 
     if ((s->trnmod & SDHC_TRNS_MULTI) &&
             (s->trnmod & SDHC_TRNS_BLK_CNT_EN) && (s->blkcnt == 0)) {
@@ -523,7 +533,7 @@ static uint32_t sdhci_read_dataport(SDHCIState *s, unsigned size)
         value |= s->fifo_buffer[s->data_count] << i * 8;
         s->data_count++;
         /* check if we've read all valid data (blksize bytes) from buffer */
-        if ((s->data_count) >= (s->blksize & BLOCK_SIZE_MASK)) {
+        if ((s->data_count) >= sdhci_block_size(s)) {
             trace_sdhci_read_dataport(s->data_count);
             s->prnsts &= ~SDHC_DATA_AVAILABLE; /* no more data in a buffer */
             s->data_count = 0;  /* next buff read must start at position [0] */
@@ -568,7 +578,7 @@ static void sdhci_write_block_to_card(SDHCIState *s)
         }
     }
 
-    sdbus_write_data(&s->sdbus, s->fifo_buffer, s->blksize & BLOCK_SIZE_MASK);
+    sdbus_write_data(&s->sdbus, s->fifo_buffer, sdhci_block_size(s));
 
     /* Next data can be written through BUFFER DATORT register */
     s->prnsts |= SDHC_SPACE_AVAILABLE;
@@ -614,7 +624,7 @@ static void sdhci_write_dataport(SDHCIState *s, uint32_t value, unsigned size)
         s->fifo_buffer[s->data_count] = value & 0xFF;
         s->data_count++;
         value >>= 8;
-        if (s->data_count >= (s->blksize & BLOCK_SIZE_MASK)) {
+        if (s->data_count >= sdhci_block_size(s)) {
             trace_sdhci_write_dataport(s->data_count);
             s->data_count = 0;
             s->prnsts &= ~SDHC_SPACE_AVAILABLE;
@@ -671,7 +681,7 @@ static void sdhci_sdma_transfer_multi_blocks(SDHCIState *s)
         !(s->quirks & SDHCI_QUIRK_NO_SDMA_BOUNDARY);
     bool page_aligned = false;
     unsigned int begin;
-    const uint16_t block_size = s->blksize & BLOCK_SIZE_MASK;
+    const uint16_t block_size = sdhci_block_size(s);
     uint32_t boundary_chk = 0;
     uint64_t sdma_address = sdhci_sdma_address(s);
     uint32_t boundary_count = 0;
@@ -769,7 +779,7 @@ static void sdhci_sdma_transfer_multi_blocks(SDHCIState *s)
 /* single block SDMA transfer */
 static void sdhci_sdma_transfer_single_block(SDHCIState *s)
 {
-    uint32_t datacnt = s->blksize & BLOCK_SIZE_MASK;
+    uint32_t datacnt = sdhci_block_size(s);
 
     if (s->trnmod & SDHC_TRNS_READ) {
         sdbus_read_data(&s->sdbus, s->fifo_buffer, datacnt);
@@ -805,7 +815,7 @@ static bool sdhci_sdma_transfer_active(SDHCIState *s)
     return TRANSFERRING_DATA(s->prnsts) &&
             (s->trnmod & SDHC_TRNS_DMA) &&
             s->blkcnt &&
-            (s->blksize & BLOCK_SIZE_MASK) &&
+            sdhci_block_size(s) &&
             SDHC_DMA_TYPE(s->hostctl1) == SDHC_CTRL_SDMA;
 }
 
@@ -876,7 +886,7 @@ static void get_adma_description(SDHCIState *s, ADMADescr *dscr)
 static void sdhci_do_adma(SDHCIState *s)
 {
     unsigned int begin, length;
-    const uint16_t block_size = s->blksize & BLOCK_SIZE_MASK;
+    const uint16_t block_size = sdhci_block_size(s);
     const MemTxAttrs attrs = { .memory = true };
     ADMADescr dscr = {};
     MemTxResult res = MEMTX_ERROR;
@@ -1307,17 +1317,25 @@ sdhci_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
             /*
              * [14:12] SDMA Buffer Boundary
              * [11:00] Transfer Block Size
+             *
+             * Controllers without the boundary field have reserved bits
+             * above the block size, which read as 0.
              */
-            MASKED_WRITE(s->blksize, mask, extract32(value, 0, 15));
+            unsigned bits = sdhci_blksize_bits(s);
+
+            MASKED_WRITE(s->blksize, mask,
+                         extract32(value, 0,
+                                   (s->quirks & SDHCI_QUIRK_NO_SDMA_BOUNDARY) ?
+                                   bits : 15));
             MASKED_WRITE(s->blkcnt, mask >> 16, value >> 16);
 
             /* Limit block size to the maximum buffer size */
-            if (extract32(s->blksize, 0, 12) > s->buf_maxsz) {
+            if (sdhci_block_size(s) > s->buf_maxsz) {
                 qemu_log_mask(LOG_GUEST_ERROR, "%s: Size 0x%x is larger than "
                               "the maximum buffer 0x%x\n", __func__, s->blksize,
                               s->buf_maxsz);
 
-                s->blksize = deposit32(s->blksize, 0, 12, s->buf_maxsz);
+                s->blksize = deposit32(s->blksize, 0, bits, s->buf_maxsz);
             }
 
             /*
@@ -2193,7 +2211,8 @@ static void imx_usdhc_init(Object *obj)
 
     s->io_ops = &usdhc_mmio_ops;
     s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ |
-                SDHCI_QUIRK_NO_SDMA_BOUNDARY;
+                SDHCI_QUIRK_NO_SDMA_BOUNDARY |
+                SDHCI_QUIRK_13BIT_BLKSIZE;
     qdev_prop_set_uint8(dev, "sd-spec-version", 3);
 }
 
