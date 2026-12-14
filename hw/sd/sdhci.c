@@ -352,15 +352,51 @@ static void sdhci_data_transfer(void *opaque);
 
 #define BLOCK_SIZE_MASK (4 * KiB - 1)
 
+/*
+ * Auto CMD23: precede a multi-block data command with SET_BLOCK_COUNT, using
+ * the block count from Argument 2 (shared with SDMA System Address).
+ * Returns false if the card did not respond.
+ */
+static bool sdhci_auto_cmd23(SDHCIState *s, uint32_t *response)
+{
+    SDRequest request = { .cmd = 23, .arg = s->sdmasysad };
+    uint8_t resp[16];
+
+    trace_sdhci_send_command(request.cmd, request.arg);
+    if (sdbus_do_command(&s->sdbus, &request, resp, sizeof(resp)) != 4) {
+        return false;
+    }
+    *response = ldl_be_p(resp);
+    return true;
+}
+
 static void sdhci_send_command(SDHCIState *s)
 {
     SDRequest request;
     uint8_t response[16];
     size_t rlen;
     bool timeout = false;
+    bool acmd23 = (s->trnmod & (SDHC_TRNS_ACMD12 | SDHC_TRNS_ACMD23)) ==
+                      SDHC_TRNS_ACMD23 &&
+                  (s->trnmod & SDHC_TRNS_MULTI) &&
+                  (s->cmdreg & SDHC_CMD_DATA_PRESENT);
+    uint32_t acmd23_rsp = 0;
 
     s->errintsts = 0;
     s->acmd12errsts = 0;
+
+    if (acmd23 && !sdhci_auto_cmd23(s, &acmd23_rsp)) {
+        /* The data command is not issued if Auto CMD23 fails */
+        trace_sdhci_error("timeout waiting for Auto CMD23 response");
+        s->acmd12errsts |= R_SDHC_ACMD12ERRSTS_TIMEOUT_ERR_MASK;
+        if (s->errintstsen & SDHC_EISEN_CMD12ERR) {
+            s->errintsts |= SDHC_EIS_CMD12ERR;
+            s->norintsts |= SDHC_NIS_ERR;
+        }
+        sdhci_update_irq(s);
+        return;
+    }
+
     request.cmd = s->cmdreg >> 8;
     request.arg = s->argument;
 
@@ -387,6 +423,11 @@ static void sdhci_send_command(SDHCIState *s)
                 s->errintsts |= SDHC_EIS_CMDTIMEOUT;
                 s->norintsts |= SDHC_NIS_ERR;
             }
+        }
+
+        if (acmd23 && !timeout) {
+            /* Auto CMD23 response goes to the upper Response register */
+            s->rspreg[3] = acmd23_rsp;
         }
 
         if (!(s->quirks & SDHCI_QUIRK_NO_BUSY_IRQ) &&
@@ -1339,6 +1380,11 @@ sdhci_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
          */
         if (!(s->capareg & R_SDHC_CAPAB_SDMA_MASK)) {
             value &= ~SDHC_TRNS_DMA;
+        }
+
+        /* Auto CMD23 exists since SD Host Controller version 3 */
+        if (s->sd_spec_version < 3) {
+            value &= ~SDHC_TRNS_ACMD23;
         }
 
         /* TRNMOD writes are inhibited while Command Inhibit (DAT) is true */
