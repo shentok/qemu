@@ -1818,6 +1818,7 @@ static void sdhci_bus_class_init(ObjectClass *klass, const void *data)
 /* --- qdev i.MX eSDHC --- */
 
 #define ESDHC_MIX_CTRL                  0x48
+#define ESDHC_MIX_CTRL_AC23EN           BIT(7)
 
 #define ESDHC_VENDOR_SPEC               0xc0
 #define ESDHC_FRC_SDCLK_ON              (1 << 8)
@@ -2192,15 +2193,16 @@ usdhc_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
          * into a write to ESDHC_MIX_CTRL, so we do the opposite in
          * order to get where we started.
          *
-         * Note that Auto CMD23 Enable bit is located in a wrong place
-         * on i.MX, but since it is not used by QEMU we do not care.
+         * The i.MX moves Auto CMD23 Enable to bit 7 and uses bit 3 for
+         * DDR mode, so translate those two bits.
          *
          * We don't want to call sdhci_write(.., SDHC_TRNMOD, ...)
          * here because it will result in a call to
          * sdhci_send_command(s) which we don't want.
          *
          */
-        s->trnmod = value & UINT16_MAX;
+        s->trnmod = (value & SDHC_TRNMOD_MASK & ~SDHC_TRNS_ACMD23) |
+                    ((value & ESDHC_MIX_CTRL_AC23EN) ? SDHC_TRNS_ACMD23 : 0);
         break;
 
     default:
