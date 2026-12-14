@@ -330,6 +330,9 @@ static void sdhci_reset(SDHCIState *s)
         s->norintstsen = 0x013f;
         s->errintstsen = 0x117f;
     }
+    if (object_dynamic_cast(OBJECT(s), TYPE_IMX_USDHC)) {
+        s->vendor_spec = 0x7809;
+    }
 }
 
 static void sdhci_poweron_reset(DeviceState *dev)
