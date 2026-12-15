@@ -20,6 +20,7 @@
 #include "hw/misc/imx8m_ddr.h"
 #include "hw/misc/imx8m_ddr_perf.h"
 #include "hw/misc/imx8m_ddr_phy.h"
+#include "hw/misc/imx8mp_mu.h"
 #include "hw/misc/imx8m_src.h"
 #include "hw/misc/imx8m_analog.h"
 #include "hw/misc/imx8mp_ccm.h"
@@ -63,6 +64,8 @@ struct FslImx8mmState {
     GICv3State         gic;
     IMXGPTState        gpt[FSL_IMX8MM_NUM_GPTS];
     IMXGPIOState       gpio[FSL_IMX8MM_NUM_GPIOS];
+    IMX8MPMUState      mu_a;
+    IMX8MPMUState      mu_b;
     IMX8MPCCMState     ccm;
     IMX8MAnalogState   analog;
     FslImx8mDdrState   ddr;
@@ -227,6 +230,9 @@ enum FslImx8mmIrqs {
     FSL_IMX8MM_UART2_IRQ    = 27,
     FSL_IMX8MM_UART3_IRQ    = 28,
     FSL_IMX8MM_UART4_IRQ    = 29,
+
+    FSL_IMX8MM_MU_A_IRQ     = 88,
+    FSL_IMX8MM_MU_B_IRQ     = 97,
 
     FSL_IMX8MM_ECSPI1_IRQ   = 31,
     FSL_IMX8MM_ECSPI2_IRQ   = 32,

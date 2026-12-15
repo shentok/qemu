@@ -166,6 +166,9 @@ static void fsl_imx8mm_init(Object *obj)
 
     object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
 
+    object_initialize_child(obj, "mu_a", &s->mu_a, TYPE_IMX8MP_MU);
+    object_initialize_child(obj, "mu_b", &s->mu_b, TYPE_IMX8MP_MU);
+
     object_initialize_child(obj, "ccm", &s->ccm, TYPE_IMX8MP_CCM);
 
     object_initialize_child(obj, "analog", &s->analog, TYPE_IMX8MM_ANALOG);
@@ -487,6 +490,24 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->uart[i]), 0,
                            qdev_get_gpio_in(gicdev, serial_table[i].irq));
     }
+
+    /* Messaging Unit: MU_A is the A53 side, MU_B the Cortex-M4 side */
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->mu_a), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->mu_a), 0,
+                    fsl_imx8mm_memmap[FSL_IMX8MM_MU_A].addr);
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->mu_b), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->mu_b), 0,
+                    fsl_imx8mm_memmap[FSL_IMX8MM_MU_B].addr);
+    s->mu_a.peer = &s->mu_b;
+    s->mu_b.peer = &s->mu_a;
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->mu_a), 0,
+                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_MU_A_IRQ));
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->mu_b), 0,
+                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_MU_B_IRQ));
 
     /* On-Chip RAM */
     if (!memory_region_init_ram(&s->ocram, OBJECT(dev), "imx8mm.ocram",
@@ -875,6 +896,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         case FSL_IMX8MM_ECSPI1 ... FSL_IMX8MM_ECSPI3:
         case FSL_IMX8MM_ENET1:
         case FSL_IMX8MM_I2C1 ... FSL_IMX8MM_I2C4:
+        case FSL_IMX8MM_MU_A ... FSL_IMX8MM_MU_B:
         case FSL_IMX8MM_PCIE1:
         case FSL_IMX8MM_PCIE_PHY1:
         case FSL_IMX8MM_RAM:
