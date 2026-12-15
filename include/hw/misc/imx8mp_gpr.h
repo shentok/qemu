@@ -57,6 +57,7 @@ struct IMX8MPGPRState {
     MemoryRegion mmio;
     qemu_irq cm7_run_irq;
     uint32_t gpr[IOMUXC_GPR_MAX];
+    uint32_t cm7_vector_base;
 };
 
 #endif /* IMX8MP_GPR_H */

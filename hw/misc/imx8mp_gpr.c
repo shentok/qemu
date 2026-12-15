@@ -10,6 +10,7 @@
 #include "qemu/osdep.h"
 #include "hw/misc/imx8mp_gpr.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 
@@ -72,7 +73,8 @@ static void imx8mp_gpr_reset_enter(Object *obj, ResetType type)
     s->gpr[IOMUXC_GPR_GPR3] = 0x00000000;
     s->gpr[IOMUXC_GPR_GPR4] = 0x00000000;
     s->gpr[IOMUXC_GPR_GPR5] = 0x00000000;
-    s->gpr[IOMUXC_GPR_GPR6] = 0x00000000;
+    /* Cortex-M7 vector table base, used by the SRC when starting the M7 */
+    s->gpr[IOMUXC_GPR_GPR6] = s->cm7_vector_base & 0xffffff80;
     s->gpr[IOMUXC_GPR_GPR7] = 0x00000000;
     s->gpr[IOMUXC_GPR_GPR8] = 0x00000000;
     s->gpr[IOMUXC_GPR_GPR9] = 0x00000000;
@@ -125,6 +127,10 @@ static void imx8mp_gpr_init(Object *obj)
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->cm7_run_irq);
 }
 
+static const Property imx8mp_gpr_properties[] = {
+    DEFINE_PROP_UINT32("cm7-vector-base", IMX8MPGPRState, cm7_vector_base, 0),
+};
+
 static void imx8mp_gpr_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -138,6 +144,7 @@ static void imx8mp_gpr_class_init(ObjectClass *oc, const void *data)
                                        &gc->parent_phases);
 
     dc->vmsd = &imx8mp_gpr_vmstate;
+    device_class_set_props(dc, imx8mp_gpr_properties);
     dc->desc = "i.MX8MP IOMUXC GPR";
 }
 

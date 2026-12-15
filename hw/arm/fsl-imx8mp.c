@@ -517,6 +517,8 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                     fsl_imx8mp_memmap[FSL_IMX8MP_GPC].addr);
 
     /* GPR */
+    qdev_prop_set_uint32(DEVICE(&s->gpr), "cm7-vector-base",
+                         s->cm7_vector_base);
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->gpr), errp)) {
         return;
     }
