@@ -18,8 +18,10 @@
 #include "hw/misc/unimp.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
+#include "hw/core/qdev-clock.h"
 #include "system/kvm.h"
 #include "system/system.h"
+#include "target/arm/arm-powerctl.h"
 #include "target/arm/cpu.h"
 #include "target/arm/cpu-qom.h"
 #include "target/arm/kvm_arm.h"
@@ -164,7 +166,15 @@ static void fsl_imx8mm_init(Object *obj)
     FslImx8mmState *s = FSL_IMX8MM(obj);
     int i;
 
+    for (i = 0; i < FSL_IMX8MM_NUM_IRQS; i++) {
+        g_autofree char *name = g_strdup_printf("irq-splitter%d", i);
+        object_initialize_child(obj, name, &s->cpu_irq_splitter[i],
+                                TYPE_SPLIT_IRQ);
+    }
+
     object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
+
+    object_initialize_child(obj, "cm4", &s->cm4, TYPE_ARMV7M);
 
     object_initialize_child(obj, "mu_a", &s->mu_a, TYPE_IMX8MP_MU);
     object_initialize_child(obj, "mu_b", &s->mu_b, TYPE_IMX8MP_MU);
@@ -252,24 +262,19 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     DeviceState *gicdev = DEVICE(&s->gic);
     const char *cpu_type =
         ms->cpu_type ?: ARM_CPU_TYPE_NAME("cortex-a53");
+    qemu_irq spi_irq[FSL_IMX8MM_NUM_IRQS];
     int i;
 
-    if (ms->smp.cpus > FSL_IMX8MM_NUM_CPUS) {
-        error_setg(errp, "%s: Only %d CPUs are supported (%d requested)",
-                   TYPE_FSL_IMX8MM, FSL_IMX8MM_NUM_CPUS, ms->smp.cpus);
-        return;
-    }
-
-    for (i = 0; i < ms->smp.cpus; i++) {
+    for (i = 0; i < FSL_IMX8MM_NUM_CPUS; i++) {
         g_autofree char *name = g_strdup_printf("cpu%d", i);
         object_initialize_child(OBJECT(dev), name,
                                 &s->cpu[i], cpu_type);
     }
 
     /* CPUs */
-    for (i = 0; i < ms->smp.cpus; i++) {
+    for (i = 0; i < FSL_IMX8MM_NUM_CPUS; i++) {
         /* On uniprocessor, the CBAR is set to 0 */
-        if (ms->smp.cpus > 1 &&
+        if (FSL_IMX8MM_NUM_CPUS > 1 &&
                 object_property_find(OBJECT(&s->cpu[i]), "reset-cbar")) {
             object_property_set_int(OBJECT(&s->cpu[i]), "reset-cbar",
                                     fsl_imx8mm_memmap[FSL_IMX8MM_GIC_DIST].addr,
@@ -314,7 +319,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         QList *redist_region_count;
         bool pmu = object_property_get_bool(OBJECT(first_cpu), "pmu", NULL);
 
-        qdev_prop_set_uint32(gicdev, "num-cpu", ms->smp.cpus);
+        qdev_prop_set_uint32(gicdev, "num-cpu", FSL_IMX8MM_NUM_CPUS);
         qdev_prop_set_uint32(gicdev, "num-irq",
                              FSL_IMX8MM_NUM_IRQS + GIC_INTERNAL);
         /*
@@ -328,7 +333,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                           object_property_get_bool(OBJECT(first_cpu),
                                                    "has_el3", NULL));
         redist_region_count = qlist_new();
-        qlist_append_int(redist_region_count, ms->smp.cpus);
+        qlist_append_int(redist_region_count, FSL_IMX8MM_NUM_CPUS);
         qdev_prop_set_array(gicdev, "redist-region-count", redist_region_count);
         object_property_set_link(OBJECT(&s->gic), "sysmem",
                                  OBJECT(get_system_memory()), &error_fatal);
@@ -343,7 +348,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
          * maintenance interrupt signal to the appropriate GIC PPI inputs, and
          * the GIC's IRQ/FIQ interrupt outputs to the CPU's inputs.
          */
-        for (i = 0; i < ms->smp.cpus; i++) {
+        for (i = 0; i < FSL_IMX8MM_NUM_CPUS; i++) {
             DeviceState *cpudev = DEVICE(&s->cpu[i]);
             int intidbase = FSL_IMX8MM_NUM_IRQS + i * GIC_INTERNAL;
             qemu_irq irq;
@@ -373,11 +378,11 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
             sysbus_connect_irq(gicsbd, i,
                                qdev_get_gpio_in(cpudev, ARM_CPU_IRQ));
-            sysbus_connect_irq(gicsbd, i + ms->smp.cpus,
+            sysbus_connect_irq(gicsbd, i + FSL_IMX8MM_NUM_CPUS,
                                qdev_get_gpio_in(cpudev, ARM_CPU_FIQ));
-            sysbus_connect_irq(gicsbd, i + 2 * ms->smp.cpus,
+            sysbus_connect_irq(gicsbd, i + 2 * FSL_IMX8MM_NUM_CPUS,
                                qdev_get_gpio_in(cpudev, ARM_CPU_VIRQ));
-            sysbus_connect_irq(gicsbd, i + 3 * ms->smp.cpus,
+            sysbus_connect_irq(gicsbd, i + 3 * FSL_IMX8MM_NUM_CPUS,
                                qdev_get_gpio_in(cpudev, ARM_CPU_VFIQ));
             irq = qdev_get_gpio_in_named(DEVICE(&s->gpc),
                                          IMX8M_GPC_REQUEST_WAKE_GIC, i);
@@ -394,6 +399,15 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                 }
             }
         }
+    }
+
+    for (i = 0; i < FSL_IMX8MM_NUM_IRQS; i++) {
+        DeviceState *splitter = DEVICE(&s->cpu_irq_splitter[i]);
+
+        qdev_prop_set_uint16(splitter, "num-lines", 2);
+        qdev_realize(splitter, NULL, &error_abort);
+        spi_irq[i] = qdev_get_gpio_in(splitter, 0);
+        qdev_connect_gpio_out(splitter, 0, qdev_get_gpio_in(gicdev, i));
     }
 
     /* CCM */
@@ -422,14 +436,63 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpc), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_GPC].addr);
 
+    /* Cortex-M4 */
+    {
+        DeviceState *cm4dev = DEVICE(&s->cm4);
+        DeviceState *ccmdev = DEVICE(&s->ccm);
+
+        qdev_prop_set_string(cm4dev, "cpu-type",
+                             ARM_CPU_TYPE_NAME("cortex-m4"));
+        qdev_prop_set_uint32(cm4dev, "num-irq", FSL_IMX8MM_NUM_IRQS);
+        qdev_prop_set_bit(cm4dev, "enable-bitband", false);
+        qdev_prop_set_uint32(cm4dev, "init-nsvtor", s->cm4_vector_base);
+
+        /* The CCM exports the clocks of the Cortex-M core */
+        qdev_connect_clock_in(cm4dev, "cpuclk",
+                              qdev_get_clock_out(ccmdev, "cm7_cpuclk"));
+        qdev_connect_clock_in(cm4dev, "refclk",
+                              qdev_get_clock_out(ccmdev, "cm7_refclk"));
+        object_property_set_link(OBJECT(&s->cm4), "memory",
+                                 OBJECT(&s->cm4_mem), &error_abort);
+
+        if (!sysbus_realize(SYS_BUS_DEVICE(&s->cm4), errp)) {
+            return;
+        }
+
+        /* Held in reset until the SRC releases it */
+        arm_set_cpu_off(arm_cpu_mp_affinity(s->cm4.cpu));
+
+        /* Every SPI is also delivered to the NVIC */
+        for (i = 0; i < FSL_IMX8MM_NUM_IRQS; i++) {
+            qdev_connect_gpio_out(DEVICE(&s->cpu_irq_splitter[i]), 1,
+                                  qdev_get_gpio_in(cm4dev, i));
+        }
+    }
+
     /* SRC */
+    qdev_prop_set_uint32(DEVICE(&s->src), "mcore-vector-base",
+                         s->cm4_vector_base);
+    /*
+     * Reset value of SRC_M4RCR with the core held in reset, as the BootROM
+     * leaves it: ENABLE_M4, SW_M4C_RST and SW_M4C_NON_SCLR_RST are set, which
+     * is the "stopped" state of Linux' imx_rproc.  TF-A, and with it U-Boot's
+     * bootaux, only start the core if SW_M4C_NON_SCLR_RST is set.
+     */
+    qdev_prop_set_uint32(DEVICE(&s->src), "mcore-rcr-reset", 0xab);
+    object_property_set_link(OBJECT(&s->src), "mcore-cpu",
+                             OBJECT(s->cm4.cpu), &error_abort);
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->src), errp)) {
         return;
     }
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->src), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_SRC].addr);
 
-    for (i = 0; i < ms->smp.cpus; i++) {
+    /*
+     * The GPC reports the power state of each core to the SRC, which
+     * combines it with nCPUPORESET and the programmed warm entry address
+     * to decide when a core starts.
+     */
+    for (i = 0; i < FSL_IMX8MM_NUM_CPUS; i++) {
         qemu_irq powered_in;
 
         powered_in = qdev_get_gpio_in_named(DEVICE(&s->src),
@@ -449,9 +512,9 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->sysctr), 2,
                     fsl_imx8mm_memmap[FSL_IMX8MM_SYSCNT_CTRL].addr);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->sysctr), 0,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_SYSCTR1_IRQ));
+                       spi_irq[FSL_IMX8MM_SYSCTR1_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->sysctr), 1,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_SYSCTR2_IRQ));
+                       spi_irq[FSL_IMX8MM_SYSCTR2_IRQ]);
 
     /* DDR */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->ddr), errp)) {
@@ -491,7 +554,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->uart[i]), 0, serial_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->uart[i]), 0,
-                           qdev_get_gpio_in(gicdev, serial_table[i].irq));
+                           spi_irq[serial_table[i].irq]);
     }
 
     /* Messaging Unit: MU_A is the A53 side, MU_B the Cortex-M4 side */
@@ -508,9 +571,9 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     s->mu_a.peer = &s->mu_b;
     s->mu_b.peer = &s->mu_a;
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->mu_a), 0,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_MU_A_IRQ));
+                       spi_irq[FSL_IMX8MM_MU_A_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->mu_b), 0,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_MU_B_IRQ));
+                       spi_irq[FSL_IMX8MM_MU_B_IRQ]);
 
     /* On-Chip RAM */
     if (!memory_region_init_ram(&s->ocram, OBJECT(dev), "imx8mm.ocram",
@@ -621,7 +684,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     }
 
     qdev_connect_gpio_out(DEVICE(&s->gpt5_gpt6_irq), 0,
-                          qdev_get_gpio_in(gicdev, FSL_IMX8MM_GPT5_GPT6_IRQ));
+                          spi_irq[FSL_IMX8MM_GPT5_GPT6_IRQ]);
 
     for (i = 0; i < FSL_IMX8MM_NUM_GPTS; i++) {
         hwaddr gpt_addrs[FSL_IMX8MM_NUM_GPTS] = {
@@ -651,7 +714,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
             };
 
             sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpt[i]), 0,
-                               qdev_get_gpio_in(gicdev, gpt_irqs[i]));
+                               spi_irq[gpt_irqs[i]]);
         } else {
             int irq = i - FSL_IMX8MM_NUM_GPTS + 2;
 
@@ -678,7 +741,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->i2c[i]), 0, i2c_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->i2c[i]), 0,
-                           qdev_get_gpio_in(gicdev, i2c_table[i].irq));
+                           spi_irq[i2c_table[i].irq]);
     }
 
     /* GPIOs */
@@ -724,9 +787,9 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpio[i]), 0, gpio_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpio[i]), 0,
-                           qdev_get_gpio_in(gicdev, gpio_table[i].irq_low));
+                           spi_irq[gpio_table[i].irq_low]);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpio[i]), 1,
-                           qdev_get_gpio_in(gicdev, gpio_table[i].irq_high));
+                           spi_irq[gpio_table[i].irq_high]);
     }
 
     /* USDHCs */
@@ -746,7 +809,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->usdhc[i]), 0, usdhc_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->usdhc[i]), 0,
-                           qdev_get_gpio_in(gicdev, usdhc_table[i].irq));
+                           spi_irq[usdhc_table[i].irq]);
     }
 
     /* USBs */
@@ -767,7 +830,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         }
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->usb[i]), 0, usb_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->usb[i].sysbus_xhci), 0,
-                           qdev_get_gpio_in(gicdev, usb_table[i].irq));
+                           spi_irq[usb_table[i].irq]);
     }
 
     /* ECSPIs */
@@ -787,7 +850,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->spi[i]), 0, spi_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->spi[i]), 0,
-                           qdev_get_gpio_in(gicdev, spi_table[i].irq));
+                           spi_irq[spi_table[i].irq]);
     }
 
     /* ENET1 */
@@ -801,9 +864,9 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->enet), 0,
                     fsl_imx8mm_memmap[FSL_IMX8MM_ENET1].addr);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->enet), 0,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_ENET1_MAC_IRQ));
+                       spi_irq[FSL_IMX8MM_ENET1_MAC_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->enet), 1,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_ENET1_MAC_1588_IRQ));
+                       spi_irq[FSL_IMX8MM_ENET1_MAC_1588_IRQ]);
 
     /* SNVS */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->snvs), errp)) {
@@ -831,7 +894,7 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->wdt[i]), 0, wdog_table[i].addr);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->wdt[i]), 0,
-                           qdev_get_gpio_in(gicdev, wdog_table[i].irq));
+                           spi_irq[wdog_table[i].irq]);
     }
 
     /* PCIe */
@@ -842,15 +905,15 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                     fsl_imx8mm_memmap[FSL_IMX8MM_PCIE1].addr);
 
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->pcie), 0,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_PCI_INTA_IRQ));
+                       spi_irq[FSL_IMX8MM_PCI_INTA_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->pcie), 1,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_PCI_INTB_IRQ));
+                       spi_irq[FSL_IMX8MM_PCI_INTB_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->pcie), 2,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_PCI_INTC_IRQ));
+                       spi_irq[FSL_IMX8MM_PCI_INTC_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->pcie), 3,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_PCI_INTD_IRQ));
+                       spi_irq[FSL_IMX8MM_PCI_INTD_IRQ]);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->pcie), 4,
-                       qdev_get_gpio_in(gicdev, FSL_IMX8MM_PCI_MSI_IRQ));
+                       spi_irq[FSL_IMX8MM_PCI_MSI_IRQ]);
 
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->pcie_phy), errp)) {
         return;
@@ -971,6 +1034,12 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
 static const Property fsl_imx8mm_properties[] = {
     DEFINE_PROP_STRING("boot-rom-path", FslImx8mmState, boot_rom_path),
+    /*
+     * The Cortex-M4 resets from the ITCM at address 0, as on hardware.  Set
+     * this to the address of a vector table elsewhere (e.g. 0x10000000 for
+     * DDR) to start firmware which is not linked for the TCM.
+     */
+    DEFINE_PROP_UINT32("cm4-vector-base", FslImx8mmState, cm4_vector_base, 0),
     DEFINE_PROP_UINT32("fec1-phy-num", FslImx8mmState, phy_num, 0),
     DEFINE_PROP_BOOL("fec1-phy-connected", FslImx8mmState, phy_connected, true),
 };

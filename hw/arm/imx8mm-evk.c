@@ -134,8 +134,9 @@ static void imx8mm_evk_machine_init(MachineClass *mc)
 {
     mc->desc = "NXP i.MX 8MM EVK Board";
     mc->init = imx8mm_evk_init;
-    mc->max_cpus = FSL_IMX8MM_NUM_CPUS;
-    mc->default_cpus = FSL_IMX8MM_NUM_CPUS;
+    mc->default_cpus = FSL_IMX8MM_NUM_CPUS + FSL_IMX8MM_NUM_CM4;
+    mc->min_cpus = FSL_IMX8MM_NUM_CPUS + FSL_IMX8MM_NUM_CM4;
+    mc->max_cpus = FSL_IMX8MM_NUM_CPUS + FSL_IMX8MM_NUM_CM4;
     mc->default_ram_size = 2 * GiB;
     mc->default_ram_id = "imx8mm-evk.ram";
     mc->get_default_cpu_type = imx8mm_evk_get_default_cpu_type;

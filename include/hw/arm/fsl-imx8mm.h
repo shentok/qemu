@@ -18,6 +18,8 @@
 #include "hw/intc/imx8m_gpc.h"
 #include "hw/misc/fsl_caam.h"
 #include "hw/misc/imx7_snvs.h"
+#include "hw/arm/armv7m.h"
+#include "hw/core/split-irq.h"
 #include "hw/misc/imx8m_ddr.h"
 #include "hw/misc/imx8m_ddr_perf.h"
 #include "hw/misc/imx8m_ddr_phy.h"
@@ -47,6 +49,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FslImx8mmState, FSL_IMX8MM)
 
 enum FslImx8mmConfiguration {
     FSL_IMX8MM_NUM_CPUS         = 4,
+    FSL_IMX8MM_NUM_CM4          = 1,
     FSL_IMX8MM_NUM_ECSPIS       = 3,
     FSL_IMX8MM_NUM_GPIOS        = 5,
     FSL_IMX8MM_NUM_GPTS         = 6,
@@ -62,6 +65,8 @@ struct FslImx8mmState {
     SysBusDevice   parent_obj;
 
     ARMCPU             cpu[FSL_IMX8MM_NUM_CPUS];
+    ARMv7MState        cm4;
+    SplitIRQ           cpu_irq_splitter[FSL_IMX8MM_NUM_IRQS];
     GICv3State         gic;
     IMXGPTState        gpt[FSL_IMX8MM_NUM_GPTS];
     IMXGPIOState       gpio[FSL_IMX8MM_NUM_GPIOS];
@@ -107,6 +112,7 @@ struct FslImx8mmState {
     MemoryRegion       cm4_ddr_alias;
 
     char              *boot_rom_path;
+    uint32_t           cm4_vector_base;
     uint32_t           phy_num;
     bool               phy_connected;
 };
