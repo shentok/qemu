@@ -219,6 +219,14 @@ emulation. If the firmware is linked for a vector table base address other than
 
 If this property is not provided, QEMU uses ``0x80000000`` by default.
 
+On real hardware the Cortex-M7 boots from the vector table whose address is
+programmed into ``IOMUXC_GPR_GPR6`` (field ``GPR_M7_INITVTOR``, reset value 0,
+which selects the ITCM at address 0). That register is normally written by
+firmware such as U-Boot before it releases the core. Since QEMU has no such
+boot stage when Linux starts the core via remoteproc, the ``GPR6`` reset value
+is initialised from ``cm7-vector-base`` instead. A guest or firmware that
+writes ``GPR6`` itself overrides this value.
+
 
 
 Direct Linux Kernel Boot
