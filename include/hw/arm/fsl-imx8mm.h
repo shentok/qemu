@@ -92,6 +92,17 @@ struct FslImx8mmState {
     MemoryRegion       tcm_itcm;
     MemoryRegion       boot_rom;
 
+    /* The Cortex-M4 has its own address space, see IMX8MMRM section 2.1.3 */
+    MemoryRegion       cm4_mem;
+    MemoryRegion       cm4_itcm_alias;
+    MemoryRegion       cm4_tcml_code_alias;
+    MemoryRegion       cm4_dtcm_alias;
+    MemoryRegion       cm4_ocram_s_alias[2];
+    MemoryRegion       cm4_ocram_alias[2];
+    MemoryRegion       cm4_ddr_code_alias;
+    MemoryRegion       cm4_periph_alias;
+    MemoryRegion       cm4_ddr_alias;
+
     char              *boot_rom_path;
     uint32_t           phy_num;
     bool               phy_connected;
