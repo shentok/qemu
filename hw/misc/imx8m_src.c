@@ -230,37 +230,39 @@ static void fsl_imx8m_src_cpu_powered(void *opaque, int irq, int level)
     fsl_imx8m_src_update_cpu(s, irq);
 }
 
-static uint32_t imx8m_src_cm7_vbase(FslImx8mSrcState *s)
+static uint32_t imx8m_src_mcore_vbase(FslImx8mSrcState *s)
 {
-    uint32_t gpr6 = s->gpr ? s->gpr->gpr[IOMUXC_GPR_GPR6] : 0;
+    if (!s->gpr) {
+        return s->mcore_vector_base & 0xffffff80;
+    }
 
-    return gpr6 & 0xffffff80;
+    return s->gpr->gpr[IOMUXC_GPR_GPR6] & 0xffffff80;
 }
 
-static void imx8m_src_cm7_reset_run(CPUState *cpu, run_on_cpu_data data)
+static void imx8m_src_mcore_reset_run(CPUState *cpu, run_on_cpu_data data)
 {
     FslImx8mSrcState *s = data.host_ptr;
     ARMCPU *m7 = ARM_CPU(cpu);
 
-    m7->init_nsvtor = imx8m_src_cm7_vbase(s);
+    m7->init_nsvtor = imx8m_src_mcore_vbase(s);
     arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(m7));
 }
 
-static void imx8m_src_cm7_off(CPUState *cpu, run_on_cpu_data data)
+static void imx8m_src_mcore_off(CPUState *cpu, run_on_cpu_data data)
 {
     arm_set_cpu_off(arm_cpu_mp_affinity(ARM_CPU(cpu)));
 }
 
-static void imx8m_src_cm7_reset_request(FslImx8mSrcState *s)
+static void imx8m_src_mcore_reset_request(FslImx8mSrcState *s)
 {
-    if (!s->cm7_cpu) {
+    if (!s->mcore_cpu) {
         return;
     }
-    if (s->cm7_cpuwait) {
-        async_run_on_cpu(CPU(s->cm7_cpu), imx8m_src_cm7_off,
+    if (s->mcore_cpuwait) {
+        async_run_on_cpu(CPU(s->mcore_cpu), imx8m_src_mcore_off,
                          RUN_ON_CPU_HOST_PTR(s));
     } else {
-        async_run_on_cpu(CPU(s->cm7_cpu), imx8m_src_cm7_reset_run,
+        async_run_on_cpu(CPU(s->mcore_cpu), imx8m_src_mcore_reset_run,
                          RUN_ON_CPU_HOST_PTR(s));
     }
 }
@@ -269,24 +271,24 @@ static void imx8m_src_cm7_reset_request(FslImx8mSrcState *s)
  * React to a CPUWAIT level change.
  * level=1: CPUWAIT cleared (run); level=0: CPUWAIT set (halt).
  */
-static void imx8m_src_cm7_cpuwait_handler(void *opaque, int n, int level)
+static void imx8m_src_mcore_cpuwait_handler(void *opaque, int n, int level)
 {
     FslImx8mSrcState *s = opaque;
     CPUState *cpu;
 
-    s->cm7_cpuwait = !level;
-    if (!s->cm7_cpu) {
+    s->mcore_cpuwait = !level;
+    if (!s->mcore_cpu) {
         return;
     }
 
-    cpu = CPU(s->cm7_cpu);
+    cpu = CPU(s->mcore_cpu);
     if (level) {
         if (cpu->halted) {
-            async_run_on_cpu(cpu, imx8m_src_cm7_reset_run,
+            async_run_on_cpu(cpu, imx8m_src_mcore_reset_run,
                              RUN_ON_CPU_HOST_PTR(s));
         }
     } else {
-        async_run_on_cpu(cpu, imx8m_src_cm7_off, RUN_ON_CPU_HOST_PTR(s));
+        async_run_on_cpu(cpu, imx8m_src_mcore_off, RUN_ON_CPU_HOST_PTR(s));
     }
 }
 
@@ -342,28 +344,28 @@ static void fsl_imx8m_src_write(void *opaque, hwaddr offset, uint64_t value,
         break;
     case R_SRC_M7RCR: {
         uint32_t new_value = value;
-        bool reset_pulse = new_value & SRC_M7RCR_SW_M7C_RST;
+        bool reset_pulse = new_value & (SRC_M7RCR_SW_C_RST |
+                                        SRC_M7RCR_SW_P_RST);
+        bool held = new_value & SRC_M7RCR_SW_NON_SCLR_RST;
 
         /*
-         * SW_M7C_RST (bit1) is self-clearing on real HW: writing 1 triggers
-         * an M7 core-reset pulse and the bit reads back 0.
+         * SW_C_RST (bit1) and SW_P_RST (bit2) are self-clearing on real HW:
+         * writing 1 triggers a core reset pulse and the bit reads back 0.
          */
-        new_value &= ~SRC_M7RCR_SW_M7C_RST;
+        new_value &= ~(SRC_M7RCR_SW_C_RST | SRC_M7RCR_SW_P_RST);
         s->regs[reg] = new_value;
 
-        if (reset_pulse) {
-            /* Self-clearing core-reset pulse -> reset (honoring CPUWAIT). */
-            imx8m_src_cm7_reset_request(s);
-        } else if (change_mask & SRC_M7RCR_SW_M7C_NON_SCLR_RST) {
-            /* NON_SCLR latch: 1 = hold in reset (off); 0 = release. */
-            if (new_value & SRC_M7RCR_SW_M7C_NON_SCLR_RST) {
-                if (s->cm7_cpu) {
-                    async_run_on_cpu(CPU(s->cm7_cpu), imx8m_src_cm7_off,
-                                     RUN_ON_CPU_HOST_PTR(s));
-                }
-            } else {
-                imx8m_src_cm7_reset_request(s);
+        if (held) {
+            /* NON_SCLR latch set: hold the core in reset (off). */
+            if ((reset_pulse || (change_mask & SRC_M7RCR_SW_NON_SCLR_RST)) &&
+                s->mcore_cpu) {
+                async_run_on_cpu(CPU(s->mcore_cpu), imx8m_src_mcore_off,
+                                 RUN_ON_CPU_HOST_PTR(s));
             }
+        } else if (reset_pulse ||
+                   (change_mask & SRC_M7RCR_SW_NON_SCLR_RST)) {
+            /* Reset pulse or release of the latch: (re)start the core. */
+            imx8m_src_mcore_reset_request(s);
         }
         break;
     }
@@ -403,8 +405,8 @@ static void imx8m_src_init(Object *obj)
 
     qdev_init_gpio_in_named(DEVICE(obj), fsl_imx8m_src_cpu_powered,
                             IMX8M_SRC_CPU_POWERED, ARRAY_SIZE(s->powered));
-    qdev_init_gpio_in_named(DEVICE(obj), imx8m_src_cm7_cpuwait_handler,
-                            "cm7-cpuwait", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), imx8m_src_mcore_cpuwait_handler,
+                            "mcore-cpuwait", 1);
 }
 
 static void imx8m_src_realize(DeviceState *dev, Error **errp)
@@ -442,7 +444,7 @@ static void imx8m_src_reset(DeviceState *dev)
     s->regs[R_SRC_SCR] = 0xa0;
     s->regs[R_SRC_A53RCR0] = 0xa0000;
     s->regs[R_SRC_A53RCR1] = 0x1;
-    s->regs[R_SRC_M7RCR] = 0xa8;
+    s->regs[R_SRC_M7RCR] = s->mcore_rcr_reset;
     s->regs[R_SRC_PCIEPHY_RCR] = 0xa;
     s->regs[R_SRC_SRSR] = 0x1;
     s->regs[R_SRC_SIMR] = 0x3ff;
@@ -470,9 +472,15 @@ static const VMStateDescription imx8m_src_vmstate = {
 
 static const Property imx8m_src_properties[] = {
     DEFINE_PROP_UINT8("boot-mode", FslImx8mSrcState, boot_mode, 0),
-    DEFINE_PROP_UINT32("cm7-vector-base", FslImx8mSrcState, cm7_vector_base,
+    DEFINE_PROP_UINT32("mcore-vector-base", FslImx8mSrcState, mcore_vector_base,
                        0x80000000),
-    DEFINE_PROP_LINK("cm7-cpu", FslImx8mSrcState, cm7_cpu,
+    /*
+     * Reset value of SRC_M7RCR / SRC_M4RCR.  The core itself is always off
+     * after reset, until the SRC releases it.
+     */
+    DEFINE_PROP_UINT32("mcore-rcr-reset", FslImx8mSrcState, mcore_rcr_reset,
+                       0xa8),
+    DEFINE_PROP_LINK("mcore-cpu", FslImx8mSrcState, mcore_cpu,
                      TYPE_ARM_CPU, ARMCPU *),
     DEFINE_PROP_LINK("gpr", FslImx8mSrcState, gpr,
                      TYPE_IMX8MP_GPR, IMX8MPGPRState *),

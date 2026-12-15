@@ -526,9 +526,9 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                     fsl_imx8mp_memmap[FSL_IMX8MP_IOMUXC_GPR].addr);
 
     /* SRC */
-    qdev_prop_set_uint32(DEVICE(&s->src), "cm7-vector-base",
+    qdev_prop_set_uint32(DEVICE(&s->src), "mcore-vector-base",
                          s->cm7_vector_base);
-    object_property_set_link(OBJECT(&s->src), "cm7-cpu",
+    object_property_set_link(OBJECT(&s->src), "mcore-cpu",
                              OBJECT(s->cm7.cpu), &error_abort);
     object_property_set_link(OBJECT(&s->src), "gpr",
                              OBJECT(&s->gpr), &error_abort);
@@ -549,7 +549,7 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
 
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpr), 0,
                        qdev_get_gpio_in_named(DEVICE(&s->src),
-                                              "cm7-cpuwait", 0));
+                                              "mcore-cpuwait", 0));
 
     /* System Counter */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->sysctr), errp)) {
