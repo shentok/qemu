@@ -210,6 +210,8 @@ static void fsl_imx8mp_init(Object *obj)
 
     object_initialize_child(obj, "analog", &s->analog, TYPE_IMX8MP_ANALOG);
 
+    memory_region_init(&s->cm7_mem, obj, "imx8mp.cm7-bus", 4 * GiB);
+
     object_initialize_child(obj, "gpcv2", &s->gpc, TYPE_IMX8MP_GPC);
 
     object_initialize_child(obj, "src", &s->src, TYPE_IMX8M_SRC);
@@ -951,6 +953,59 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(get_system_memory(),
                                 fsl_imx8mp_memmap[FSL_IMX8MP_TCM_DTCM].addr,
                                 &s->dtcm);
+
+    /*
+     * Cortex-M7 address space (IMX8MPRM section 2.3).  It is a separate
+     * memory region so that the A53 view is not affected.
+     */
+    memory_region_init_alias(&s->cm7_itcm_alias, OBJECT(dev),
+                             "imx8mp.cm7-itcm-alias", &s->itcm, 0,
+                             fsl_imx8mp_memmap[FSL_IMX8MP_TCM_ITCM].size);
+    memory_region_add_subregion(&s->cm7_mem, 0x00000000, &s->cm7_itcm_alias);
+
+    memory_region_init_alias(&s->cm7_dtcm_alias, OBJECT(dev),
+                             "imx8mp.cm7-dtcm-alias", &s->dtcm, 0,
+                             fsl_imx8mp_memmap[FSL_IMX8MP_TCM_DTCM].size);
+    memory_region_add_subregion(&s->cm7_mem, 0x20000000, &s->cm7_dtcm_alias);
+
+    /* OCRAM_S and OCRAM, both in the code and in the system view */
+    for (i = 0; i < 2; i++) {
+        static const hwaddr ocram_s_addr[] = { 0x00180000, 0x20180000 };
+        static const hwaddr ocram_addr[] = { 0x00900000, 0x20200000 };
+
+        memory_region_init_alias(&s->cm7_ocram_s_alias[i], OBJECT(dev),
+                                 "imx8mp.cm7-ocram_s-alias", &s->ocram_s, 0,
+                                 fsl_imx8mp_memmap[FSL_IMX8MP_OCRAM_S].size);
+        memory_region_add_subregion(&s->cm7_mem, ocram_s_addr[i],
+                                    &s->cm7_ocram_s_alias[i]);
+
+        memory_region_init_alias(&s->cm7_ocram_alias[i], OBJECT(dev),
+                                 "imx8mp.cm7-ocram-alias", &s->ocram, 0,
+                                 fsl_imx8mp_memmap[FSL_IMX8MP_OCRAM].size);
+        memory_region_add_subregion(&s->cm7_mem, ocram_addr[i],
+                                    &s->cm7_ocram_alias[i]);
+    }
+
+    /* DDR code alias: 0x10000000 in the M7 view is 0x80000000 for the A53 */
+    memory_region_init_alias(&s->cm7_ddr_code_alias, OBJECT(dev),
+                             "imx8mp.cm7-ddr-code-alias", get_system_memory(),
+                             0x80000000, 0x0ffe0000);
+    memory_region_add_subregion(&s->cm7_mem, 0x10000000,
+                                &s->cm7_ddr_code_alias);
+
+    /* Peripherals (AIPS, GIC, ...) are visible at the same addresses */
+    memory_region_init_alias(&s->cm7_periph_alias, OBJECT(dev),
+                             "imx8mp.cm7-periph-alias", get_system_memory(),
+                             0x30000000, 0x10000000);
+    memory_region_add_subregion(&s->cm7_mem, 0x30000000,
+                                &s->cm7_periph_alias);
+
+    /* DDR: the M7 sees 2 GiB */
+    memory_region_init_alias(&s->cm7_ddr_alias, OBJECT(dev),
+                             "imx8mp.cm7-ddr-alias", get_system_memory(),
+                             FSL_IMX8MP_RAM_START, 2 * GiB);
+    memory_region_add_subregion(&s->cm7_mem, FSL_IMX8MP_RAM_START,
+                                &s->cm7_ddr_alias);
 
     /* Unimplemented devices */
     for (i = 0; i < ARRAY_SIZE(fsl_imx8mp_memmap); i++) {

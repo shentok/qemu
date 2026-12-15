@@ -111,6 +111,17 @@ struct FslImx8mpState {
     MemoryRegion       dtcm;
 
     char              *boot_rom_path;
+
+    /* The Cortex-M7 has its own address space, see IMX8MPRM section 2.3 */
+    MemoryRegion       cm7_mem;
+    MemoryRegion       cm7_itcm_alias;
+    MemoryRegion       cm7_dtcm_alias;
+    MemoryRegion       cm7_ocram_s_alias[2];
+    MemoryRegion       cm7_ocram_alias[2];
+    MemoryRegion       cm7_ddr_code_alias;
+    MemoryRegion       cm7_periph_alias;
+    MemoryRegion       cm7_ddr_alias;
+
     uint32_t           phy_num;
     bool               phy_connected;
 
