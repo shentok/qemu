@@ -170,6 +170,8 @@ static void fsl_imx8mm_init(Object *obj)
 
     object_initialize_child(obj, "analog", &s->analog, TYPE_IMX8MM_ANALOG);
 
+    memory_region_init(&s->cm4_mem, obj, "imx8mm.cm4-bus", 4 * GiB);
+
     object_initialize_child(obj, "gpcv2", &s->gpc, TYPE_IMX8MM_GPC);
 
     object_initialize_child(obj, "src", &s->src, TYPE_IMX8M_SRC);
@@ -526,6 +528,66 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(get_system_memory(),
                                 fsl_imx8mm_memmap[FSL_IMX8MM_TCM_ITCM].addr,
                                 &s->tcm_itcm);
+
+    /*
+     * Cortex-M4 address space (IMX8MMRM section 2.1.3).  It is a separate
+     * memory region so that the A53 view is not affected.
+     */
+    memory_region_init_alias(&s->cm4_itcm_alias, OBJECT(dev),
+                             "imx8mm.cm4-itcm-alias", &s->tcm_itcm, 0,
+                             fsl_imx8mm_memmap[FSL_IMX8MM_TCM_ITCM].size);
+    memory_region_add_subregion(&s->cm4_mem, 0x00000000, &s->cm4_itcm_alias);
+
+    /* TCML is also visible at its code bus address, which firmware links to */
+    memory_region_init_alias(&s->cm4_tcml_code_alias, OBJECT(dev),
+                             "imx8mm.cm4-tcml-code-alias", &s->tcm_itcm, 0,
+                             fsl_imx8mm_memmap[FSL_IMX8MM_TCM_ITCM].size);
+    memory_region_add_subregion(&s->cm4_mem, 0x1ffe0000,
+                                &s->cm4_tcml_code_alias);
+
+    memory_region_init_alias(&s->cm4_dtcm_alias, OBJECT(dev),
+                             "imx8mm.cm4-dtcm-alias", &s->tcm_dtcm, 0,
+                             fsl_imx8mm_memmap[FSL_IMX8MM_TCM_DTCM].size);
+    memory_region_add_subregion(&s->cm4_mem, 0x20000000, &s->cm4_dtcm_alias);
+
+    /* OCRAM_S and OCRAM, both in the code and in the system view */
+    for (i = 0; i < 2; i++) {
+        static const hwaddr ocram_s_addr[] = { 0x00180000, 0x20180000 };
+        static const hwaddr ocram_addr[] = { 0x00900000, 0x20200000 };
+
+        memory_region_init_alias(&s->cm4_ocram_s_alias[i], OBJECT(dev),
+                                 "imx8mm.cm4-ocram_s-alias", &s->ocram_s, 0,
+                                 fsl_imx8mm_memmap[FSL_IMX8MM_OCRAM_S].size);
+        memory_region_add_subregion(&s->cm4_mem, ocram_s_addr[i],
+                                    &s->cm4_ocram_s_alias[i]);
+
+        memory_region_init_alias(&s->cm4_ocram_alias[i], OBJECT(dev),
+                                 "imx8mm.cm4-ocram-alias", &s->ocram, 0,
+                                 fsl_imx8mm_memmap[FSL_IMX8MM_OCRAM].size);
+        memory_region_add_subregion(&s->cm4_mem, ocram_addr[i],
+                                    &s->cm4_ocram_alias[i]);
+    }
+
+    /* DDR code alias: 0x10000000 in the M4 view is 0x40000000 for the A53 */
+    memory_region_init_alias(&s->cm4_ddr_code_alias, OBJECT(dev),
+                             "imx8mm.cm4-ddr-code-alias", get_system_memory(),
+                             FSL_IMX8MM_RAM_START, 0x0ffe0000);
+    memory_region_add_subregion(&s->cm4_mem, 0x10000000,
+                                &s->cm4_ddr_code_alias);
+
+    /* Peripherals (AIPS, GIC, ...) are visible at the same addresses */
+    memory_region_init_alias(&s->cm4_periph_alias, OBJECT(dev),
+                             "imx8mm.cm4-periph-alias", get_system_memory(),
+                             0x30000000, 0x10000000);
+    memory_region_add_subregion(&s->cm4_mem, 0x30000000,
+                                &s->cm4_periph_alias);
+
+    /* DDR: the M4 sees 2 GiB */
+    memory_region_init_alias(&s->cm4_ddr_alias, OBJECT(dev),
+                             "imx8mm.cm4-ddr-alias", get_system_memory(),
+                             FSL_IMX8MM_RAM_START, 2 * GiB);
+    memory_region_add_subregion(&s->cm4_mem, FSL_IMX8MM_RAM_START,
+                                &s->cm4_ddr_alias);
 
     /* GPTs */
     object_property_set_int(OBJECT(&s->gpt5_gpt6_irq), "num-lines", 2,

@@ -80,6 +80,17 @@ struct FslImx8mmState {
     MemoryRegion       ocram_s;
     MemoryRegion       tcm_dtcm;
     MemoryRegion       tcm_itcm;
+
+    /* The Cortex-M4 has its own address space, see IMX8MMRM section 2.1.3 */
+    MemoryRegion       cm4_mem;
+    MemoryRegion       cm4_itcm_alias;
+    MemoryRegion       cm4_tcml_code_alias;
+    MemoryRegion       cm4_dtcm_alias;
+    MemoryRegion       cm4_ocram_s_alias[2];
+    MemoryRegion       cm4_ocram_alias[2];
+    MemoryRegion       cm4_ddr_code_alias;
+    MemoryRegion       cm4_periph_alias;
+    MemoryRegion       cm4_ddr_alias;
     MemoryRegion       boot_rom;
     IMXFECState        enet;
     SDHCIState         usdhc[FSL_IMX8MM_NUM_USDHCS];
