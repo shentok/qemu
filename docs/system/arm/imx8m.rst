@@ -13,6 +13,7 @@ following devices:
 
  * Up to 4 Cortex-A53 cores
  * 1 Cortex-M7 core (``imx8mp-evk`` only)
+ * 1 Cortex-M4 core (``imx8mm-evk`` only)
  * Generic Interrupt Controller (GICv3)
  * 4 UARTs
  * 3 USDHC Storage Controllers
@@ -226,6 +227,41 @@ firmware such as U-Boot before it releases the core. Since QEMU has no such
 boot stage when Linux starts the core via remoteproc, the ``GPR6`` reset value
 is initialised from ``cm7-vector-base`` instead. A guest or firmware that
 writes ``GPR6`` itself overrides this value.
+
+
+Asymmetric Multiprocessing (AMP) Boot Recipe (``imx8mm-evk`` only)
+''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''''
+
+The ``imx8mm-evk`` machine includes a Cortex-M4 core next to the Cortex-A53
+cores, with its own address space (i.MX 8M Mini reference manual, section
+2.1.3). The flow is the same as for the ``imx8mp-evk``, with these differences:
+
+* The Linux remoteproc driver binds to ``fsl,imx8mm-cm4`` and controls the
+  core only through ``SRC_M4RCR``; there is no CPUWAIT bit in the GPR.
+* ``SRC_M4RCR`` resets to ``0xab`` instead of the ``0xa8`` of the reference
+  manual, which is the state with the core held in reset and the one Linux'
+  remoteproc driver recognizes as stopped. With the original value, TF-A, and
+  with it U-Boot's ``bootaux``, and Linux consider the core as already started.
+* There is no vector base register. The Cortex-M4 always resets from the ITCM
+  at address 0, so the firmware must be linked for the TCM (or provide a
+  vector table there). The Cortex-M4 also sees the ITCM (TCML) at its code bus
+  address ``0x1ffe0000``, which is where the MCUXpresso SDK links such firmware.
+  The ITCM and DTCM are visible to the Cortex-A53 at ``0x007e0000`` and
+  ``0x00800000``.
+* The DDR code alias at ``0x10000000`` in the Cortex-M4 view maps to
+  ``0x40000000`` for the Cortex-A53.
+* Messaging Unit side A is the Cortex-A53 side, side B the Cortex-M4 side.
+
+QEMU can start firmware which is linked elsewhere, for example for DDR, by
+configuring the address of its vector table with the SoC property
+``cm4-vector-base``, which is 0 (the ITCM) by default:-
+
+.. code-block:: bash
+
+  -global fsl-imx8mm.cm4-vector-base=0x10000000
+
+Then start QEMU, load the firmware and start the core through
+``/sys/class/remoteproc/remoteproc0`` as described for the ``imx8mp-evk``.
 
 
 
