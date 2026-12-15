@@ -12,6 +12,8 @@
 #include "system/address-spaces.h"
 #include "hw/arm/bsa.h"
 #include "hw/arm/fsl-imx8mp.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/misc/unimp.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
@@ -23,6 +25,8 @@
 #include "qapi/error.h"
 #include "qemu/datadir.h"
 #include "qobject/qlist.h"
+#include "target/arm/arm-powerctl.h"
+
 
 static const struct {
     hwaddr addr;
@@ -203,6 +207,8 @@ static void fsl_imx8mp_init(Object *obj)
         object_initialize_child(obj, name, &s->cpu_irq_splitter[i],
                                 TYPE_SPLIT_IRQ);
     }
+
+    object_initialize_child(obj, "cm7", &s->cm7, TYPE_ARMV7M);
 
     object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
 
@@ -451,6 +457,7 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                               qdev_get_gpio_in(gicdev, i));
     }
 
+
     /* CCM */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->ccm), errp)) {
         return;
@@ -472,19 +479,64 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->ocotp), 0,
                     fsl_imx8mp_memmap[FSL_IMX8MP_OCOTP_CTRL].addr);
 
+    /* Realize Cortex-M7 subsystem */
+    {
+        DeviceState *cm7dev = DEVICE(&s->cm7);
+        DeviceState *ccmdev = DEVICE(&s->ccm);
+        qdev_prop_set_string(cm7dev, "cpu-type",
+                             ARM_CPU_TYPE_NAME("cortex-m7"));
+        qdev_prop_set_uint32(cm7dev, "num-irq", 160);
+        qdev_prop_set_bit(cm7dev, "enable-bitband", false);
+
+        /* CM7 vector table base (configurable) */
+        qdev_prop_set_uint32(cm7dev, "init-nsvtor", s->cm7_vector_base);
+
+        /* Connect CM7 clocks from CCM exported outputs */
+        qdev_connect_clock_in(cm7dev, "cpuclk",
+                              qdev_get_clock_out(ccmdev, "cm7_cpuclk"));
+        qdev_connect_clock_in(cm7dev, "refclk",
+                              qdev_get_clock_out(ccmdev, "cm7_refclk"));
+        object_property_set_link(OBJECT(&s->cm7), "memory",
+                                 OBJECT(&s->cm7_mem), &error_abort);
+
+        if (!sysbus_realize(SYS_BUS_DEVICE(&s->cm7), errp)) {
+            return;
+        }
+
+        arm_set_cpu_off(arm_cpu_mp_affinity(s->cm7.cpu));
+
+        for (i = 0; i < FSL_IMX8MP_NUM_IRQS; i++) {
+            qdev_connect_gpio_out(DEVICE(&s->cpu_irq_splitter[i]), 1,
+                                  qdev_get_gpio_in(DEVICE(&s->cm7), i));
+        }
+    }
+
     /* GPC */
     sysbus_realize(SYS_BUS_DEVICE(&s->gpc), errp);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpc), 0,
                     fsl_imx8mp_memmap[FSL_IMX8MP_GPC].addr);
 
+    /* GPR */
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->gpr), errp)) {
+        return;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpr), 0,
+                    fsl_imx8mp_memmap[FSL_IMX8MP_IOMUXC_GPR].addr);
+
     /* SRC */
+    qdev_prop_set_uint32(DEVICE(&s->src), "cm7-vector-base",
+                         s->cm7_vector_base);
+    object_property_set_link(OBJECT(&s->src), "cm7-cpu",
+                             OBJECT(s->cm7.cpu), &error_abort);
+    object_property_set_link(OBJECT(&s->src), "gpr",
+                             OBJECT(&s->gpr), &error_abort);
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->src), errp)) {
         return;
     }
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->src), 0,
                     fsl_imx8mp_memmap[FSL_IMX8MP_SRC].addr);
 
-    for (i = 0; i < ms->smp.cpus; i++) {
+    for (i = 0; i < FSL_IMX8MP_NUM_A53; i++) {
         qemu_irq powered_in;
 
         powered_in = qdev_get_gpio_in_named(DEVICE(&s->src),
@@ -492,6 +544,10 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
         qdev_connect_gpio_out_named(DEVICE(&s->gpc), IMX8M_GPC_CPU_POWER, i,
                                     powered_in);
     }
+
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpr), 0,
+                       qdev_get_gpio_in_named(DEVICE(&s->src),
+                                              "cm7-cpuwait", 0));
 
     /* System Counter */
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->sysctr), errp)) {
@@ -548,13 +604,6 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->uart[i]), 0,
                            spi_irq[serial_table[i].irq]);
     }
-
-    /* GPR */
-    if (!sysbus_realize(SYS_BUS_DEVICE(&s->gpr), errp)) {
-        return;
-    }
-    sysbus_mmio_map(SYS_BUS_DEVICE(&s->gpr), 0,
-                    fsl_imx8mp_memmap[FSL_IMX8MP_IOMUXC_GPR].addr);
 
     /* GPTs */
     object_property_set_int(OBJECT(&s->gpt5_gpt6_irq), "num-lines", 2,
@@ -1078,6 +1127,8 @@ static const Property fsl_imx8mp_properties[] = {
                      CanBusState *),
     DEFINE_PROP_LINK("canbus1", FslImx8mpState, canbus[1], TYPE_CAN_BUS,
                      CanBusState *),
+    DEFINE_PROP_UINT32("cm7-vector-base", FslImx8mpState,
+                       cm7_vector_base, 0x80000000),
 };
 
 static void fsl_imx8mp_class_init(ObjectClass *oc, const void *data)
