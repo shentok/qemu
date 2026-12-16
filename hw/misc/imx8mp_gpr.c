@@ -14,6 +14,7 @@
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "target/arm/cpu.h"
+#include "trace.h"
 
 #define IMX8MP_GPR22_CM7_CPUWAIT_BIT  (1u << 0)
 
@@ -27,14 +28,19 @@ static inline void imx8mp_gpr_update_cm7_run(IMX8MPGPRState *s, uint32_t gpr22)
 static uint64_t imx8mp_gpr_read(void *opaque, hwaddr offset, unsigned size)
 {
     IMX8MPGPRState *s = opaque;
+    uint32_t value = s->gpr[offset >> 2];
 
-    return s->gpr[offset >> 2];
+    trace_imx8mp_gpr_read(offset, value);
+
+    return value;
 }
 
 static void imx8mp_gpr_write(void *opaque, hwaddr offset,
                               uint64_t value, unsigned size)
 {
     IMX8MPGPRState *s = opaque;
+
+    trace_imx8mp_gpr_write(offset, value);
 
     s->gpr[offset >> 2] = (uint32_t)value;
 
