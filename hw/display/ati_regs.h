@@ -333,6 +333,7 @@
 #define CRTC_VBLANK_INT                         0x00000001
 #define CRTC_VLINE_INT                          0x00000002
 #define CRTC_VSYNC_INT                          0x00000004
+#define FP_DETECT_INT                           0x00000010  /* Radeon */
 
 /* Config control values (CONFIG_CNTL) */
 #define APER_0_ENDIAN                           0x00000003

@@ -1063,6 +1063,86 @@ static const MemoryRegionOps ati_mm_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
+/*
+ * Tell the guest about the size of the console window the way a monitor
+ * would: through its EDID.  The guest only looks at a connector again when
+ * the detect interrupt fires, and only tells its users when the connector's
+ * state changed, so unplug the monitor, plug it back in a moment later and
+ * raise the interrupt for both.  Do not do so when the EDID was pinned to a
+ * mode with the xres and yres properties.
+ */
+#define ATI_DDC_ADDR            0x50
+#define ATI_DDC_ADDR_UNPLUGGED  0x7f
+#define ATI_REPLUG_DELAY_MS     500
+
+static void ati_raise_hotplug(ATIVGAState *s)
+{
+    s->regs.gen_int_status |= FP_DETECT_INT;
+    ati_vga_update_irq(s);
+}
+
+static void ati_edid_replug(void *opaque)
+{
+    ATIVGAState *s = opaque;
+
+    i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), ATI_DDC_ADDR);
+    ati_raise_hotplug(s);
+}
+
+/*
+ * Offer the console size at the 60 Hz of the vertical blank timer, or less
+ * if the pixel clock would exceed what drivers accept on DVI: 165 MHz for
+ * single link, and 135 MHz on the RV100, which Linux limits because of heat
+ * issues.  The blanking matches the timings that qemu_edid_generate()
+ * derives from the size.
+ */
+#define ATI_EDID_REFRESH_RATE   60000   /* mHz */
+
+static uint32_t ati_edid_refresh_rate(ATIVGAState *s, uint32_t xres,
+                                      uint32_t yres, uint32_t refresh_rate)
+{
+    uint32_t max_clock = s->dev_id == PCI_DEVICE_ID_ATI_RADEON_QY ?
+                         135000 : 165000; /* kHz */
+    uint64_t total = (uint64_t)(xres + xres * 35 / 100) *
+                     (yres + yres * 35 / 1000);
+    uint64_t max_rate = (uint64_t)max_clock * 1000000 / total;
+
+    if (!refresh_rate || refresh_rate > ATI_EDID_REFRESH_RATE) {
+        refresh_rate = ATI_EDID_REFRESH_RATE;
+    }
+    return MIN(refresh_rate, max_rate);
+}
+
+static void ati_ui_info(void *opaque, uint32_t head, QemuUIInfo *info)
+{
+    ATIVGAState *s = container_of(opaque, ATIVGAState, vga);
+    qemu_edid_info *edid = &s->i2cddc.edid_info;
+
+    if (s->edid_pinned || !info->width || !info->height) {
+        return;
+    }
+    edid->prefx = info->width;
+    edid->prefy = info->height;
+    edid->width_mm = info->width_mm;
+    edid->height_mm = info->height_mm;
+    edid->refresh_rate = ati_edid_refresh_rate(s, info->width,
+                                               info->height,
+                                               info->refresh_rate);
+    i2c_ddc_regenerate(&s->i2cddc);
+
+    /* A guest that does not listen for the interrupt reads the EDID later */
+    if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF ||
+        !(s->regs.gen_int_cntl & FP_DETECT_INT)) {
+        trace_ati_ui_info(info->width, info->height, 0);
+        return;
+    }
+    trace_ati_ui_info(info->width, info->height, 1);
+    i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), ATI_DDC_ADDR_UNPLUGGED);
+    ati_raise_hotplug(s);
+    timer_mod(&s->edid_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
+              ATI_REPLUG_DELAY_MS);
+}
+
 static void ati_vga_realize(PCIDevice *dev, Error **errp)
 {
     ATIVGAState *s = ATI_VGA(dev);
@@ -1108,7 +1188,9 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     }
     vga_init(vga, OBJECT(s), pci_address_space(dev),
              pci_address_space_io(dev), true);
-    vga->con = qemu_graphic_console_create(DEVICE(s), 0, s->vga.hw_ops, vga);
+    s->hw_ops = *s->vga.hw_ops;
+    s->hw_ops.ui_info = ati_ui_info;
+    vga->con = qemu_graphic_console_create(DEVICE(s), 0, &s->hw_ops, vga);
     if (s->cursor_guest_mode) {
         vga->cursor_invalidate = ati_cursor_invalidate;
         vga->cursor_draw_line = ati_cursor_draw_line;
@@ -1117,8 +1199,9 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     /* ddc, edid */
     i2cbus = i2c_init_bus(DEVICE(s), "ati-vga.ddc");
     bitbang_i2c_init(&s->bbi2c, i2cbus);
+    s->edid_pinned = s->i2cddc.edid_info.prefx || s->i2cddc.edid_info.prefy;
     i2c_ddc_regenerate(&s->i2cddc);
-    i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), 0x50);
+    i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), ATI_DDC_ADDR);
     qdev_realize(DEVICE(&s->i2cddc), BUS(i2cbus), &error_abort);
 
     /* mmio register space */
@@ -1158,6 +1241,7 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     /* most interrupts are not yet emulated but MacOS needs at least VBlank */
     dev->config[PCI_INTERRUPT_PIN] = 1;
     timer_init_ns(&s->vblank_timer, QEMU_CLOCK_VIRTUAL, ati_vga_vblank_irq, s);
+    timer_init_ms(&s->edid_timer, QEMU_CLOCK_VIRTUAL, ati_edid_replug, s);
 }
 
 static void ati_vga_reset(DeviceState *dev)
@@ -1165,6 +1249,8 @@ static void ati_vga_reset(DeviceState *dev)
     ATIVGAState *s = ATI_VGA(dev);
 
     timer_del(&s->vblank_timer);
+    timer_del(&s->edid_timer);
+    i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), ATI_DDC_ADDR);
     ati_vga_update_irq(s);
 
     /* reset vga */
@@ -1182,6 +1268,7 @@ static void ati_vga_exit(PCIDevice *dev)
     ATIVGAState *s = ATI_VGA(dev);
 
     timer_del(&s->vblank_timer);
+    timer_del(&s->edid_timer);
     qemu_graphic_console_close(s->vga.con);
 }
 
