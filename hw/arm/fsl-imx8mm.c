@@ -64,6 +64,7 @@ static const struct {
     [FSL_IMX8MM_AIPS4_CONFIGURATION] = { 0x32df0000, 64 * KiB, "aips4_configuration" },
     /* AIPS-4 End */
 
+    [FSL_IMX8MM_GPV5] = { 0x32500000, 1 * MiB, "gpv5" },
     [FSL_IMX8MM_INTERCONNECT] = { 0x32700000, 1 * MiB, "interconnect" },
 
     /* AIPS-3 Begin */
