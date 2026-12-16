@@ -730,9 +730,19 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         }
         break;
     case GEN_INT_STATUS:
-        data &= (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF ?
-                 0x000f040fUL : 0xfc080effUL);
-        s->regs.gen_int_status &= ~data;
+        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            s->regs.gen_int_status &= ~(data & 0x000f040fUL);
+        } else {
+            /*
+             * Writing SW_INT acknowledges the software interrupt, and writing
+             * SW_INT_FIRE raises it, as fences of the command processor do
+             */
+            s->regs.gen_int_status &= ~(data & (0xfc080effUL |
+                                                RADEON_SW_INT));
+            if (data & RADEON_SW_INT_FIRE) {
+                s->regs.gen_int_status |= RADEON_SW_INT;
+            }
+        }
         ati_vga_update_irq(s);
         break;
     case CRTC_GEN_CNTL ... CRTC_GEN_CNTL + 3:

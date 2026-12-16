@@ -512,4 +512,8 @@
 #define   RADEON_CSQ_PRIPIO_INDPIO              0xf0000000
 #define RADEON_CP_CSQ_STAT                      0x07f8
 
+/* Radeon software interrupt in GEN_INT_CNTL and GEN_INT_STATUS */
+#define RADEON_SW_INT                           0x02000000
+#define RADEON_SW_INT_FIRE                      0x04000000
+
 #endif /* ATI_REGS_H */
