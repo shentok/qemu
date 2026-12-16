@@ -37,6 +37,7 @@
 #include "kvm_ppc.h"
 #include "system/device_tree.h"
 #include "hw/ppc/ppc.h"
+#include "hw/ppc/openpic.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-dt-interface.h"
 #include "hw/core/loader.h"
@@ -1423,7 +1424,7 @@ void ppce500_init(MachineState *machine)
 {
     MemoryRegion *address_space_mem = get_system_memory();
     PPCE500MachineState *pms = PPCE500_MACHINE(machine);
-    const PPCE500MachineClass *pmc = PPCE500_MACHINE_GET_CLASS(machine);
+    PPCE500MachineClass *pmc = PPCE500_MACHINE_GET_CLASS(machine);
     MachineClass *mc = MACHINE_CLASS(pmc);
     uint64_t loadaddr;
     hwaddr kernel_base = -1LL;
@@ -1441,6 +1442,16 @@ void ppce500_init(MachineState *machine)
     int dt_size;
     int i;
     unsigned int smp_cpus = machine->smp.cpus;
+
+    /*
+     * The e500v1/v2 SoCs described by a device tree have an MPIC 2.0.  Guests
+     * enable the error interrupt handling of the MPIC 4.x, which takes the
+     * interrupt the PCI error handler of these SoCs wants.
+     */
+    if (ppce500_populate_from_dtb(machine) &&
+        g_str_has_prefix(machine->cpu_type, "e500v")) {
+        pmc->mpic_version = OPENPIC_MODEL_FSL_MPIC_20;
+    }
 
     object_property_add_uint32_ptr(OBJECT(sysbus_get_default()), "mpic-version",
                                    &pmc->mpic_version, OBJ_PROP_FLAG_READ);
