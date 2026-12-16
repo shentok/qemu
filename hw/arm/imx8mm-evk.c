@@ -17,6 +17,7 @@
 #include "system/qtest.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include <libfdt.h>
 
 #define TYPE_IMX8MM_EVK_MACHINE MACHINE_TYPE_NAME("imx8mm-evk")
@@ -27,6 +28,7 @@ struct Imx8mmEvkMachineState {
 
     struct arm_boot_info bootinfo;
     uint8_t boot_mode;
+    char *usdhc_cd_gpio[FSL_IMX8MM_NUM_USDHCS];
 };
 
 static void imx8mm_evk_modify_dtb(const struct arm_boot_info *info, void *fdt)
@@ -95,6 +97,25 @@ static void imx8mm_evk_init(MachineState *machine)
     object_property_set_uint(OBJECT(s), "fec1-phy-num", 1, &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s), &error_fatal);
 
+    for (int i = 0; i < FSL_IMX8MM_NUM_USDHCS; i++) {
+        const char *spec = ims->usdhc_cd_gpio[i];
+        unsigned int ctrl, line;
+        int len = 0;
+
+        if (!spec || !spec[0]) {
+            continue;
+        }
+        if (sscanf(spec, "gpio%u:%u%n", &ctrl, &line, &len) != 2 || spec[len]
+            || ctrl < 1 || ctrl > FSL_IMX8MM_NUM_GPIOS || line > 31) {
+            error_report("usdhc%d-cd-gpio: expected \"gpio<1..%d>:<0..31>\", "
+                         "got \"%s\"", i + 1, FSL_IMX8MM_NUM_GPIOS, spec);
+            exit(1);
+        }
+        qdev_connect_gpio_out_named(DEVICE(&s->usdhc[i]), "card-inserted", 0,
+                                    qdev_get_gpio_in(DEVICE(&s->gpio[ctrl - 1]),
+                                                     line));
+    }
+
     memory_region_add_subregion(get_system_memory(), FSL_IMX8MM_RAM_START,
                                 machine->ram);
 
@@ -142,9 +163,48 @@ static void imx8mm_evk_machine_init(MachineClass *mc)
     mc->get_default_cpu_type = imx8mm_evk_get_default_cpu_type;
 }
 
+static void imx8mm_evk_get_cd_gpio(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    char **spec = opaque;
+    const char *str = *spec ? *spec : "";
+
+    visit_type_str(v, name, (char **)&str, errp);
+}
+
+static void imx8mm_evk_set_cd_gpio(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    char **spec = opaque;
+    char *str;
+
+    if (!visit_type_str(v, name, &str, errp)) {
+        return;
+    }
+    g_free(*spec);
+    *spec = str;
+}
+
 static void imx8mm_evk_instance_init(Object *obj)
 {
     Imx8mmEvkMachineState *ims = IMX8MM_EVK_MACHINE(obj);
+
+    for (int i = 0; i < FSL_IMX8MM_NUM_USDHCS; i++) {
+        g_autofree char *name = g_strdup_printf("usdhc%d-cd-gpio", i + 1);
+        g_autofree char *desc = g_strdup_printf(
+            "GPIO input which is high while a card is inserted into USDHC%d, "
+            "e.g. \"gpio2:18\". Empty: not connected", i + 1);
+
+        object_property_add(obj, name, "str", &str_type_info,
+                            imx8mm_evk_get_cd_gpio, imx8mm_evk_set_cd_gpio,
+                            NULL, &ims->usdhc_cd_gpio[i]);
+        object_property_set_description(obj, name, desc);
+    }
+    /*
+     * SD2_DATA3 is routed to GPIO2_IO18 on the EVK, where NXP's U-Boot SPL
+     * detects the card. USDHC1 and USDHC3 are non-removable there.
+     */
+    ims->usdhc_cd_gpio[1] = g_strdup("gpio2:18");
 
     object_property_add_uint8_ptr(obj, "boot-mode", &ims->boot_mode,
                                   OBJ_PROP_FLAG_READWRITE);
