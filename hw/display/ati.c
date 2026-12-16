@@ -537,10 +537,31 @@ static void ati_cp_write32(ATIVGAState *s, uint32_t addr, uint32_t val)
 
 /*
  * The command processor reads PM4 packets from the ring buffer in bus master
- * mode.  The driver tells it about new packets by moving the write pointer,
- * so execute everything up to it right away.  Both pointers count dwords.
- * The ring is little endian unless the driver asks for its bytes to be
- * swapped, as it does on big endian hosts.
+ * mode.  Memory is little endian unless the driver asks for the bytes of the
+ * dwords it fetches to be swapped, as it does on big endian hosts.
+ */
+static bool ati_cp_fetch(ATIVGAState *s, uint32_t addr, uint32_t *data)
+{
+    if (!ati_cp_read32(s, addr, data)) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "ati: cannot read the CP packet buffer at 0x%x\n", addr);
+        return false;
+    }
+    switch (s->regs.cp_rb_cntl & RADEON_RB_BUF_SWAP_MASK) {
+    case RADEON_RB_BUF_SWAP_16BIT:
+        *data = ((*data & 0x00ff00ff) << 8) | ((*data >> 8) & 0x00ff00ff);
+        break;
+    case RADEON_RB_BUF_SWAP_32BIT:
+        *data = bswap32(*data);
+        break;
+    }
+    return true;
+}
+
+/*
+ * The driver tells the command processor about new packets in the ring by
+ * moving the write pointer, so execute everything up to it right away.  Both
+ * pointers count dwords.
  */
 static void ati_cp_ring_run(ATIVGAState *s)
 {
@@ -550,19 +571,8 @@ static void ati_cp_ring_run(ATIVGAState *s)
     while (r->cp_rb_rptr != r->cp_rb_wptr) {
         uint32_t data;
 
-        if (!ati_cp_read32(s, r->cp_rb_base + r->cp_rb_rptr * 4, &data)) {
-            qemu_log_mask(LOG_GUEST_ERROR,
-                          "ati: cannot read the CP ring buffer at 0x%x\n",
-                          r->cp_rb_base + r->cp_rb_rptr * 4);
+        if (!ati_cp_fetch(s, r->cp_rb_base + r->cp_rb_rptr * 4, &data)) {
             r->cp_rb_rptr = r->cp_rb_wptr;
-            break;
-        }
-        switch (r->cp_rb_cntl & RADEON_RB_BUF_SWAP_MASK) {
-        case RADEON_RB_BUF_SWAP_16BIT:
-            data = ((data & 0x00ff00ff) << 8) | ((data >> 8) & 0x00ff00ff);
-            break;
-        case RADEON_RB_BUF_SWAP_32BIT:
-            data = bswap32(data);
             break;
         }
         ati_cp_pm4_write(s, data);
@@ -571,6 +581,31 @@ static void ati_cp_ring_run(ATIVGAState *s)
     if (!(r->cp_rb_cntl & RADEON_RB_NO_UPDATE)) {
         ati_cp_write32(s, r->cp_rb_rptr_addr, r->cp_rb_rptr);
     }
+}
+
+/*
+ * An indirect buffer is a packet buffer elsewhere in memory, which the
+ * driver points the command processor at from the ring.  It runs to its end
+ * before the ring goes on.  Indirect buffers do not nest.
+ */
+static void ati_cp_ib_run(ATIVGAState *s)
+{
+    uint32_t n = s->regs.cp_ib_bufsz & RADEON_IB_BUFSZ_MASK;
+
+    if (s->cp_ib_active) {
+        qemu_log_mask(LOG_GUEST_ERROR, "ati: nested CP indirect buffer\n");
+        return;
+    }
+    s->cp_ib_active = true;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t data;
+
+        if (!ati_cp_fetch(s, s->regs.cp_ib_base + i * 4, &data)) {
+            break;
+        }
+        ati_cp_pm4_write(s, data);
+    }
+    s->cp_ib_active = false;
 }
 
 static void ati_scratch_write(ATIVGAState *s, int i, uint32_t data)
@@ -886,6 +921,12 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case RADEON_CP_RB_WPTR:
         val = s->regs.cp_rb_wptr;
+        break;
+    case RADEON_CP_IB_BASE:
+        val = s->regs.cp_ib_base;
+        break;
+    case RADEON_CP_IB_BUFSZ:
+        val = s->regs.cp_ib_bufsz;
         break;
     case RADEON_SCRATCH_UMSK:
         val = s->regs.scratch_umsk;
@@ -1434,6 +1475,8 @@ static void ati_mm_write(void *opaque, hwaddr addr,
     case RADEON_CP_RB_RPTR_ADDR:
     case RADEON_CP_RB_RPTR_WR:
     case RADEON_CP_RB_WPTR:
+    case RADEON_CP_IB_BASE:
+    case RADEON_CP_IB_BUFSZ:
     case RADEON_SCRATCH_UMSK:
     case RADEON_SCRATCH_ADDR:
     case RADEON_SCRATCH_REG0 ...
@@ -1461,6 +1504,13 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         case RADEON_CP_RB_WPTR:
             s->regs.cp_rb_wptr = data;
             ati_cp_ring_run(s);
+            break;
+        case RADEON_CP_IB_BASE:
+            s->regs.cp_ib_base = data;
+            break;
+        case RADEON_CP_IB_BUFSZ:
+            s->regs.cp_ib_bufsz = data;
+            ati_cp_ib_run(s);
             break;
         case RADEON_SCRATCH_UMSK:
             s->regs.scratch_umsk = data;
@@ -1690,6 +1740,9 @@ static void ati_vga_reset(DeviceState *dev)
     s->regs.cp_rb_rptr_addr = 0;
     s->regs.cp_rb_rptr = 0;
     s->regs.cp_rb_wptr = 0;
+    s->regs.cp_ib_base = 0;
+    s->regs.cp_ib_bufsz = 0;
+    s->cp_ib_active = false;
     s->regs.scratch_umsk = 0;
     s->regs.scratch_addr = 0;
     memset(s->regs.scratch, 0, sizeof(s->regs.scratch));

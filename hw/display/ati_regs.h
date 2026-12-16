@@ -528,6 +528,9 @@
 #define RADEON_CP_RB_RPTR                       0x0710
 #define RADEON_CP_RB_WPTR                       0x0714
 #define RADEON_CP_RB_RPTR_WR                    0x071c
+#define RADEON_CP_IB_BASE                       0x0738
+#define RADEON_CP_IB_BUFSZ                      0x073c
+#define   RADEON_IB_BUFSZ_MASK                  0x000fffff
 
 /* Radeon scratch registers, which the command processor can write back */
 #define RADEON_SCRATCH_UMSK                     0x0770
