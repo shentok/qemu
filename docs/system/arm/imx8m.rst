@@ -340,6 +340,23 @@ start a boot ROM which boots from an SD card attached to USDHC2:
       -bios imx8mm-boot.rom \
       -drive file=sdcard.img,if=sd,bus=1,format=raw,id=mmcblk1
 
+Card detection
+--------------
+
+The USDHCs have a ``card-inserted`` GPIO output which is high while a card is
+inserted. This is for firmware which detects the card by reading a GPIO, as
+done by NXP's U-Boot SPL which reads the DAT3 line of the card. Like on the
+real EVK, the ``imx8mm-evk`` machine connects it for USDHC2 to GPIO2 pin 18.
+USDHC1 and USDHC3 are not connected since they are non-removable on the EVK.
+The connection of each USDHC can be set or removed using the
+``usdhc1-cd-gpio``, ``usdhc2-cd-gpio`` and ``usdhc3-cd-gpio`` machine
+properties, for example:
+
+.. code-block:: bash
+
+  -machine imx8mm-evk,usdhc2-cd-gpio=gpio3:5,usdhc3-cd-gpio=gpio4:7
+  -machine imx8mm-evk,usdhc2-cd-gpio=
+
 Fuses
 -----
 
