@@ -147,6 +147,7 @@ sii9022_switch_mode(const char *mode) "mode: %s"
 # ati.c
 ati_mm_read(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 " %s -> 0x%"PRIx64
 ati_mm_write(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 " %s <- 0x%"PRIx64
+ati_ui_info(uint32_t width, uint32_t height, int hotplug) "console %ux%u, hotplug %d"
 ati_cp_packet(uint32_t header) "PM4 packet header 0x%08x"
 ati_cp_packet_data(uint32_t n, uint32_t data) "PM4 packet data %u: 0x%08x"
 

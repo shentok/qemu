@@ -130,8 +130,11 @@ struct ATIVGAState {
     uint32_t cursor_offset;
     QEMUCursor *cursor;
     QEMUTimer vblank_timer;
+    QEMUTimer edid_timer;
     bitbang_i2c_interface bbi2c;
     I2CDDCState i2cddc;
+    GraphicHwOps hw_ops;
+    bool edid_pinned;
     uint64_t linear_aper_sz;
     MemoryRegion linear_aper;
     MemoryRegion io;
