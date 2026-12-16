@@ -38,4 +38,7 @@ struct I2CDDCState {
 #define TYPE_I2CDDC "i2c-ddc"
 OBJECT_DECLARE_SIMPLE_TYPE(I2CDDCState, I2CDDC)
 
+/* Generate the EDID blob again from the current EDID info */
+void i2c_ddc_regenerate(I2CDDCState *s);
+
 #endif /* I2C_DDC_H */
