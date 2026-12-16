@@ -516,6 +516,32 @@
 #define   RADEON_CSQ_PRIPIO_INDPIO              0xf0000000
 #define RADEON_CP_CSQ_STAT                      0x07f8
 
+/* Radeon command processor ring buffer */
+#define RADEON_CP_RB_BASE                       0x0700
+#define RADEON_CP_RB_CNTL                       0x0704
+#define   RADEON_RB_BUFSZ_MASK                  0x0000003f
+#define   RADEON_RB_BUF_SWAP_MASK               0x00030000
+#define   RADEON_RB_BUF_SWAP_16BIT              0x00010000
+#define   RADEON_RB_BUF_SWAP_32BIT              0x00020000
+#define   RADEON_RB_NO_UPDATE                   0x08000000
+#define RADEON_CP_RB_RPTR_ADDR                  0x070c
+#define RADEON_CP_RB_RPTR                       0x0710
+#define RADEON_CP_RB_WPTR                       0x0714
+#define RADEON_CP_RB_RPTR_WR                    0x071c
+
+/* Radeon scratch registers, which the command processor can write back */
+#define RADEON_SCRATCH_UMSK                     0x0770
+#define RADEON_SCRATCH_ADDR                     0x0774
+#define RADEON_SCRATCH_REG0                     0x15e0
+#define RADEON_NUM_SCRATCH_REGS                 6
+
+/* Radeon PCI GART, which maps GPU addresses to system memory */
+#define RADEON_AIC_CNTL                         0x01d0
+#define   RADEON_PCIGART_TRANSLATE_EN           0x00000001
+#define RADEON_AIC_PT_BASE                      0x01d8
+#define RADEON_AIC_LO_ADDR                      0x01dc
+#define RADEON_AIC_HI_ADDR                      0x01e0
+
 /* Radeon 3D engine registers, kept as plain storage */
 #define RADEON_3D_REG_BASE                      0x1c00
 #define RADEON_3D_REG_END                       0x2800

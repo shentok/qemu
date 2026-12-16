@@ -96,6 +96,18 @@ typedef struct ATIVGARegs {
     uint16_t default_sc_right;
     uint32_t default_tile;
     uint32_t mc_fb_location;
+    uint32_t cp_rb_base;
+    uint32_t cp_rb_cntl;
+    uint32_t cp_rb_rptr_addr;
+    uint32_t cp_rb_rptr;
+    uint32_t cp_rb_wptr;
+    uint32_t scratch_umsk;
+    uint32_t scratch_addr;
+    uint32_t scratch[6];
+    uint32_t aic_cntl;
+    uint32_t aic_pt_base;
+    uint32_t aic_lo_addr;
+    uint32_t aic_hi_addr;
 } ATIVGARegs;
 
 #define ATI_PM4_MAX_DATA        0x4000      /* dwords of a type 3 packet */

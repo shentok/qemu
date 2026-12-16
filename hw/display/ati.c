@@ -468,6 +468,119 @@ static void ati_cp_pm4_write(ATIVGAState *s, uint32_t data)
     }
 }
 
+/*
+ * The ring buffer of the command processor and the write-back locations are
+ * addressed with GPU addresses.  The PCI GART maps a window of them to system
+ * memory, page by page through a table of little endian entries; the others
+ * are addresses of the memory controller and reach the video memory.
+ */
+static bool ati_cp_addr_to_dma(ATIVGAState *s, uint32_t addr, hwaddr *phys)
+{
+    ATIVGARegs *r = &s->regs;
+    uint32_t pte;
+
+    if (!(r->aic_cntl & RADEON_PCIGART_TRANSLATE_EN) ||
+        addr < r->aic_lo_addr || addr > r->aic_hi_addr) {
+        return false;
+    }
+    if (pci_dma_read(&s->dev, r->aic_pt_base +
+                     ((addr - r->aic_lo_addr) >> 12) * 4,
+                     &pte, 4) != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "ati: cannot read the PCI GART entry of 0x%x\n", addr);
+        *phys = HWADDR_MAX;
+        return true;
+    }
+    *phys = (le32_to_cpu(pte) & ~0xfffu) | (addr & 0xfff);
+    return true;
+}
+
+static bool ati_cp_read32(ATIVGAState *s, uint32_t addr, uint32_t *val)
+{
+    hwaddr phys;
+    uint32_t le;
+
+    if (ati_cp_addr_to_dma(s, addr, &phys)) {
+        if (phys == HWADDR_MAX ||
+            pci_dma_read(&s->dev, phys, &le, 4) != MEMTX_OK) {
+            return false;
+        }
+    } else {
+        uint32_t offs = ati_mc_to_vram(s, addr);
+
+        if (offs + 4 > s->vga.vram_size) {
+            return false;
+        }
+        memcpy(&le, s->vga.vram_ptr + offs, 4);
+    }
+    *val = le32_to_cpu(le);
+    return true;
+}
+
+static void ati_cp_write32(ATIVGAState *s, uint32_t addr, uint32_t val)
+{
+    hwaddr phys;
+    uint32_t le = cpu_to_le32(val);
+
+    if (ati_cp_addr_to_dma(s, addr, &phys)) {
+        if (phys != HWADDR_MAX) {
+            pci_dma_write(&s->dev, phys, &le, 4);
+        }
+    } else {
+        uint32_t offs = ati_mc_to_vram(s, addr);
+
+        if (offs + 4 <= s->vga.vram_size) {
+            memcpy(s->vga.vram_ptr + offs, &le, 4);
+        }
+    }
+}
+
+/*
+ * The command processor reads PM4 packets from the ring buffer in bus master
+ * mode.  The driver tells it about new packets by moving the write pointer,
+ * so execute everything up to it right away.  Both pointers count dwords.
+ * The ring is little endian unless the driver asks for its bytes to be
+ * swapped, as it does on big endian hosts.
+ */
+static void ati_cp_ring_run(ATIVGAState *s)
+{
+    ATIVGARegs *r = &s->regs;
+    uint32_t mask = (2u << (r->cp_rb_cntl & RADEON_RB_BUFSZ_MASK)) - 1;
+
+    while (r->cp_rb_rptr != r->cp_rb_wptr) {
+        uint32_t data;
+
+        if (!ati_cp_read32(s, r->cp_rb_base + r->cp_rb_rptr * 4, &data)) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "ati: cannot read the CP ring buffer at 0x%x\n",
+                          r->cp_rb_base + r->cp_rb_rptr * 4);
+            r->cp_rb_rptr = r->cp_rb_wptr;
+            break;
+        }
+        switch (r->cp_rb_cntl & RADEON_RB_BUF_SWAP_MASK) {
+        case RADEON_RB_BUF_SWAP_16BIT:
+            data = ((data & 0x00ff00ff) << 8) | ((data >> 8) & 0x00ff00ff);
+            break;
+        case RADEON_RB_BUF_SWAP_32BIT:
+            data = bswap32(data);
+            break;
+        }
+        ati_cp_pm4_write(s, data);
+        r->cp_rb_rptr = (r->cp_rb_rptr + 1) & mask;
+    }
+    if (!(r->cp_rb_cntl & RADEON_RB_NO_UPDATE)) {
+        ati_cp_write32(s, r->cp_rb_rptr_addr, r->cp_rb_rptr);
+    }
+}
+
+static void ati_scratch_write(ATIVGAState *s, int i, uint32_t data)
+{
+    s->regs.scratch[i] = data;
+    if (s->regs.scratch_umsk & BIT(i)) {
+        ati_cp_write32(s, s->regs.scratch_addr + i * 4, data);
+    }
+}
+
 static inline uint32_t ati_reg_read_offs(uint32_t reg, int offs,
                                          unsigned int size)
 {
@@ -758,6 +871,43 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case MC_FB_LOCATION:
         val = s->regs.mc_fb_location;
+        break;
+    case RADEON_CP_RB_BASE:
+        val = s->regs.cp_rb_base;
+        break;
+    case RADEON_CP_RB_CNTL:
+        val = s->regs.cp_rb_cntl;
+        break;
+    case RADEON_CP_RB_RPTR_ADDR:
+        val = s->regs.cp_rb_rptr_addr;
+        break;
+    case RADEON_CP_RB_RPTR:
+        val = s->regs.cp_rb_rptr;
+        break;
+    case RADEON_CP_RB_WPTR:
+        val = s->regs.cp_rb_wptr;
+        break;
+    case RADEON_SCRATCH_UMSK:
+        val = s->regs.scratch_umsk;
+        break;
+    case RADEON_SCRATCH_ADDR:
+        val = s->regs.scratch_addr;
+        break;
+    case RADEON_SCRATCH_REG0 ...
+         RADEON_SCRATCH_REG0 + RADEON_NUM_SCRATCH_REGS * 4 - 1:
+        val = s->regs.scratch[(addr - RADEON_SCRATCH_REG0) / 4];
+        break;
+    case RADEON_AIC_CNTL:
+        val = s->regs.aic_cntl;
+        break;
+    case RADEON_AIC_PT_BASE:
+        val = s->regs.aic_pt_base;
+        break;
+    case RADEON_AIC_LO_ADDR:
+        val = s->regs.aic_lo_addr;
+        break;
+    case RADEON_AIC_HI_ADDR:
+        val = s->regs.aic_hi_addr;
         break;
     case RADEON_3D_REG_BASE ... RADEON_3D_REG_END - 1:
         if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
@@ -1279,6 +1429,62 @@ static void ati_mm_write(void *opaque, hwaddr addr,
             s->regs.mc_fb_location = data;
         }
         break;
+    case RADEON_CP_RB_BASE:
+    case RADEON_CP_RB_CNTL:
+    case RADEON_CP_RB_RPTR_ADDR:
+    case RADEON_CP_RB_RPTR_WR:
+    case RADEON_CP_RB_WPTR:
+    case RADEON_SCRATCH_UMSK:
+    case RADEON_SCRATCH_ADDR:
+    case RADEON_SCRATCH_REG0 ...
+         RADEON_SCRATCH_REG0 + RADEON_NUM_SCRATCH_REGS * 4 - 1:
+    case RADEON_AIC_CNTL:
+    case RADEON_AIC_PT_BASE:
+    case RADEON_AIC_LO_ADDR:
+    case RADEON_AIC_HI_ADDR:
+        if (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF || size != 4) {
+            break;
+        }
+        switch (addr) {
+        case RADEON_CP_RB_BASE:
+            s->regs.cp_rb_base = data;
+            break;
+        case RADEON_CP_RB_CNTL:
+            s->regs.cp_rb_cntl = data;
+            break;
+        case RADEON_CP_RB_RPTR_ADDR:
+            s->regs.cp_rb_rptr_addr = data;
+            break;
+        case RADEON_CP_RB_RPTR_WR:
+            s->regs.cp_rb_rptr = data;
+            break;
+        case RADEON_CP_RB_WPTR:
+            s->regs.cp_rb_wptr = data;
+            ati_cp_ring_run(s);
+            break;
+        case RADEON_SCRATCH_UMSK:
+            s->regs.scratch_umsk = data;
+            break;
+        case RADEON_SCRATCH_ADDR:
+            s->regs.scratch_addr = data;
+            break;
+        case RADEON_AIC_CNTL:
+            s->regs.aic_cntl = data;
+            break;
+        case RADEON_AIC_PT_BASE:
+            s->regs.aic_pt_base = data;
+            break;
+        case RADEON_AIC_LO_ADDR:
+            s->regs.aic_lo_addr = data;
+            break;
+        case RADEON_AIC_HI_ADDR:
+            s->regs.aic_hi_addr = data;
+            break;
+        default:
+            ati_scratch_write(s, (addr - RADEON_SCRATCH_REG0) / 4, data);
+            break;
+        }
+        break;
     case RADEON_3D_REG_BASE ... RADEON_3D_REG_END - 1:
         if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF && size == 4) {
             s->regs3d[(addr - RADEON_3D_REG_BASE) / 4] = data;
@@ -1479,6 +1685,18 @@ static void ati_vga_reset(DeviceState *dev)
 
     s->cp_csq_cntl = 0;
     s->pm4.count = 0;
+    s->regs.cp_rb_base = 0;
+    s->regs.cp_rb_cntl = 0;
+    s->regs.cp_rb_rptr_addr = 0;
+    s->regs.cp_rb_rptr = 0;
+    s->regs.cp_rb_wptr = 0;
+    s->regs.scratch_umsk = 0;
+    s->regs.scratch_addr = 0;
+    memset(s->regs.scratch, 0, sizeof(s->regs.scratch));
+    s->regs.aic_cntl = 0;
+    s->regs.aic_pt_base = 0;
+    s->regs.aic_lo_addr = 0;
+    s->regs.aic_hi_addr = 0;
 
     s->host_data.active = false;
     s->host_data.next = 0;
