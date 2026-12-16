@@ -291,6 +291,7 @@
 #define GUI_ACTIVE                              0x80000000
 #define ENGINE_IDLE                             0x0
 
+#define PLL_ADDR_MASK                           0x0000003f
 #define PLL_WR_EN                               0x00000080
 
 #define CLK_PIN_CNTL                            0x01

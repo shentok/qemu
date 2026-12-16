@@ -286,6 +286,15 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case MM_INDEX:
         val = s->regs.mm_index;
         break;
+    case CLOCK_CNTL_INDEX ... CLOCK_CNTL_INDEX + 3:
+        val = ati_reg_read_offs(s->regs.clock_cntl_index,
+                                addr - CLOCK_CNTL_INDEX, size);
+        break;
+    case CLOCK_CNTL_DATA ... CLOCK_CNTL_DATA + 3:
+        val = ati_reg_read_offs(
+                  s->regs.pll[s->regs.clock_cntl_index & PLL_ADDR_MASK],
+                  addr - CLOCK_CNTL_DATA, size);
+        break;
     case MM_DATA ... MM_DATA + 3:
         /* indexed access to regs or memory */
         if (s->regs.mm_index & BIT(31)) {
@@ -574,6 +583,25 @@ static void ati_mm_write(void *opaque, hwaddr addr,
     case MM_INDEX:
         s->regs.mm_index = data & ~3;
         break;
+    case CLOCK_CNTL_INDEX ... CLOCK_CNTL_INDEX + 3:
+        ati_reg_write_offs(&s->regs.clock_cntl_index,
+                           addr - CLOCK_CNTL_INDEX, data, size);
+        break;
+    case CLOCK_CNTL_DATA ... CLOCK_CNTL_DATA + 3:
+    {
+        int idx = s->regs.clock_cntl_index & PLL_ADDR_MASK;
+
+        if (!(s->regs.clock_cntl_index & PLL_WR_EN)) {
+            break;
+        }
+        ati_reg_write_offs(&s->regs.pll[idx], addr - CLOCK_CNTL_DATA, data,
+                           size);
+        /* The PLLs take new dividers at once, so an update never pends */
+        if (idx == PPLL_REF_DIV || idx == P2PLL_REF_DIV) {
+            s->regs.pll[idx] &= ~PPLL_ATOMIC_UPDATE_W;
+        }
+        break;
+    }
     case MM_DATA ... MM_DATA + 3:
         /* indexed access to regs or memory */
         if (s->regs.mm_index & BIT(31)) {
@@ -1244,6 +1272,9 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     timer_init_ms(&s->edid_timer, QEMU_CLOCK_VIRTUAL, ati_edid_replug, s);
 }
 
+#define ATI_PLL_REF_DIV 12
+#define ATI_PLL_FB_DIV  37
+
 static void ati_vga_reset(DeviceState *dev)
 {
     ATIVGAState *s = ATI_VGA(dev);
@@ -1252,6 +1283,20 @@ static void ati_vga_reset(DeviceState *dev)
     timer_del(&s->edid_timer);
     i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), ATI_DDC_ADDR);
     ati_vga_update_irq(s);
+
+    /*
+     * Without a video BIOS, drivers compute the engine and memory clocks
+     * from the dividers of the system and memory PLLs, and Linux divides by
+     * the engine clock.  With the 27 MHz reference both run at
+     * 27 MHz * 2 * 37 / 12 = 166.5 MHz, a usual clock for these chips.  The
+     * clock source selects in SCLK_CNTL and MCLK_CNTL stay 0, which drivers
+     * read as the undivided PLL output.
+     */
+    s->regs.clock_cntl_index = 0;
+    memset(s->regs.pll, 0, sizeof(s->regs.pll));
+    s->regs.pll[X_MPLL_REF_FB_DIV] = ATI_PLL_REF_DIV |
+                                     ATI_PLL_FB_DIV << 8 |
+                                     ATI_PLL_FB_DIV << 16;
 
     /* reset vga */
     vga_common_reset(&s->vga);
