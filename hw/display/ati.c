@@ -1361,6 +1361,7 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     /* ddc, edid */
     i2cbus = i2c_init_bus(DEVICE(s), "ati-vga.ddc");
     bitbang_i2c_init(&s->bbi2c, i2cbus);
+    i2c_ddc_regenerate(&s->i2cddc);
     i2c_slave_set_address(I2C_SLAVE(&s->i2cddc), 0x50);
     qdev_realize(DEVICE(&s->i2cddc), BUS(i2cbus), &error_abort);
 
@@ -1466,6 +1467,12 @@ static void ati_vga_init(Object *o)
     ATIVGAState *s = ATI_VGA(o);
 
     object_initialize_child(o, "edid", &s->i2cddc, TYPE_I2CDDC);
+    /*
+     * The EDID generator fills in a default mode.  Start from the property
+     * defaults, so that only a mode the user asked for pins the EDID.
+     */
+    s->i2cddc.edid_info.prefx = 0;
+    s->i2cddc.edid_info.prefy = 0;
     object_property_set_description(o, "x-pixman", "Use pixman for: "
                                     "1: fill, 2: blit");
 }

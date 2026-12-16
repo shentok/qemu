@@ -78,11 +78,16 @@ static int i2c_ddc_tx(I2CSlave *i2c, uint8_t data)
     return 0;
 }
 
+void i2c_ddc_regenerate(I2CDDCState *s)
+{
+    qemu_edid_generate(s->edid_blob, sizeof(s->edid_blob), &s->edid_info);
+}
+
 static void i2c_ddc_init(Object *obj)
 {
     I2CDDCState *s = I2CDDC(obj);
 
-    qemu_edid_generate(s->edid_blob, sizeof(s->edid_blob), &s->edid_info);
+    i2c_ddc_regenerate(s);
 }
 
 static const VMStateDescription vmstate_i2c_ddc = {
