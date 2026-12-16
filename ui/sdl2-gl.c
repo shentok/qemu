@@ -54,8 +54,12 @@ static void sdl2_gl_render_surface(struct sdl2_console *scon)
 
     SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
 
+    /*
+     * Fill the window as the scanout path does, since mouse events are
+     * scaled to the whole window
+     */
     SDL_GetWindowSize(scon->real_window, &ww, &wh);
-    surface_gl_setup_viewport(scon->gls, scon->surface, ww, wh);
+    glViewport(0, 0, ww, wh);
 
     surface_gl_render_texture(scon->gls, scon->surface);
     SDL_GL_SwapWindow(scon->real_window);
