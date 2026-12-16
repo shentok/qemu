@@ -335,6 +335,20 @@ static void ati_vga_update_irq(ATIVGAState *s)
 }
 
 /*
+ * The CRTC takes a new frame buffer offset at the start of the next vertical
+ * blank unless the offset is locked, and reports a pending update until then
+ * in GUI_TRIG_OFFSET.  Without the vertical blank timer, take it at once.
+ */
+static void ati_vga_latch_offset(ATIVGAState *s)
+{
+    if ((s->regs.crtc_offset & CRTC_OFFSET_GUI_TRIG_OFFSET) &&
+        !(s->regs.crtc_offset & CRTC_OFFSET_LOCK)) {
+        s->regs.crtc_offset &= ~CRTC_OFFSET_GUI_TRIG_OFFSET;
+        ati_vga_set_offset(&s->vga, s->regs.crtc_offset & 0x07ffffff);
+    }
+}
+
+/*
  * The CRTC runs at 60 frames per second of virtual time.  Each frame starts
  * with the vertical blank, so that the frame counter counts vertical blanks,
  * and scans the lines from the first blank line through the last displayed
@@ -378,6 +392,7 @@ static void ati_vga_vblank_irq(void *opaque)
 {
     ATIVGAState *s = opaque;
 
+    ati_vga_latch_offset(s);
     timer_mod(&s->vblank_timer, ati_crtc_next_vblank());
     s->regs.gen_int_status |= CRTC_VBLANK_INT;
     ati_vga_update_irq(s);
@@ -1051,6 +1066,7 @@ static void ati_mm_write(void *opaque, hwaddr addr,
             ati_vga_update_irq(s);
         } else {
             timer_del(&s->vblank_timer);
+            ati_vga_latch_offset(s);
             ati_vga_update_irq(s);
         }
         break;
@@ -1207,8 +1223,11 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         s->regs.crtc_v_sync_strt_wid = data & 0x9f0fff;
         break;
     case CRTC_OFFSET:
-        s->regs.crtc_offset = data & 0x87fffff8;
-        ati_vga_set_offset(&s->vga, s->regs.crtc_offset & 0x07ffffff);
+        s->regs.crtc_offset = (data & 0x87fffff8) |
+                              CRTC_OFFSET_GUI_TRIG_OFFSET;
+        if (!timer_pending(&s->vblank_timer)) {
+            ati_vga_latch_offset(s);
+        }
         break;
     case CRTC_OFFSET_CNTL:
         s->regs.crtc_offset_cntl = data; /* FIXME */

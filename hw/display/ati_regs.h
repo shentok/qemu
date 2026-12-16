@@ -84,6 +84,8 @@
 #define CRTC_CRNT_FRAME                         0x0214
 #define CRTC_GUI_TRIG_VLINE                     0x0218
 #define CRTC_OFFSET                             0x0224
+#define   CRTC_OFFSET_GUI_TRIG_OFFSET           0x40000000
+#define   CRTC_OFFSET_LOCK                      0x80000000
 #define CRTC_OFFSET_CNTL                        0x0228
 #define CRTC_PITCH                              0x022c
 #define OVR_CLR                                 0x0230
