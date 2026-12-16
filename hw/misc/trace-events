@@ -307,6 +307,10 @@ fsl_imx8m_src_read(uint64_t offset, const char *reg_name, uint32_t value) "[0x%"
 fsl_imx8m_src_write(uint64_t offset, const char *reg_name, uint64_t value) "[0x%" PRIx64 "%s] <- 0x%" PRIx64
 fsl_imx8m_src_cpu_powered(int irq, int level) "[%d] <- %d"
 
+# imx8mp_gpr.c
+imx8mp_gpr_read(uint64_t offset, uint32_t value) "[0x%" PRIx64 "] <- 0x%" PRIx32
+imx8mp_gpr_write(uint64_t offset, uint64_t value) "[0x%" PRIx64 "] <- 0x%" PRIx64
+
 # iotkit-sysinfo.c
 iotkit_sysinfo_read(uint64_t offset, uint64_t data, unsigned size) "IoTKit SysInfo read: offset 0x%" PRIx64 " data 0x%" PRIx64 " size %u"
 iotkit_sysinfo_write(uint64_t offset, uint64_t data, unsigned size) "IoTKit SysInfo write: offset 0x%" PRIx64 " data 0x%" PRIx64 " size %u"
