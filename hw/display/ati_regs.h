@@ -510,10 +510,35 @@
 #define   RADEON_CSQ_PRIPIO_INDDIS              0x10000000
 #define   RADEON_CSQ_PRIPIO_INDBM               0x30000000
 #define   RADEON_CSQ_PRIPIO_INDPIO              0xf0000000
+#define   RADEON_CSQ_PRIBM_INDDIS               0x20000000
+#define   RADEON_CSQ_PRIBM_INDBM                0x40000000
 #define RADEON_CP_CSQ_STAT                      0x07f8
 
 /* Radeon software interrupt in GEN_INT_CNTL and GEN_INT_STATUS */
 #define RADEON_SW_INT                           0x02000000
 #define RADEON_SW_INT_FIRE                      0x04000000
+
+/* Radeon command processor in bus master mode: ring and indirect buffers */
+#define RADEON_CP_RB_BASE                       0x0700
+#define RADEON_CP_RB_CNTL                       0x0704
+#define   RADEON_RB_BUFSZ_MASK                  0x0000003f
+#define   RADEON_RB_RPTR_WR_ENA                 0x80000000
+#define RADEON_CP_RB_RPTR_ADDR                  0x070c
+#define RADEON_CP_RB_RPTR                       0x0710
+#define RADEON_CP_RB_WPTR                       0x0714
+#define RADEON_CP_RB_RPTR_WR                    0x071c
+#define RADEON_CP_IB_BASE                       0x0738
+#define RADEON_CP_IB_BUFSZ                      0x073c
+#define RADEON_SCRATCH_UMSK                     0x0770
+#define RADEON_SCRATCH_ADDR                     0x0774
+#define RADEON_SCRATCH_REG0                     0x15e0
+#define RADEON_SCRATCH_REG5                     0x15f4
+
+/* Radeon PCI GART */
+#define RADEON_AIC_CNTL                         0x01d0
+#define   RADEON_PCIGART_TRANSLATE_EN           0x00000001
+#define RADEON_AIC_PT_BASE                      0x01d8
+#define RADEON_AIC_LO_ADDR                      0x01dc
+#define RADEON_AIC_HI_ADDR                      0x01e0
 
 #endif /* ATI_REGS_H */

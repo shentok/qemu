@@ -301,10 +301,8 @@ static void ati_cp_reg_write(ATIVGAState *s, uint32_t reg, uint32_t data)
     ati_mm_write(s, reg, data, 4);
 }
 
-static void ati_cp_pm4_write(ATIVGAState *s, uint32_t data)
+static void ati_cp_pm4_write(ATIVGAState *s, ATIPM4State *p, uint32_t data)
 {
-    ATIPM4State *p = &s->pm4;
-
     if (!p->count) {
         p->header = data;
         p->n = 0;
@@ -346,6 +344,201 @@ static void ati_cp_pm4_write(ATIVGAState *s, uint32_t data)
         }
         break;
     }
+}
+
+/*
+ * In bus master mode, the command processor fetches PM4 packets from a ring
+ * buffer and from indirect buffers in GPU address space.  The memory
+ * controller maps the frame buffer to MC_FB_LOCATION, and the PCI GART maps
+ * the range from AIC_LO_ADDR to AIC_HI_ADDR to bus addresses through a table
+ * of 32 bit page addresses at AIC_PT_BASE.  The hardware caches only one
+ * table entry and drivers do not flush it, so read the table every time.
+ */
+#define ATI_GART_PAGE_SIZE      4096
+
+static bool ati_gpu_read32(ATIVGAState *s, uint32_t addr, uint32_t *val)
+{
+    uint32_t fb_start = (s->mc_fb_location & 0xffff) << 16;
+    uint32_t fb_end = (s->mc_fb_location & 0xffff0000) | 0xffff;
+
+    if (addr >= fb_start && addr <= fb_end) {
+        uint32_t offs = addr - fb_start;
+
+        if (offs <= s->vga.vram_size - 4) {
+            *val = ldl_le_p(s->vga.vram_ptr + offs);
+            return true;
+        }
+    } else if (s->aic_cntl & RADEON_PCIGART_TRANSLATE_EN &&
+               addr >= s->aic_lo_addr && addr <= s->aic_hi_addr) {
+        uint32_t page = (addr - s->aic_lo_addr) / ATI_GART_PAGE_SIZE;
+        uint32_t entry;
+
+        if (ldl_le_pci_dma(&s->dev, s->aic_pt_base + page * 4, &entry,
+                           MEMTXATTRS_UNSPECIFIED) == MEMTX_OK &&
+            ldl_le_pci_dma(&s->dev, entry + addr % ATI_GART_PAGE_SIZE, val,
+                           MEMTXATTRS_UNSPECIFIED) == MEMTX_OK) {
+            return true;
+        }
+    }
+    qemu_log_mask(LOG_GUEST_ERROR, "ati: CP read from unmapped 0x%x\n", addr);
+    return false;
+}
+
+static bool ati_cp_bus_master(ATIVGAState *s)
+{
+    switch (s->cp_csq_cntl & RADEON_CSQ_MODE_MASK) {
+    case RADEON_CSQ_PRIBM_INDDIS:
+    case RADEON_CSQ_PRIBM_INDBM:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Execute the packets between the read and the write pointer of the ring at
+ * once, so that the ring is empty whenever the driver looks.
+ */
+static void ati_cp_run_ring(ATIVGAState *s)
+{
+    uint32_t mask = (2u << (s->cp_rb_cntl & RADEON_RB_BUFSZ_MASK)) - 1;
+    uint32_t n;
+
+    if (!ati_cp_bus_master(s)) {
+        return;
+    }
+    for (n = 0; s->cp_rb_rptr != (s->cp_rb_wptr & mask) && n <= mask; n++) {
+        uint32_t data;
+
+        if (!ati_gpu_read32(s, s->cp_rb_base + s->cp_rb_rptr * 4, &data)) {
+            break;
+        }
+        s->cp_rb_rptr = (s->cp_rb_rptr + 1) & mask;
+        ati_cp_pm4_write(s, &s->pm4_ring, data);
+    }
+}
+
+/* Writing the size of an indirect buffer executes it */
+static void ati_cp_run_ib(ATIVGAState *s, uint32_t size)
+{
+    uint32_t i, data;
+
+    if (s->cp_in_ib) {
+        qemu_log_mask(LOG_GUEST_ERROR, "ati: nested indirect buffer\n");
+        return;
+    }
+    s->cp_in_ib = true;
+    s->pm4_ib.count = 0;
+    for (i = 0; i < (size & 0x7fffff); i++) {
+        if (!ati_gpu_read32(s, s->cp_ib_base + i * 4, &data)) {
+            break;
+        }
+        ati_cp_pm4_write(s, &s->pm4_ib, data);
+    }
+    s->cp_in_ib = false;
+}
+
+/* Registers of the Radeon command processor and memory controller */
+static uint32_t ati_radeon_read(ATIVGAState *s, hwaddr addr)
+{
+    switch (addr) {
+    case RADEON_CP_RB_BASE:
+        return s->cp_rb_base;
+    case RADEON_CP_RB_CNTL:
+        return s->cp_rb_cntl;
+    case RADEON_CP_RB_RPTR_ADDR:
+        return s->cp_rb_rptr_addr;
+    case RADEON_CP_RB_RPTR:
+        return s->cp_rb_rptr;
+    case RADEON_CP_RB_WPTR:
+        return s->cp_rb_wptr;
+    case RADEON_CP_IB_BASE:
+        return s->cp_ib_base;
+    case RADEON_SCRATCH_UMSK:
+        return s->scratch_umsk;
+    case RADEON_SCRATCH_ADDR:
+        return s->scratch_addr;
+    case RADEON_SCRATCH_REG0 ... RADEON_SCRATCH_REG5:
+        return s->scratch[(addr - RADEON_SCRATCH_REG0) / 4];
+    case MC_FB_LOCATION:
+        return s->mc_fb_location;
+    case MC_AGP_LOCATION:
+        return s->mc_agp_location;
+    case RADEON_AIC_CNTL:
+        return s->aic_cntl;
+    case RADEON_AIC_PT_BASE:
+        return s->aic_pt_base;
+    case RADEON_AIC_LO_ADDR:
+        return s->aic_lo_addr;
+    case RADEON_AIC_HI_ADDR:
+        return s->aic_hi_addr;
+    default:
+        return 0;
+    }
+}
+
+/* Returns false if addr is not a register handled here */
+static bool ati_radeon_write(ATIVGAState *s, hwaddr addr, uint32_t data)
+{
+    switch (addr) {
+    case RADEON_CP_RB_BASE:
+        s->cp_rb_base = data & ~3;
+        break;
+    case RADEON_CP_RB_CNTL:
+        s->cp_rb_cntl = data;
+        break;
+    case RADEON_CP_RB_RPTR_ADDR:
+        /* Without writeback, the driver reads the read pointer register */
+        s->cp_rb_rptr_addr = data;
+        break;
+    case RADEON_CP_RB_RPTR_WR:
+        if (s->cp_rb_cntl & RADEON_RB_RPTR_WR_ENA) {
+            s->cp_rb_rptr = data;
+            s->pm4_ring.count = 0;
+        }
+        break;
+    case RADEON_CP_RB_WPTR:
+        s->cp_rb_wptr = data;
+        ati_cp_run_ring(s);
+        break;
+    case RADEON_CP_IB_BASE:
+        s->cp_ib_base = data & ~3;
+        break;
+    case RADEON_CP_IB_BUFSZ:
+        ati_cp_run_ib(s, data);
+        break;
+    case RADEON_SCRATCH_UMSK:
+        /* Writing scratch registers back to memory is not emulated */
+        s->scratch_umsk = data;
+        break;
+    case RADEON_SCRATCH_ADDR:
+        s->scratch_addr = data;
+        break;
+    case RADEON_SCRATCH_REG0 ... RADEON_SCRATCH_REG5:
+        s->scratch[(addr - RADEON_SCRATCH_REG0) / 4] = data;
+        break;
+    case MC_FB_LOCATION:
+        s->mc_fb_location = data;
+        break;
+    case MC_AGP_LOCATION:
+        s->mc_agp_location = data;
+        break;
+    case RADEON_AIC_CNTL:
+        s->aic_cntl = data;
+        break;
+    case RADEON_AIC_PT_BASE:
+        s->aic_pt_base = data;
+        break;
+    case RADEON_AIC_LO_ADDR:
+        s->aic_lo_addr = data;
+        break;
+    case RADEON_AIC_HI_ADDR:
+        s->aic_hi_addr = data;
+        break;
+    default:
+        return false;
+    }
+    return true;
 }
 
 static inline uint32_t ati_reg_read_offs(uint32_t reg, int offs,
@@ -646,6 +839,9 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         /* The read and write pointers are equal, the FIFO is empty */
         break;
     default:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            val = ati_radeon_read(s, addr);
+        }
         break;
     }
     if (addr < CUR_OFFSET || addr > CUR_CLR1 || ATI_DEBUG_HW_CURSOR) {
@@ -1193,10 +1389,13 @@ static void ati_mm_write(void *opaque, hwaddr addr,
     case PM4_FIFO_DATA_EVEN ... PM4_FIFO_DATA_END - 1:
         if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF && size == 4 &&
             ati_cp_csq_pio(s)) {
-            ati_cp_pm4_write(s, data);
+            ati_cp_pm4_write(s, &s->pm4, data);
         }
         break;
     default:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF && size == 4) {
+            ati_radeon_write(s, addr, data);
+        }
         break;
     }
 }
@@ -1420,6 +1619,24 @@ static void ati_vga_reset(DeviceState *dev)
 
     s->cp_csq_cntl = 0;
     s->pm4.count = 0;
+    s->cp_rb_base = 0;
+    s->cp_rb_cntl = 0;
+    s->cp_rb_rptr_addr = 0;
+    s->cp_rb_rptr = 0;
+    s->cp_rb_wptr = 0;
+    s->cp_ib_base = 0;
+    s->scratch_umsk = 0;
+    s->scratch_addr = 0;
+    memset(s->scratch, 0, sizeof(s->scratch));
+    s->pm4_ring.count = 0;
+    s->pm4_ib.count = 0;
+    s->cp_in_ib = false;
+    s->mc_fb_location = 0;
+    s->mc_agp_location = 0;
+    s->aic_cntl = 0;
+    s->aic_pt_base = 0;
+    s->aic_lo_addr = 0;
+    s->aic_hi_addr = 0;
 
     s->host_data.active = false;
     s->host_data.next = 0;

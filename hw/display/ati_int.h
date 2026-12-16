@@ -140,6 +140,26 @@ struct ATIVGAState {
     ATIHostDataState host_data;
     uint32_t cp_csq_cntl;
     ATIPM4State pm4;
+    /* Radeon command processor in bus master mode */
+    uint32_t cp_rb_base;
+    uint32_t cp_rb_cntl;
+    uint32_t cp_rb_rptr_addr;
+    uint32_t cp_rb_rptr;
+    uint32_t cp_rb_wptr;
+    uint32_t cp_ib_base;
+    uint32_t scratch_umsk;
+    uint32_t scratch_addr;
+    uint32_t scratch[6];        /* SCRATCH_REG0 to SCRATCH_REG5 */
+    ATIPM4State pm4_ring;
+    ATIPM4State pm4_ib;
+    bool cp_in_ib;
+    /* Memory controller and PCI GART */
+    uint32_t mc_fb_location;
+    uint32_t mc_agp_location;
+    uint32_t aic_cntl;
+    uint32_t aic_pt_base;
+    uint32_t aic_lo_addr;
+    uint32_t aic_hi_addr;
 };
 
 const char *ati_reg_name(int num);
