@@ -14,7 +14,6 @@
 #include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
-#include "target/arm/cpu-qom.h"
 
 #define TYPE_IMX8MP_GPR "imx8mp.gpr"
 OBJECT_DECLARE_TYPE(IMX8MPGPRState, IMX8MPGPRClass, IMX8MP_GPR)
@@ -57,7 +56,6 @@ struct IMX8MPGPRState {
     SysBusDevice parent_obj;
 
     MemoryRegion mmio;
-    ARMCPU *mcore_cpu;
     qemu_irq cm7_run_irq;
     uint32_t gpr[IOMUXC_GPR_MAX];
     uint32_t cm7_vector_base;

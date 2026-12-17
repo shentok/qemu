@@ -8,12 +8,12 @@
  */
 
 #include "qemu/osdep.h"
+#include "qapi/error.h"
 #include "hw/misc/imx8mp_gpr.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
-#include "target/arm/cpu.h"
 #include "trace.h"
 
 #define IMX8MP_GPR22_CM7_CPUWAIT_BIT  (1u << 0)
@@ -51,7 +51,13 @@ static void imx8mp_gpr_write(void *opaque, hwaddr offset,
         break;
 
     case IOMUXC_GPR_GPR6:
-        s->mcore_cpu->init_nsvtor = value & 0xffffff80;
+        /*
+         * Like the SSE-200 sysctl (iotkit-sysctl.c), forward the vector
+         * table base to the CPU's QOM property, which the SoC aliases as
+         * "cm7-init-nsvtor".  It takes effect when the CPU is next reset.
+         */
+        object_property_set_uint(OBJECT(s), "cm7-init-nsvtor",
+                                 value & 0xffffff80, &error_abort);
         break;
     }
 
@@ -141,9 +147,16 @@ static void imx8mp_gpr_init(Object *obj)
 
 static const Property imx8mp_gpr_properties[] = {
     DEFINE_PROP_UINT32("cm7-vector-base", IMX8MPGPRState, cm7_vector_base, 0),
-    DEFINE_PROP_LINK("mcore-cpu", IMX8MPGPRState, mcore_cpu,
-                     TYPE_ARM_CPU, ARMCPU *),
 };
+
+static void imx8mp_gpr_realize(DeviceState *dev, Error **errp)
+{
+    /* The SoC has to alias the CPU's "init-nsvtor" property onto the GPR */
+    if (!object_property_find(OBJECT(dev), "cm7-init-nsvtor")) {
+        error_setg(errp, "%s 'cm7-init-nsvtor' alias property not set",
+                   dev->canonical_path);
+    }
+}
 
 static void imx8mp_gpr_class_init(ObjectClass *oc, const void *data)
 {
@@ -157,6 +170,7 @@ static void imx8mp_gpr_class_init(ObjectClass *oc, const void *data)
                                        NULL,
                                        &gc->parent_phases);
 
+    dc->realize = imx8mp_gpr_realize;
     dc->vmsd = &imx8mp_gpr_vmstate;
     device_class_set_props(dc, imx8mp_gpr_properties);
     dc->desc = "i.MX8MP IOMUXC GPR";

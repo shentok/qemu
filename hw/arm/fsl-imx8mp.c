@@ -519,8 +519,12 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
     /* GPR */
     qdev_prop_set_uint32(DEVICE(&s->gpr), "cm7-vector-base",
                          s->cm7_vector_base);
-    object_property_set_link(OBJECT(&s->src), "mcore-cpu",
-                             OBJECT(s->cm7.cpu), &error_abort);
+    /*
+     * GPR6 holds the vector table base of the Cortex-M7, which it applies to
+     * the CPU through this alias.  It takes effect on the next CPU reset.
+     */
+    object_property_add_alias(OBJECT(&s->gpr), "cm7-init-nsvtor",
+                              OBJECT(s->cm7.cpu), "init-nsvtor");
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->gpr), errp)) {
         return;
     }
