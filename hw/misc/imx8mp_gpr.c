@@ -13,8 +13,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
+#include "target/arm/cpu.h"
 
-#define IMX8MP_GPR22_OFF     0x58
 #define IMX8MP_GPR22_CM7_CPUWAIT_BIT  (1u << 0)
 
 static inline void imx8mp_gpr_update_cm7_run(IMX8MPGPRState *s, uint32_t gpr22)
@@ -39,8 +39,14 @@ static void imx8mp_gpr_write(void *opaque, hwaddr offset,
     s->gpr[offset >> 2] = (uint32_t)value;
 
     /* Watch GPR22 bit0 (CM7_CPUWAIT) transitions */
-    if (offset == IMX8MP_GPR22_OFF) {
-        imx8mp_gpr_update_cm7_run(s, s->gpr[IMX8MP_GPR22_OFF >> 2]);
+    switch (offset >> 2) {
+    case IOMUXC_GPR_GPR22:
+        imx8mp_gpr_update_cm7_run(s, value);
+        break;
+
+    case IOMUXC_GPR_GPR6:
+        s->mcore_cpu->init_nsvtor = value & 0xffffff80;
+        break;
     }
 
 }
@@ -105,7 +111,7 @@ static void imx8mp_gpr_reset_hold(Object *obj, ResetType type)
     }
 
     /* Drive cm7_run_irq output to match reset value of CPUWAIT */
-    imx8mp_gpr_update_cm7_run(s, s->gpr[IMX8MP_GPR22_OFF >> 2]);
+    imx8mp_gpr_update_cm7_run(s, s->gpr[IOMUXC_GPR_GPR22]);
 }
 
 static const VMStateDescription imx8mp_gpr_vmstate = {
@@ -129,6 +135,8 @@ static void imx8mp_gpr_init(Object *obj)
 
 static const Property imx8mp_gpr_properties[] = {
     DEFINE_PROP_UINT32("cm7-vector-base", IMX8MPGPRState, cm7_vector_base, 0),
+    DEFINE_PROP_LINK("mcore-cpu", IMX8MPGPRState, mcore_cpu,
+                     TYPE_ARM_CPU, ARMCPU *),
 };
 
 static void imx8mp_gpr_class_init(ObjectClass *oc, const void *data)
