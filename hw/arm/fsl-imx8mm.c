@@ -173,7 +173,15 @@ static void fsl_imx8mm_init(Object *obj)
 
     object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
 
-    object_initialize_child(obj, "cm4", &s->cm4, TYPE_ARMV7M);
+    /*
+     * The Cortex-M core is logically distinct from the Cortex-A53s, so put
+     * it in its own cluster like the SSE-200 does for its CPUs.
+     */
+    object_initialize_child(obj, "cm4-cluster", &s->cm4_cluster,
+                            TYPE_CPU_CLUSTER);
+    qdev_prop_set_uint32(DEVICE(&s->cm4_cluster), "cluster-id", 1);
+    object_initialize_child(OBJECT(&s->cm4_cluster), "cm4", &s->cm4,
+                            TYPE_ARMV7M);
 
     object_initialize_child(obj, "mu_a", &s->mu_a, TYPE_IMX8MP_MU);
     object_initialize_child(obj, "mu_b", &s->mu_b, TYPE_IMX8MP_MU);
@@ -454,6 +462,11 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                                  OBJECT(&s->cm4_mem), &error_abort);
 
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->cm4), errp)) {
+            return;
+        }
+
+        /* The cluster must be realized after the CPU it contains */
+        if (!qdev_realize(DEVICE(&s->cm4_cluster), NULL, errp)) {
             return;
         }
 
