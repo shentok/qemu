@@ -470,8 +470,6 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
     }
 
     /* SRC */
-    qdev_prop_set_uint32(DEVICE(&s->src), "mcore-vector-base",
-                         s->cm4_vector_base);
     /*
      * Reset value of SRC_M4RCR with the core held in reset, as the BootROM
      * leaves it: ENABLE_M4, SW_M4C_RST and SW_M4C_NON_SCLR_RST are set, which
