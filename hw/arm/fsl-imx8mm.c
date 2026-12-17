@@ -21,7 +21,6 @@
 #include "hw/core/qdev-clock.h"
 #include "system/kvm.h"
 #include "system/system.h"
-#include "target/arm/arm-powerctl.h"
 #include "target/arm/cpu.h"
 #include "target/arm/cpu-qom.h"
 #include "target/arm/kvm_arm.h"
@@ -445,6 +444,8 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                              ARM_CPU_TYPE_NAME("cortex-m4"));
         qdev_prop_set_uint32(cm4dev, "num-irq", FSL_IMX8MM_NUM_IRQS);
         qdev_prop_set_bit(cm4dev, "enable-bitband", false);
+        /* Held in reset until the SRC releases it */
+        qdev_prop_set_bit(cm4dev, "start-powered-off", true);
         qdev_prop_set_uint32(cm4dev, "init-nsvtor", s->cm4_vector_base);
 
         /* The CCM exports the clocks of the Cortex-M core */
@@ -458,9 +459,6 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->cm4), errp)) {
             return;
         }
-
-        /* Held in reset until the SRC releases it */
-        arm_set_cpu_off(arm_cpu_mp_affinity(s->cm4.cpu));
 
         /* Every SPI is also delivered to the NVIC */
         for (i = 0; i < FSL_IMX8MM_NUM_IRQS; i++) {
