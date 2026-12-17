@@ -236,7 +236,9 @@ static void fsl_imx8m_src_cpu_powered(void *opaque, int irq, int level)
 
 /*
  * The Cortex-M core runs only if neither CPUWAIT nor SRC_M7RCR hold it.  With
- * @reset, a running core is restarted as well.
+ * @reset, a running core is restarted as well.  The run state last applied is
+ * tracked in mcore_running, since cpu->halted only changes once the power
+ * control work has run on the vCPU.
  */
 static void imx8m_src_mcore_update(FslImx8mSrcState *s, bool reset)
 {
@@ -245,9 +247,13 @@ static void imx8m_src_mcore_update(FslImx8mSrcState *s, bool reset)
                 FIELD_EX32(s->regs[R_SRC_M7RCR], SRC_M7RCR, SW_NON_SCLR_RST);
 
     if (hold) {
-        arm_set_cpu_off(aff);
-    } else if (reset || CPU(s->mcore_cpu)->halted) {
+        if (s->mcore_running) {
+            arm_set_cpu_off(aff);
+        }
+        s->mcore_running = false;
+    } else if (reset || !s->mcore_running) {
         arm_set_cpu_on_and_reset(aff);
+        s->mcore_running = true;
     }
 }
 
@@ -393,6 +399,8 @@ static void imx8m_src_reset(DeviceState *dev)
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->powered, 0, sizeof(s->powered));
     memset(s->running, 0, sizeof(s->running));
+    /* The core is powered off after reset until the SRC releases it */
+    s->mcore_running = false;
 
     /*
      * CPU 0 is the boot CPU: QEMU starts it directly and its power
@@ -415,11 +423,12 @@ static void imx8m_src_reset(DeviceState *dev)
 
 static const VMStateDescription imx8m_src_vmstate = {
     .name = TYPE_IMX8M_SRC,
-    .version_id = 3,
-    .minimum_version_id = 3,
+    .version_id = 4,
+    .minimum_version_id = 4,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, FslImx8mSrcState, FSL_IMX8M_SRC_NUM_REGS),
         VMSTATE_BOOL(mcore_cpuwait, FslImx8mSrcState),
+        VMSTATE_BOOL(mcore_running, FslImx8mSrcState),
         /*
          * The GPC's power levels and the run state last applied to the
          * vCPUs are migrated alongside the registers.  `running` makes
