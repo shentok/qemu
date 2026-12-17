@@ -12,6 +12,7 @@
 #include "target/arm/cpu.h"
 #include "hw/arm/armv7m.h"
 #include "hw/char/imx_serial.h"
+#include "hw/cpu/cluster.h"
 #include "hw/gpio/imx_gpio.h"
 #include "hw/i2c/imx_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
@@ -77,6 +78,7 @@ struct FslImx8mpState {
     SysBusDevice   parent_obj;
 
     ARMCPU             cpu[FSL_IMX8MP_NUM_A53];
+    CPUClusterState    cm7_cluster;
     ARMv7MState        cm7;
     bool               enable_cm7;
     uint32_t           cm7_vector_base;

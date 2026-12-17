@@ -12,6 +12,7 @@
 
 #include "cpu.h"
 #include "hw/char/imx_serial.h"
+#include "hw/cpu/cluster.h"
 #include "hw/gpio/imx_gpio.h"
 #include "hw/i2c/imx_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
@@ -65,6 +66,7 @@ struct FslImx8mmState {
     SysBusDevice   parent_obj;
 
     ARMCPU             cpu[FSL_IMX8MM_NUM_CPUS];
+    CPUClusterState    cm4_cluster;
     ARMv7MState        cm4;
     SplitIRQ           cpu_irq_splitter[FSL_IMX8MM_NUM_IRQS];
     GICv3State         gic;
