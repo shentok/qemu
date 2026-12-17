@@ -43,6 +43,7 @@ struct FslImx8mSrcState {
      */
     ARMCPU           *mcore_cpu;
     bool              mcore_cpuwait;
+    bool              mcore_running;
     uint32_t          mcore_rcr_reset;
 };
 
