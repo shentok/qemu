@@ -35,6 +35,8 @@
 #define BUS_CNTL1                               0x0034
 #define GEN_INT_CNTL                            0x0040
 #define GEN_INT_STATUS                          0x0044
+#define CRTC_STATUS                             0x005c
+#define   CRTC_VBLANK_CUR                       0x00000001
 #define CRTC_GEN_CNTL                           0x0050
 #define CRTC_EXT_CNTL                           0x0054
 #define DAC_CNTL                                0x0058
@@ -78,6 +80,7 @@
 #define CRTC_V_TOTAL_DISP                       0x0208
 #define CRTC_V_SYNC_STRT_WID                    0x020c
 #define CRTC_VLINE_CRNT_VLINE                   0x0210
+#define   CRTC_CRNT_VLINE_SHIFT                 16
 #define CRTC_CRNT_FRAME                         0x0214
 #define CRTC_GUI_TRIG_VLINE                     0x0218
 #define CRTC_OFFSET                             0x0224

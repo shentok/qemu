@@ -334,12 +334,51 @@ static void ati_vga_update_irq(ATIVGAState *s)
     pci_set_irq(&s->dev, !!(s->regs.gen_int_status & s->regs.gen_int_cntl));
 }
 
+/*
+ * The CRTC runs at 60 frames per second of virtual time.  Each frame starts
+ * with the vertical blank, so that the frame counter counts vertical blanks,
+ * and scans the lines from the first blank line through the last displayed
+ * one.  Linux derives vertical blank counts and time stamps from the frame
+ * counter, the current line and the vertical blank status.
+ */
+#define ATI_FRAME_NS    (NANOSECONDS_PER_SECOND / 60)
+
+static int64_t ati_crtc_next_vblank(void)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    return (now / ATI_FRAME_NS + 1) * ATI_FRAME_NS;
+}
+
+static uint32_t ati_crtc_frame(void)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / ATI_FRAME_NS;
+}
+
+static uint32_t ati_crtc_vline(ATIVGAState *s)
+{
+    uint32_t vtotal = (s->regs.crtc_v_total_disp & 0xfff) + 1;
+    uint32_t vdisp = ((s->regs.crtc_v_total_disp >> 16) & 0xfff) + 1;
+    int64_t pos = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) % ATI_FRAME_NS;
+    uint32_t line;
+
+    if (vdisp >= vtotal) {
+        return 0;
+    }
+    line = vdisp + pos * vtotal / ATI_FRAME_NS;
+    return line < vtotal ? line : line - vtotal;
+}
+
+static bool ati_crtc_in_vblank(ATIVGAState *s)
+{
+    return ati_crtc_vline(s) > ((s->regs.crtc_v_total_disp >> 16) & 0xfff);
+}
+
 static void ati_vga_vblank_irq(void *opaque)
 {
     ATIVGAState *s = opaque;
 
-    timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              NANOSECONDS_PER_SECOND / 60);
+    timer_mod(&s->vblank_timer, ati_crtc_next_vblank());
     s->regs.gen_int_status |= CRTC_VBLANK_INT;
     ati_vga_update_irq(s);
 }
@@ -755,6 +794,15 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case CRTC_V_TOTAL_DISP:
         val = s->regs.crtc_v_total_disp;
         break;
+    case CRTC_VLINE_CRNT_VLINE:
+        val = ati_crtc_vline(s) << CRTC_CRNT_VLINE_SHIFT;
+        break;
+    case CRTC_CRNT_FRAME:
+        val = ati_crtc_frame() & 0x1fffff;
+        break;
+    case CRTC_STATUS:
+        val = ati_crtc_in_vblank(s) ? CRTC_VBLANK_CUR : 0;
+        break;
     case CRTC_V_SYNC_STRT_WID:
         val = s->regs.crtc_v_sync_strt_wid;
         break;
@@ -996,7 +1044,11 @@ static void ati_mm_write(void *opaque, hwaddr addr,
     case GEN_INT_CNTL:
         s->regs.gen_int_cntl = data;
         if (data & CRTC_VBLANK_INT) {
-            ati_vga_vblank_irq(s);
+            /* The interrupt comes with the next vertical blank */
+            if (!timer_pending(&s->vblank_timer)) {
+                timer_mod(&s->vblank_timer, ati_crtc_next_vblank());
+            }
+            ati_vga_update_irq(s);
         } else {
             timer_del(&s->vblank_timer);
             ati_vga_update_irq(s);
