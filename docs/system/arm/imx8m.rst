@@ -252,15 +252,7 @@ cores, with its own address space (i.MX 8M Mini reference manual, section
   ``0x40000000`` for the Cortex-A53.
 * Messaging Unit side A is the Cortex-A53 side, side B the Cortex-M4 side.
 
-QEMU can start firmware which is linked elsewhere, for example for DDR, by
-configuring the address of its vector table with the SoC property
-``cm4-vector-base``, which is 0 (the ITCM) by default:-
-
-.. code-block:: bash
-
-  -global fsl-imx8mm.cm4-vector-base=0x10000000
-
-Then start QEMU, load the firmware and start the core through
+Start QEMU, load the firmware and start the core through
 ``/sys/class/remoteproc/remoteproc0`` as described for the ``imx8mp-evk``.
 
 

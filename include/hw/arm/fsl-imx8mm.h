@@ -114,7 +114,6 @@ struct FslImx8mmState {
     MemoryRegion       cm4_ddr_alias;
 
     char              *boot_rom_path;
-    uint32_t           cm4_vector_base;
     uint32_t           phy_num;
     bool               phy_connected;
 };
