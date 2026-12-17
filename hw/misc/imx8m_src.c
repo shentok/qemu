@@ -239,6 +239,12 @@ static void imx8m_src_mcore_off(CPUState *cpu, run_on_cpu_data data)
     arm_set_cpu_off(arm_cpu_mp_affinity(ARM_CPU(cpu)));
 }
 
+/* True while SRC_M7RCR holds the core in reset */
+static bool imx8m_src_mcore_held(FslImx8mSrcState *s)
+{
+    return s->regs[R_SRC_M7RCR] & SRC_M7RCR_SW_NON_SCLR_RST;
+}
+
 static void imx8m_src_mcore_reset_request(FslImx8mSrcState *s)
 {
     if (!s->mcore_cpu) {
@@ -256,6 +262,8 @@ static void imx8m_src_mcore_reset_request(FslImx8mSrcState *s)
 /*
  * React to a CPUWAIT level change.
  * level=1: CPUWAIT cleared (run); level=0: CPUWAIT set (halt).
+ * The core only runs if neither CPUWAIT nor SRC_M7RCR hold it, so clearing
+ * CPUWAIT does not start a core that is still held in reset by the SRC.
  */
 static void imx8m_src_mcore_cpuwait_handler(void *opaque, int n, int level)
 {
@@ -269,7 +277,7 @@ static void imx8m_src_mcore_cpuwait_handler(void *opaque, int n, int level)
 
     cpu = CPU(s->mcore_cpu);
     if (level) {
-        if (cpu->halted) {
+        if (cpu->halted && !imx8m_src_mcore_held(s)) {
             async_run_on_cpu(cpu, imx8m_src_mcore_reset_run,
                              RUN_ON_CPU_HOST_PTR(s));
         }
@@ -440,10 +448,11 @@ static void imx8m_src_reset(DeviceState *dev)
 
 static const VMStateDescription imx8m_src_vmstate = {
     .name = TYPE_IMX8M_SRC,
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, FslImx8mSrcState, FSL_IMX8M_SRC_NUM_REGS),
+        VMSTATE_BOOL(mcore_cpuwait, FslImx8mSrcState),
         /*
          * The GPC's power levels and the run state last applied to the
          * vCPUs are migrated alongside the registers.  `running` makes
