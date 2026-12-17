@@ -10,7 +10,6 @@
 
 #include "qemu/osdep.h"
 #include "hw/misc/imx8m_src.h"
-#include "hw/misc/imx8mp_gpr.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/registerfields.h"
 #include "hw/core/cpu.h"
@@ -230,22 +229,9 @@ static void fsl_imx8m_src_cpu_powered(void *opaque, int irq, int level)
     fsl_imx8m_src_update_cpu(s, irq);
 }
 
-static uint32_t imx8m_src_mcore_vbase(FslImx8mSrcState *s)
-{
-    if (!s->gpr) {
-        return s->mcore_vector_base & 0xffffff80;
-    }
-
-    return s->gpr->gpr[IOMUXC_GPR_GPR6] & 0xffffff80;
-}
-
 static void imx8m_src_mcore_reset_run(CPUState *cpu, run_on_cpu_data data)
 {
-    FslImx8mSrcState *s = data.host_ptr;
-    ARMCPU *m7 = ARM_CPU(cpu);
-
-    m7->init_nsvtor = imx8m_src_mcore_vbase(s);
-    arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(m7));
+    arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(ARM_CPU(cpu)));
 }
 
 static void imx8m_src_mcore_off(CPUState *cpu, run_on_cpu_data data)
@@ -472,8 +458,6 @@ static const VMStateDescription imx8m_src_vmstate = {
 
 static const Property imx8m_src_properties[] = {
     DEFINE_PROP_UINT8("boot-mode", FslImx8mSrcState, boot_mode, 0),
-    DEFINE_PROP_UINT32("mcore-vector-base", FslImx8mSrcState, mcore_vector_base,
-                       0x80000000),
     /*
      * Reset value of SRC_M7RCR / SRC_M4RCR.  The core itself is always off
      * after reset, until the SRC releases it.
@@ -482,8 +466,6 @@ static const Property imx8m_src_properties[] = {
                        0xa8),
     DEFINE_PROP_LINK("mcore-cpu", FslImx8mSrcState, mcore_cpu,
                      TYPE_ARM_CPU, ARMCPU *),
-    DEFINE_PROP_LINK("gpr", FslImx8mSrcState, gpr,
-                     TYPE_IMX8MP_GPR, IMX8MPGPRState *),
 };
 
 static void imx8m_src_class_init(ObjectClass *klass, const void *data)

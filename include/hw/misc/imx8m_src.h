@@ -54,9 +54,7 @@ struct FslImx8mSrcState {
      * default).
      */
     ARMCPU           *mcore_cpu;
-    IMX8MPGPRState   *gpr;
     bool              mcore_cpuwait;
-    uint32_t          mcore_vector_base;
     uint32_t          mcore_rcr_reset;
 };
 
