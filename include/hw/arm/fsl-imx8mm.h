@@ -111,7 +111,6 @@ struct FslImx8mmState {
     OrIRQState         gpt5_gpt6_irq;
 
     char              *boot_rom_path;
-    uint32_t           cm4_vector_base;
     uint32_t           phy_num;
     bool               phy_connected;
 };

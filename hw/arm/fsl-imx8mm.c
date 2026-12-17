@@ -451,7 +451,6 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
         qdev_prop_set_bit(cm4dev, "enable-bitband", false);
         /* Held in reset until the SRC releases it */
         qdev_prop_set_bit(cm4dev, "start-powered-off", true);
-        qdev_prop_set_uint32(cm4dev, "init-nsvtor", s->cm4_vector_base);
 
         /* The CCM exports the clocks of the Cortex-M core */
         qdev_connect_clock_in(cm4dev, "cpuclk",
@@ -1012,12 +1011,6 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
 
 static const Property fsl_imx8mm_properties[] = {
     DEFINE_PROP_STRING("boot-rom-path", FslImx8mmState, boot_rom_path),
-    /*
-     * The Cortex-M4 resets from the ITCM at address 0, as on hardware.  Set
-     * this to the address of a vector table elsewhere (e.g. 0x10000000 for
-     * DDR) to start firmware which is not linked for the TCM.
-     */
-    DEFINE_PROP_UINT32("cm4-vector-base", FslImx8mmState, cm4_vector_base, 0),
     DEFINE_PROP_UINT32("fec1-phy-num", FslImx8mmState, phy_num, 0),
     DEFINE_PROP_BOOL("fec1-phy-connected", FslImx8mmState, phy_connected, true),
 };
