@@ -25,7 +25,6 @@
 #include "qapi/error.h"
 #include "qemu/datadir.h"
 #include "qobject/qlist.h"
-#include "target/arm/arm-powerctl.h"
 
 
 static const struct {
@@ -487,6 +486,8 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
                              ARM_CPU_TYPE_NAME("cortex-m7"));
         qdev_prop_set_uint32(cm7dev, "num-irq", 160);
         qdev_prop_set_bit(cm7dev, "enable-bitband", false);
+        /* Held in reset until the SRC releases it */
+        qdev_prop_set_bit(cm7dev, "start-powered-off", true);
 
         /* CM7 vector table base (configurable) */
         qdev_prop_set_uint32(cm7dev, "init-nsvtor", s->cm7_vector_base);
@@ -502,8 +503,6 @@ static void fsl_imx8mp_realize(DeviceState *dev, Error **errp)
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->cm7), errp)) {
             return;
         }
-
-        arm_set_cpu_off(arm_cpu_mp_affinity(s->cm7.cpu));
 
         for (i = 0; i < FSL_IMX8MP_NUM_IRQS; i++) {
             qdev_connect_gpio_out(DEVICE(&s->cpu_irq_splitter[i]), 1,
