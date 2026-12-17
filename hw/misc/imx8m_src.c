@@ -17,6 +17,7 @@
 #include "target/arm/cpu.h"
 #include "target/arm/internals.h"
 #include "migration/vmstate.h"
+#include "qapi/error.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
@@ -37,6 +38,10 @@ REG32(SRC_A53RCR1, 0x0008)
     FIELD(SRC_A53RCR1, CORE0_ENABLE, 0, 1)
 
 REG32(SRC_M7RCR, 0x000c)
+    FIELD(SRC_M7RCR, SW_NON_SCLR_RST, 0, 1)  /* latching core reset */
+    FIELD(SRC_M7RCR, SW_C_RST, 1, 1)         /* self-clearing core reset */
+    FIELD(SRC_M7RCR, SW_P_RST, 2, 1)         /* self-clearing platform reset */
+    FIELD(SRC_M7RCR, ENABLE, 3, 1)
 REG32(SRC_SUPERMIX_RCR, 0x0018)
 REG32(SRC_AUDIOMIX_RCR, 0x001c)
 REG32(SRC_USBPHY1_RCR, 0x0020)
@@ -229,61 +234,30 @@ static void fsl_imx8m_src_cpu_powered(void *opaque, int irq, int level)
     fsl_imx8m_src_update_cpu(s, irq);
 }
 
-static void imx8m_src_mcore_reset_run(CPUState *cpu, run_on_cpu_data data)
-{
-    arm_set_cpu_on_and_reset(arm_cpu_mp_affinity(ARM_CPU(cpu)));
-}
-
-static void imx8m_src_mcore_off(CPUState *cpu, run_on_cpu_data data)
-{
-    arm_set_cpu_off(arm_cpu_mp_affinity(ARM_CPU(cpu)));
-}
-
-/* True while SRC_M7RCR holds the core in reset */
-static bool imx8m_src_mcore_held(FslImx8mSrcState *s)
-{
-    return s->regs[R_SRC_M7RCR] & SRC_M7RCR_SW_NON_SCLR_RST;
-}
-
-static void imx8m_src_mcore_reset_request(FslImx8mSrcState *s)
-{
-    if (!s->mcore_cpu) {
-        return;
-    }
-    if (s->mcore_cpuwait) {
-        async_run_on_cpu(CPU(s->mcore_cpu), imx8m_src_mcore_off,
-                         RUN_ON_CPU_HOST_PTR(s));
-    } else {
-        async_run_on_cpu(CPU(s->mcore_cpu), imx8m_src_mcore_reset_run,
-                         RUN_ON_CPU_HOST_PTR(s));
-    }
-}
-
 /*
- * React to a CPUWAIT level change.
- * level=1: CPUWAIT cleared (run); level=0: CPUWAIT set (halt).
- * The core only runs if neither CPUWAIT nor SRC_M7RCR hold it, so clearing
- * CPUWAIT does not start a core that is still held in reset by the SRC.
+ * The Cortex-M core runs only if neither CPUWAIT nor SRC_M7RCR hold it.  With
+ * @reset, a running core is restarted as well.
  */
+static void imx8m_src_mcore_update(FslImx8mSrcState *s, bool reset)
+{
+    uint64_t aff = arm_cpu_mp_affinity(s->mcore_cpu);
+    bool hold = s->mcore_cpuwait ||
+                FIELD_EX32(s->regs[R_SRC_M7RCR], SRC_M7RCR, SW_NON_SCLR_RST);
+
+    if (hold) {
+        arm_set_cpu_off(aff);
+    } else if (reset || CPU(s->mcore_cpu)->halted) {
+        arm_set_cpu_on_and_reset(aff);
+    }
+}
+
+/* level=1: CPUWAIT cleared (run); level=0: CPUWAIT set (halt). */
 static void imx8m_src_mcore_cpuwait_handler(void *opaque, int n, int level)
 {
     FslImx8mSrcState *s = opaque;
-    CPUState *cpu;
 
     s->mcore_cpuwait = !level;
-    if (!s->mcore_cpu) {
-        return;
-    }
-
-    cpu = CPU(s->mcore_cpu);
-    if (level) {
-        if (cpu->halted && !imx8m_src_mcore_held(s)) {
-            async_run_on_cpu(cpu, imx8m_src_mcore_reset_run,
-                             RUN_ON_CPU_HOST_PTR(s));
-        }
-    } else {
-        async_run_on_cpu(cpu, imx8m_src_mcore_off, RUN_ON_CPU_HOST_PTR(s));
-    }
+    imx8m_src_mcore_update(s, false);
 }
 
 static void fsl_imx8m_src_write(void *opaque, hwaddr offset, uint64_t value,
@@ -337,29 +311,16 @@ static void fsl_imx8m_src_write(void *opaque, hwaddr offset, uint64_t value,
         }
         break;
     case R_SRC_M7RCR: {
-        uint32_t new_value = value;
-        bool reset_pulse = new_value & (SRC_M7RCR_SW_C_RST |
-                                        SRC_M7RCR_SW_P_RST);
-        bool held = new_value & SRC_M7RCR_SW_NON_SCLR_RST;
-
         /*
-         * SW_C_RST (bit1) and SW_P_RST (bit2) are self-clearing on real HW:
-         * writing 1 triggers a core reset pulse and the bit reads back 0.
+         * SW_C_RST and SW_P_RST are self-clearing on real HW: writing 1
+         * triggers a core reset pulse and the bit reads back 0.
          */
-        new_value &= ~(SRC_M7RCR_SW_C_RST | SRC_M7RCR_SW_P_RST);
-        s->regs[reg] = new_value;
+        uint32_t pulse = R_SRC_M7RCR_SW_C_RST_MASK | R_SRC_M7RCR_SW_P_RST_MASK;
 
-        if (held) {
-            /* NON_SCLR latch set: hold the core in reset (off). */
-            if ((reset_pulse || (change_mask & SRC_M7RCR_SW_NON_SCLR_RST)) &&
-                s->mcore_cpu) {
-                async_run_on_cpu(CPU(s->mcore_cpu), imx8m_src_mcore_off,
-                                 RUN_ON_CPU_HOST_PTR(s));
-            }
-        } else if (reset_pulse ||
-                   (change_mask & SRC_M7RCR_SW_NON_SCLR_RST)) {
-            /* Reset pulse or release of the latch: (re)start the core. */
-            imx8m_src_mcore_reset_request(s);
+        s->regs[reg] = value & ~pulse;
+        if ((value & pulse) ||
+            (change_mask & R_SRC_M7RCR_SW_NON_SCLR_RST_MASK)) {
+            imx8m_src_mcore_update(s, true);
         }
         break;
     }
@@ -406,6 +367,12 @@ static void imx8m_src_init(Object *obj)
 static void imx8m_src_realize(DeviceState *dev, Error **errp)
 {
     FslImx8mSrcState *s = IMX8M_SRC(dev);
+
+    if (!s->mcore_cpu) {
+        error_setg(errp, "%s 'mcore-cpu' link property not set",
+                   dev->canonical_path);
+        return;
+    }
 
     /*
      * Besides the A53 reset and GPR registers at the start of the block,
