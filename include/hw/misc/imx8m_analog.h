@@ -64,8 +64,11 @@ enum IMX8MAnalogRegisters {
     ANALOG_MAX,
 };
 
+#define TYPE_IMX8M_ANALOG "imx8m.analog"
+OBJECT_DECLARE_TYPE(IMX8MAnalogState, IMX8MAnalogClass, IMX8M_ANALOG)
+
 #define TYPE_IMX8MP_ANALOG "imx8mp.analog"
-OBJECT_DECLARE_SIMPLE_TYPE(IMX8MAnalogState, IMX8MP_ANALOG)
+#define TYPE_IMX8MM_ANALOG "imx8mm.analog"
 
 struct IMX8MAnalogState {
     SysBusDevice parent_obj;
@@ -77,7 +80,11 @@ struct IMX8MAnalogState {
 
     uint32_t analog[ANALOG_MAX];
 
-    /* Property for variant-specific reset values */
+};
+
+struct IMX8MAnalogClass {
+    SysBusDeviceClass parent_class;
+
     uint32_t arm_pll_fdiv_ctl0_reset;
 };
 
