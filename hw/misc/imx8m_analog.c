@@ -12,14 +12,14 @@
 #include "qemu/log.h"
 
 #include "hw/misc/imx8m_analog.h"
-#include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 
 #define ANALOG_PLL_LOCK BIT(31)
 
 static void imx8m_analog_reset(DeviceState *dev)
 {
-    IMX8MAnalogState *s = IMX8MP_ANALOG(dev);
+    IMX8MAnalogState *s = IMX8M_ANALOG(dev);
+    IMX8MAnalogClass *k = IMX8M_ANALOG_GET_CLASS(s);
 
     memset(s->analog, 0, sizeof(s->analog));
 
@@ -53,8 +53,7 @@ static void imx8m_analog_reset(DeviceState *dev)
     s->analog[ANALOG_VPU_PLL_MNIT_CTRL] = 0x00280081;
     s->analog[ANALOG_ARM_PLL_GEN_CTRL] = 0x00000810;
 
-    /* Use property value instead of hardcoded */
-    s->analog[ANALOG_ARM_PLL_FDIV_CTL0] = s->arm_pll_fdiv_ctl0_reset;
+    s->analog[ANALOG_ARM_PLL_FDIV_CTL0] = k->arm_pll_fdiv_ctl0_reset;
 
     s->analog[ANALOG_ARM_PLL_LOCKD_CTRL] = 0x0010003f;
     s->analog[ANALOG_ARM_PLL_MNIT_CTRL] = 0x00280081;
@@ -120,19 +119,21 @@ static const struct MemoryRegionOps imx8m_analog_ops = {
 
 static void imx8m_analog_init(Object *obj)
 {
-    IMX8MAnalogState *s = IMX8MP_ANALOG(obj);
+    IMX8MAnalogState *s = IMX8M_ANALOG(obj);
     SysBusDevice *sd = SYS_BUS_DEVICE(obj);
 
-    memory_region_init(&s->mmio.container, obj, TYPE_IMX8MP_ANALOG, 0x10000);
+    memory_region_init(&s->mmio.container, obj, object_get_typename(obj),
+                       0x10000);
 
     memory_region_init_io(&s->mmio.analog, obj, &imx8m_analog_ops, s,
-                          TYPE_IMX8MP_ANALOG, sizeof(s->analog));
+                          object_get_typename(obj), sizeof(s->analog));
     memory_region_add_subregion(&s->mmio.container, 0, &s->mmio.analog);
 
     sysbus_init_mmio(sd, &s->mmio.container);
 }
 
 static const VMStateDescription imx8m_analog_vmstate = {
+    /* Keep the name of the released i.MX8MP device for migration */
     .name = TYPE_IMX8MP_ANALOG,
     .version_id = 1,
     .minimum_version_id = 1,
@@ -142,29 +143,52 @@ static const VMStateDescription imx8m_analog_vmstate = {
     },
 };
 
-static const Property imx8m_analog_properties[] = {
-    DEFINE_PROP_UINT32("arm-pll-fdiv-ctl0-reset", IMX8MAnalogState,
-                       arm_pll_fdiv_ctl0_reset, 0x000fa031), /* imx8mp default */
-};
-
 static void imx8m_analog_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     device_class_set_legacy_reset(dc, imx8m_analog_reset);
-    device_class_set_props(dc, imx8m_analog_properties);
-    dc->vmsd  = &imx8m_analog_vmstate;
-    dc->desc  = "i.MX 8M Plus Analog Module";
+    dc->vmsd = &imx8m_analog_vmstate;
+}
+
+static void imx8mp_analog_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    IMX8MAnalogClass *k = IMX8M_ANALOG_CLASS(klass);
+
+    k->arm_pll_fdiv_ctl0_reset = 0x000fa031;
+    dc->desc = "i.MX 8M Plus Analog Module";
+}
+
+static void imx8mm_analog_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    IMX8MAnalogClass *k = IMX8M_ANALOG_CLASS(klass);
+
+    k->arm_pll_fdiv_ctl0_reset = 0x000fa030;
+    dc->desc = "i.MX 8M Mini Analog Module";
 }
 
 static const TypeInfo imx8m_analog_types[] = {
     {
-        .name          = TYPE_IMX8MP_ANALOG,
+        .name          = TYPE_IMX8M_ANALOG,
         .parent        = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(IMX8MAnalogState),
         .instance_init = imx8m_analog_init,
+        .class_size    = sizeof(IMX8MAnalogClass),
         .class_init    = imx8m_analog_class_init,
-    }
+        .abstract      = true,
+    },
+    {
+        .name          = TYPE_IMX8MP_ANALOG,
+        .parent        = TYPE_IMX8M_ANALOG,
+        .class_init    = imx8mp_analog_class_init,
+    },
+    {
+        .name          = TYPE_IMX8MM_ANALOG,
+        .parent        = TYPE_IMX8M_ANALOG,
+        .class_init    = imx8mm_analog_class_init,
+    },
 };
 
-DEFINE_TYPES(imx8m_analog_types);
+DEFINE_TYPES(imx8m_analog_types)

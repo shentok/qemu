@@ -164,7 +164,7 @@ static void fsl_imx8mm_init(Object *obj)
 
     object_initialize_child(obj, "ccm", &s->ccm, TYPE_IMX8MP_CCM);
 
-    object_initialize_child(obj, "analog", &s->analog, TYPE_IMX8MP_ANALOG);
+    object_initialize_child(obj, "analog", &s->analog, TYPE_IMX8MM_ANALOG);
 
     object_initialize_child(obj, "snvs", &s->snvs, TYPE_IMX7_SNVS);
 
@@ -370,8 +370,6 @@ static void fsl_imx8mm_realize(DeviceState *dev, Error **errp)
                     fsl_imx8mm_memmap[FSL_IMX8MM_CCM].addr);
 
     /* Analog */
-    object_property_set_uint(OBJECT(&s->analog), "arm-pll-fdiv-ctl0-reset",
-                            0x000fa030, &error_abort);
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->analog), errp)) {
         return;
     }
