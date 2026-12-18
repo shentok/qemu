@@ -1,18 +1,18 @@
 /*
  * Copyright (c) 2025 Bernhard Beschow <shentey@gmail.com>
  *
- * i.MX8MP ANALOG IP block emulation code
+ * i.MX8M ANALOG IP block emulation code
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#ifndef IMX8MP_ANALOG_H
-#define IMX8MP_ANALOG_H
+#ifndef IMX8M_ANALOG_H
+#define IMX8M_ANALOG_H
 
 #include "qom/object.h"
 #include "hw/core/sysbus.h"
 
-enum IMX8MPAnalogRegisters {
+enum IMX8MAnalogRegisters {
     ANALOG_AUDIO_PLL1_GEN_CTRL = 0x000 / 4,
     ANALOG_AUDIO_PLL1_FDIV_CTL0 = 0x004 / 4,
     ANALOG_AUDIO_PLL1_FDIV_CTL1 = 0x008 / 4,
@@ -65,9 +65,9 @@ enum IMX8MPAnalogRegisters {
 };
 
 #define TYPE_IMX8MP_ANALOG "imx8mp.analog"
-OBJECT_DECLARE_SIMPLE_TYPE(IMX8MPAnalogState, IMX8MP_ANALOG)
+OBJECT_DECLARE_SIMPLE_TYPE(IMX8MAnalogState, IMX8MP_ANALOG)
 
-struct IMX8MPAnalogState {
+struct IMX8MAnalogState {
     SysBusDevice parent_obj;
 
     struct {
@@ -81,4 +81,4 @@ struct IMX8MPAnalogState {
     uint32_t arm_pll_fdiv_ctl0_reset;
 };
 
-#endif /* IMX8MP_ANALOG_H */
+#endif /* IMX8M_ANALOG_H */
