@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2025 Bernhard Beschow <shentey@gmail.com>
  *
- * i.MX 8M Plus ANALOG IP block emulation code
+ * i.MX 8M ANALOG IP block emulation code
  *
  * Based on hw/misc/imx7_ccm.c
  *
@@ -11,15 +11,15 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 
-#include "hw/misc/imx8mp_analog.h"
+#include "hw/misc/imx8m_analog.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 
 #define ANALOG_PLL_LOCK BIT(31)
 
-static void imx8mp_analog_reset(DeviceState *dev)
+static void imx8m_analog_reset(DeviceState *dev)
 {
-    IMX8MPAnalogState *s = IMX8MP_ANALOG(dev);
+    IMX8MAnalogState *s = IMX8MP_ANALOG(dev);
 
     memset(s->analog, 0, sizeof(s->analog));
 
@@ -87,17 +87,17 @@ static void imx8mp_analog_reset(DeviceState *dev)
     s->analog[ANALOG_SYS_PLL3_GEN_CTRL] |= ANALOG_PLL_LOCK;
 }
 
-static uint64_t imx8mp_analog_read(void *opaque, hwaddr offset, unsigned size)
+static uint64_t imx8m_analog_read(void *opaque, hwaddr offset, unsigned size)
 {
-    IMX8MPAnalogState *s = opaque;
+    IMX8MAnalogState *s = opaque;
 
     return s->analog[offset >> 2];
 }
 
-static void imx8mp_analog_write(void *opaque, hwaddr offset,
-                                uint64_t value, unsigned size)
+static void imx8m_analog_write(void *opaque, hwaddr offset,
+                               uint64_t value, unsigned size)
 {
-    IMX8MPAnalogState *s = opaque;
+    IMX8MAnalogState *s = opaque;
 
     if (offset >> 2 == ANALOG_DIGPROG) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -107,9 +107,9 @@ static void imx8mp_analog_write(void *opaque, hwaddr offset,
     }
 }
 
-static const struct MemoryRegionOps imx8mp_analog_ops = {
-    .read = imx8mp_analog_read,
-    .write = imx8mp_analog_write,
+static const struct MemoryRegionOps imx8m_analog_ops = {
+    .read = imx8m_analog_read,
+    .write = imx8m_analog_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .impl = {
         .min_access_size = 4,
@@ -118,53 +118,53 @@ static const struct MemoryRegionOps imx8mp_analog_ops = {
     },
 };
 
-static void imx8mp_analog_init(Object *obj)
+static void imx8m_analog_init(Object *obj)
 {
-    IMX8MPAnalogState *s = IMX8MP_ANALOG(obj);
+    IMX8MAnalogState *s = IMX8MP_ANALOG(obj);
     SysBusDevice *sd = SYS_BUS_DEVICE(obj);
 
     memory_region_init(&s->mmio.container, obj, TYPE_IMX8MP_ANALOG, 0x10000);
 
-    memory_region_init_io(&s->mmio.analog, obj, &imx8mp_analog_ops, s,
+    memory_region_init_io(&s->mmio.analog, obj, &imx8m_analog_ops, s,
                           TYPE_IMX8MP_ANALOG, sizeof(s->analog));
     memory_region_add_subregion(&s->mmio.container, 0, &s->mmio.analog);
 
     sysbus_init_mmio(sd, &s->mmio.container);
 }
 
-static const VMStateDescription imx8mp_analog_vmstate = {
+static const VMStateDescription imx8m_analog_vmstate = {
     .name = TYPE_IMX8MP_ANALOG,
     .version_id = 1,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32_ARRAY(analog, IMX8MPAnalogState, ANALOG_MAX),
+        VMSTATE_UINT32_ARRAY(analog, IMX8MAnalogState, ANALOG_MAX),
         VMSTATE_END_OF_LIST()
     },
 };
 
-static const Property imx8mp_analog_properties[] = {
-    DEFINE_PROP_UINT32("arm-pll-fdiv-ctl0-reset", IMX8MPAnalogState,
+static const Property imx8m_analog_properties[] = {
+    DEFINE_PROP_UINT32("arm-pll-fdiv-ctl0-reset", IMX8MAnalogState,
                        arm_pll_fdiv_ctl0_reset, 0x000fa031), /* imx8mp default */
 };
 
-static void imx8mp_analog_class_init(ObjectClass *klass, const void *data)
+static void imx8m_analog_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
-    device_class_set_legacy_reset(dc, imx8mp_analog_reset);
-    device_class_set_props(dc, imx8mp_analog_properties);
-    dc->vmsd  = &imx8mp_analog_vmstate;
+    device_class_set_legacy_reset(dc, imx8m_analog_reset);
+    device_class_set_props(dc, imx8m_analog_properties);
+    dc->vmsd  = &imx8m_analog_vmstate;
     dc->desc  = "i.MX 8M Plus Analog Module";
 }
 
-static const TypeInfo imx8mp_analog_types[] = {
+static const TypeInfo imx8m_analog_types[] = {
     {
         .name          = TYPE_IMX8MP_ANALOG,
         .parent        = TYPE_SYS_BUS_DEVICE,
-        .instance_size = sizeof(IMX8MPAnalogState),
-        .instance_init = imx8mp_analog_init,
-        .class_init    = imx8mp_analog_class_init,
+        .instance_size = sizeof(IMX8MAnalogState),
+        .instance_init = imx8m_analog_init,
+        .class_init    = imx8m_analog_class_init,
     }
 };
 
-DEFINE_TYPES(imx8mp_analog_types);
+DEFINE_TYPES(imx8m_analog_types);
