@@ -63,9 +63,32 @@ static int64_t imx_sysctr_to_ns(const IMXSysCtrState *s, uint64_t ticks)
     return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, freq);
 }
 
+/*
+ * While the counter runs, cntcv is the offset of the counter to the tick
+ * count of the virtual clock. While it is stopped, cntcv is the counter.
+ */
+static uint64_t imx_sysctr_get_cntcv(const IMXSysCtrState *s, int64_t now)
+{
+    if (s->cntcr & CNTCR_EN) {
+        return imx_sysctr_to_ticks(s, now) - s->cntcv;
+    }
+
+    return s->cntcv;
+}
+
+static void imx_sysctr_set_cntcv(IMXSysCtrState *s, int64_t now,
+                                 uint64_t cntcv)
+{
+    if (s->cntcr & CNTCR_EN) {
+        s->cntcv = imx_sysctr_to_ticks(s, now) - cntcv;
+    } else {
+        s->cntcv = cntcv;
+    }
+}
+
 static void imx_sysctr_timer_update(IMXSysCtrState *s, int64_t now, int index)
 {
-    uint64_t ticks = imx_sysctr_to_ticks(s, now) - s->cntcv;
+    uint64_t ticks = imx_sysctr_get_cntcv(s, now);
     bool cnt_enabled = s->cntcr & CNTCR_EN;
     bool cmp_enabled = s->cmp[index].cr & CMPCR_EN;
     bool cmp_expired = ticks >= s->cmp[index].cv;
@@ -119,13 +142,9 @@ static uint64_t imx_sysctr_rd_read(void *opaque, hwaddr offset, unsigned size)
     switch (reg) {
     case R_CNTCV0:
     case R_CNTCV1:
-        if (s->cntcr & CNTCR_EN) {
-            int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-            value = extract64(imx_sysctr_to_ticks(s, now) - s->cntcv,
-                              reg == R_CNTCV0 ? 0 : 32, 32);
-        } else {
-            value = extract64(s->cntcv, reg == R_CNTCV0 ? 0 : 32, 32);
-        }
+        value = extract64(imx_sysctr_get_cntcv(s, qemu_clock_get_ns(
+                                                   QEMU_CLOCK_VIRTUAL)),
+                          reg == R_CNTCV0 ? 0 : 32, 32);
         break;
 
     case R_CNTID0:
@@ -294,13 +313,9 @@ static uint64_t imx_sysctr_cnt_read(void *opaque, hwaddr offset, unsigned size)
 
     case R_CNTCV0:
     case R_CNTCV1:
-            if (s->cntcr & CNTCR_EN) {
-                int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-                value = extract64(imx_sysctr_to_ticks(s, now) - s->cntcv,
-                                  reg == R_CNTCV0 ? 0 : 32, 32);
-            } else {
-                value = extract64(s->cntcv, reg == R_CNTCV0 ? 0 : 32, 32);
-            }
+        value = extract64(imx_sysctr_get_cntcv(s, qemu_clock_get_ns(
+                                                   QEMU_CLOCK_VIRTUAL)),
+                          reg == R_CNTCV0 ? 0 : 32, 32);
         break;
 
     case R_CNTFID0:
@@ -347,18 +362,13 @@ static void imx_sysctr_cnt_write(void *opaque, hwaddr offset, uint64_t value,
         break;
 
     case R_CNTCV0:
-    case R_CNTCV1: {
-            if (s->cntcr & CNTCR_EN) {
-                uint64_t ticks = imx_sysctr_to_ticks(s, now) - s->cntcv;
-                ticks = deposit64(ticks, reg == R_CNTCV0 ? 0 : 32, 32, value);
-                s->cntcv = imx_sysctr_to_ticks(s, now) - ticks;
-            } else {
-                s->cntcv = deposit64(s->cntcv,
-                                     reg == R_CNTCV0 ? 0 : 32, 32, value);
-            }
-            imx_sysctr_timer_update(s, now, 0);
-            imx_sysctr_timer_update(s, now, 1);
-        } break;
+    case R_CNTCV1:
+        imx_sysctr_set_cntcv(s, now,
+                             deposit64(imx_sysctr_get_cntcv(s, now),
+                                       reg == R_CNTCV0 ? 0 : 32, 32, value));
+        imx_sysctr_timer_update(s, now, 0);
+        imx_sysctr_timer_update(s, now, 1);
+        break;
 
     default:
         qemu_log_mask(LOG_GUEST_ERROR, "[%s]%s: Bad register at offset 0x%"
