@@ -38,6 +38,9 @@ REG32(CMPCVL1, 0x120)
 REG32(CMPCVH1, 0x124)
 REG32(CMPCR1, 0x12c)
 
+/* The counter and the compare values are 56 bits wide. */
+#define CNT_MASK MAKE_64BIT_MASK(0, 56)
+
 /* Control register. */
 #define CMPCR_EN     BIT(0)
 #define CMPCR_IMASK  BIT(1)
@@ -70,7 +73,7 @@ static int64_t imx_sysctr_to_ns(const IMXSysCtrState *s, uint64_t ticks)
 static uint64_t imx_sysctr_get_cntcv(const IMXSysCtrState *s, int64_t now)
 {
     if (s->cntcr & CNTCR_EN) {
-        return imx_sysctr_to_ticks(s, now) - s->cntcv;
+        return (imx_sysctr_to_ticks(s, now) - s->cntcv) & CNT_MASK;
     }
 
     return s->cntcv;
@@ -79,6 +82,8 @@ static uint64_t imx_sysctr_get_cntcv(const IMXSysCtrState *s, int64_t now)
 static void imx_sysctr_set_cntcv(IMXSysCtrState *s, int64_t now,
                                  uint64_t cntcv)
 {
+    cntcv &= CNT_MASK;
+
     if (s->cntcr & CNTCR_EN) {
         s->cntcv = imx_sysctr_to_ticks(s, now) - cntcv;
     } else {
@@ -247,14 +252,14 @@ static void imx_sysctr_cmp_write(void *opaque, hwaddr offset, uint64_t value,
     case R_CMPCVL0:
     case R_CMPCVH0:
         s->cmp[0].cv = deposit64(s->cmp[0].cv, reg == R_CMPCVL0 ? 0 : 32,
-                                 32, value);
+                                 32, value) & CNT_MASK;
         imx_sysctr_timer_update(s, now, 0);
         break;
 
     case R_CMPCVL1:
     case R_CMPCVH1:
         s->cmp[1].cv = deposit64(s->cmp[1].cv, reg == R_CMPCVL1 ? 0 : 32,
-                                 32, value);
+                                 32, value) & CNT_MASK;
         imx_sysctr_timer_update(s, now, 1);
         break;
 
