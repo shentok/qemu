@@ -400,6 +400,22 @@ config STM32L4X5_SOC
     select STM32L4X5_GPIO
     select STM32L4X5_USART
 
+config ARM_DTB
+    bool
+    default y
+    depends on TCG && AARCH64
+    imply AT24C
+    imply DS1338
+    imply FSL_DSPI
+    imply GPIO_MPC8XXX
+    imply IMX_I2C
+    imply SDHCI
+    imply SERIAL_MM
+    imply SSI_M25P80
+    select ARM_GIC
+    select DEVICE_TREE
+    select PLATFORM_BUS
+
 config XLNX_ZYNQMP_ARM
     bool
     default y if PIXMAN
