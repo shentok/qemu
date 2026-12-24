@@ -1361,6 +1361,86 @@ static bool ppce500_build_spd(uint8_t *spd, uint64_t ram_size)
 }
 
 /*
+ * The T2080RDB carries a DDR3 SO-DIMM, whose SPD its U-Boot reads with the
+ * JEDEC layout (unlike the A1222 firmware, see ppce500_build_spd()).
+ * Describe a DDR3-1866 module, which matches the DDR clock of the board.
+ */
+#define DDR3_SPD_SIZE       256
+
+static bool ppce500_build_spd_ddr3_jedec(uint8_t *spd, uint64_t ram_size)
+{
+    /* Per SDRAM density code 2 to 5 (1 to 8 Gbit): tRFC in units of 125 ps */
+    static const uint16_t trfc[] = { 880, 1280, 2080, 2800 };
+    unsigned density = 0, width = 0, ranks = 0, rows = 0, cols = 0;
+    uint64_t best_size = 0;
+    uint16_t crc;
+
+    /* The largest module of x8 or x16 parts that fits into the RAM */
+    for (unsigned d = 0; d < ARRAY_SIZE(trfc); d++) {
+        for (unsigned w = 1; w <= 2; w++) {
+            unsigned devices = 64 >> (w + 2);
+            /* 8 banks: density = 2^(3 + rows + cols) * width */
+            unsigned bits = 30 + d - 3 - (w + 2);
+
+            for (unsigned r = 1; r <= 2; r++) {
+                uint64_t size = (uint64_t)r * devices << (27 + d);
+
+                if (size > ram_size || size <= best_size) {
+                    continue;
+                }
+                best_size = size;
+                density = d + 2;
+                width = w;
+                ranks = r;
+                cols = MAX(bits - 16, 10);
+                rows = bits - cols;
+            }
+        }
+    }
+    if (!best_size) {
+        return false;
+    }
+
+    memset(spd, 0, DDR3_SPD_SIZE);
+    spd[0] = 0x92;              /* CRC over 117 bytes, 176 of 256 in use */
+    spd[1] = 0x11;              /* SPD revision 1.1 */
+    spd[2] = 0x0b;              /* DDR3 SDRAM */
+    spd[3] = 0x03;              /* SO-DIMM */
+    spd[4] = density;           /* 8 banks */
+    spd[5] = (rows - 12) << 3 | (cols - 9);
+    spd[7] = (ranks - 1) << 3 | width;
+    spd[8] = 0x03;              /* 64 bit bus, no ECC */
+    spd[9] = 0x11;              /* fine timebase 1 ps */
+    spd[10] = 1;                /* medium timebase 125 ps */
+    spd[11] = 8;
+    spd[12] = 9;                /* tCKmin 1.071 ns */
+    spd[34] = (uint8_t)-54;
+    spd[14] = 0xfc;             /* CL 6 to 14 */
+    spd[15] = 0x07;
+    spd[16] = 105;              /* tAAmin 13.125 ns */
+    spd[17] = 120;              /* tWRmin 15 ns */
+    spd[18] = 105;              /* tRCDmin 13.125 ns */
+    spd[19] = 48;               /* tRRDmin 6 ns */
+    spd[20] = 105;              /* tRPmin 13.125 ns */
+    spd[21] = 0x11;             /* tRASmin 34 ns, tRCmin 47.125 ns */
+    spd[22] = 0x10;
+    spd[23] = 0x79;
+    spd[24] = trfc[density - 2] & 0xff;
+    spd[25] = trfc[density - 2] >> 8;
+    spd[26] = 60;               /* tWTRmin 7.5 ns */
+    spd[27] = 60;               /* tRTPmin 7.5 ns */
+    spd[28] = 0x01;             /* tFAWmin 35 ns */
+    spd[29] = 0x18;
+    spd[30] = 0x83;             /* RZQ/6, RZQ/7, DLL off */
+
+    crc = ppce500_spd_crc16(spd, SPD_CRC_LENGTH);
+    spd[SPD_CRC_OFFSET] = crc & 0xff;
+    spd[SPD_CRC_OFFSET + 1] = crc >> 8;
+
+    return true;
+}
+
+/*
  * The T1040D4RDB carries a DDR4 UDIMM, whose JEDEC SPD firmware reads from
  * the first I2C controller.  DDR4 SPDs span two 256 byte pages, but all the
  * data firmware needs and checks lives in the first page, and firmware
@@ -1491,6 +1571,15 @@ static void ppce500_add_spd_eeprom(QDevFdtContext *context, void *opaque)
         if (bus && ppce500_build_spd_ddr4(spd, machine->ram_size)) {
             at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, DDR4_SPD_SIZE, spd,
                                   DDR4_SPD_SIZE);
+        }
+        return;
+    }
+
+    if (fdt_node_check_compatible(context->fdt, 0, "fsl,T2080RDB") == 0) {
+        bus = ppce500_find_i2c_bus(context, 0x118000);
+        if (bus && ppce500_build_spd_ddr3_jedec(spd, machine->ram_size)) {
+            at24c_eeprom_init_rom(bus, SPD_DIMM_ADDR, DDR3_SPD_SIZE, spd,
+                                  DDR3_SPD_SIZE);
         }
         return;
     }
