@@ -24,7 +24,9 @@
  *
  * The PQ3 SoCs (e500v2) have an L2 cache, which L2CTL and L2SRBAR set up.
  * The QorIQ SoCs (e500mc and later) have a CoreNet platform cache (CPC),
- * which CPCCSR0 and CPCSRCR0/1 set up.
+ * which CPCCSR0 and CPCSRCR0/1 set up.  The e6500 clusters of the QorIQ
+ * chassis 2 SoCs additionally share an L2 cache, which L2CSR0 sets up and
+ * which cannot serve as SRAM.
  */
 
 #include "qemu/osdep.h"
@@ -62,6 +64,8 @@ struct PPCE500L2CacheClass {
     void (*reset)(PPCE500L2CacheState *s);
     /* Priority of the SRAM over what else is mapped at its address */
     int sram_priority;
+    /* Whether the ways of the cache can serve as SRAM */
+    bool has_sram;
 };
 
 /* Map the first @size bytes of the SRAM at @base, or nothing */
@@ -254,6 +258,75 @@ static void ppce500_cpc_reset(PPCE500L2CacheState *s)
 {
 }
 
+/* e6500 cluster L2 cache */
+
+#define L2CSR0                     0x000
+#define L2CFG0                     0x008
+
+/* Flash invalidate, flush and lock flash clear complete at once */
+#define L2CSR0_ACTIONS             0x00200c00
+
+#define CLUSTER_L2_NUM_WAYS        16
+#define CLUSTER_L2_LINE_SIZE       64
+
+/* L2CFG0: size in units of 64 KiB, ways - 1, line size / 32 - 1 */
+static uint32_t ppce500_cluster_l2_cfg0(PPCE500L2CacheState *s)
+{
+    return (CLUSTER_L2_LINE_SIZE / 32 - 1) << 23 |
+           (CLUSTER_L2_NUM_WAYS - 1) << 14 | (s->cache_size / (64 * KiB));
+}
+
+static void ppce500_cluster_l2_io_write(void *opaque, hwaddr addr,
+                                        uint64_t data, unsigned size)
+{
+    PPCE500L2CacheState *s = opaque;
+
+    trace_ppce500_l2cache_io_write(addr, data, size);
+
+    if (addr >= sizeof(s->regs)) {
+        return;
+    }
+
+    switch (addr) {
+    case L2CSR0:
+        s->regs[addr / 4] = data & ~L2CSR0_ACTIONS;
+        break;
+    case L2CFG0:
+        break;
+    default:
+        s->regs[addr / 4] = data;
+        break;
+    }
+}
+
+static uint64_t ppce500_cluster_l2_io_read(void *opaque, hwaddr addr,
+                                           unsigned size)
+{
+    PPCE500L2CacheState *s = opaque;
+    uint64_t ret = 0;
+
+    if (addr == L2CFG0) {
+        ret = ppce500_cluster_l2_cfg0(s);
+    } else if (addr < sizeof(s->regs)) {
+        ret = s->regs[addr / 4];
+    }
+
+    trace_ppce500_l2cache_io_read(addr, ret, size);
+    return ret;
+}
+
+static const MemoryRegionOps cluster_l2_io_ops = {
+    .read = ppce500_cluster_l2_io_read,
+    .write = ppce500_cluster_l2_io_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static void ppce500_cluster_l2_reset(PPCE500L2CacheState *s)
+{
+}
+
 /* Common */
 
 static void e500_l2cache_realize(DeviceState *dev, Error **errp)
@@ -265,7 +338,8 @@ static void e500_l2cache_realize(DeviceState *dev, Error **errp)
                           "l2 cache control", E500_L2CACHE_REGS_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->mmio);
 
-    if (!memory_region_init_ram(&s->ram, OBJECT(s), "e500-sram-ram",
+    if (k->has_sram &&
+        !memory_region_init_ram(&s->ram, OBJECT(s), "e500-sram-ram",
                                 s->cache_size, errp)) {
         return;
     }
@@ -304,6 +378,7 @@ static void ppce500_l2cache_class_init(ObjectClass *klass, const void *data)
 
     k->ops = &l2cache_io_ops;
     k->reset = ppce500_l2cache_reset;
+    k->has_sram = true;
 }
 
 /*
@@ -316,7 +391,28 @@ static void ppce500_cpc_class_init(ObjectClass *klass, const void *data)
 
     k->ops = &cpc_io_ops;
     k->reset = ppce500_cpc_reset;
+    k->has_sram = true;
     k->sram_priority = 1;
+}
+
+static void ppce500_cluster_l2_class_init(ObjectClass *klass,
+                                          const void *data)
+{
+    PPCE500L2CacheClass *k = E500_L2CACHE_CLASS(klass);
+
+    k->ops = &cluster_l2_io_ops;
+    k->reset = ppce500_cluster_l2_reset;
+}
+
+/* The T2080 has a 512 KiB CPC and a 2 MiB L2 in its e6500 cluster */
+static void t2080_cpc_init(Object *obj)
+{
+    E500_L2CACHE(obj)->cache_size = 512 * KiB;
+}
+
+static void t2080_cluster_l2_init(Object *obj)
+{
+    E500_L2CACHE(obj)->cache_size = 2 * MiB;
 }
 
 static const TypeInfo types[] = {
@@ -345,6 +441,17 @@ static const TypeInfo types[] = {
         .name          = "fsl,t1040-l3-cache-controller",
         .parent        = TYPE_E500_L2CACHE,
         .class_init    = ppce500_cpc_class_init,
+    },
+    {
+        .name          = "fsl,t2080-l3-cache-controller",
+        .parent        = "fsl,t1040-l3-cache-controller",
+        .instance_init = t2080_cpc_init,
+    },
+    {
+        .name          = "fsl,t2080-l2-cache-controller",
+        .parent        = TYPE_E500_L2CACHE,
+        .class_init    = ppce500_cluster_l2_class_init,
+        .instance_init = t2080_cluster_l2_init,
     },
 };
 
