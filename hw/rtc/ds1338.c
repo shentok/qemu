@@ -310,6 +310,11 @@ static const TypeInfo ds1338_types[] = {
         .parent        = TYPE_DS1338,
         .class_init    = ds1337_class_init,
     },
+    {
+        /* A DS1337 with a trickle charger, which is not modelled */
+        .name          = "dallas,ds1339",
+        .parent        = "dallas,ds1337",
+    },
 };
 
 DEFINE_TYPES(ds1338_types)
