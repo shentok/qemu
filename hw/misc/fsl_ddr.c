@@ -168,6 +168,9 @@ static void fsl_ddr_revision_class_init(ObjectClass *klass,
  */
 static const FslDdrRevision pq3_ddr_rev = { 0, 0 };
 
+/* Block revision 4.7, as on the T2080 */
+static const FslDdrRevision qoriq_v4_7_ddr_rev = { 0x00020407, 0 };
+
 /* Block revision 5.0, as on the T1040 */
 static const FslDdrRevision qoriq_v5_ddr_rev = { 0x00020500, 0 };
 
@@ -198,6 +201,12 @@ static const TypeInfo types[] = {
         .parent        = TYPE_FSL_DDR,
         .class_init    = fsl_ddr_revision_class_init,
         .class_data    = &pq3_ddr_rev,
+    },
+    {
+        .name          = "fsl,qoriq-memory-controller-v4.7",
+        .parent        = TYPE_FSL_DDR,
+        .class_init    = fsl_ddr_revision_class_init,
+        .class_data    = &qoriq_v4_7_ddr_rev,
     },
     {
         .name          = "fsl,qoriq-memory-controller-v5.0",
