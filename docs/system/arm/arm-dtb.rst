@@ -22,6 +22,16 @@ Supported devices
 * 16550 compatible UARTs
 * ``simple-bus`` nodes, whose unmodelled registers read as zero
 
+For the NXP Layerscape SoCs:
+
+* Device configuration (``fsl,ls1043a-dcfg``)
+* eSDHC SD controller (``fsl,esdhc``)
+* GPIO controllers (``fsl,qoriq-gpio``)
+* I2C controllers (``fsl,vf610-i2c``), with the EEPROMs and the RTC on
+  them that QEMU models
+* DSPI SPI controller (``fsl,ls1021a-v1.0-dspi``) and the SPI flashes on
+  it that QEMU models, e.g. ``n25q128a13``
+
 Options
 -------
 

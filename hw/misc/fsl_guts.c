@@ -93,6 +93,7 @@ REG32(GUTS_PORPLLSR, 0x00)
 #define MPC8544_GUTS_SYSCLK_HZ        66666666
 
 /* QorIQ chassis 2 */
+#define DCFG_ADDR_PORSR1              0x000
 #define DCFG_ADDR_BRRL                0x0e4
 #define DCFG_ADDR_TP_ITYP0            0x740
 #define DCFG_ADDR_TP_CLUSTER0         0x840
@@ -101,6 +102,7 @@ REG32(GUTS_PORPLLSR, 0x00)
 
 /* Topology initiator type: available PowerPC core */
 #define TP_ITYP_AV_PPC      0x3
+#define TP_ITYP_AV_ARM      0x1
 #define TP_CLUSTER_EOC      0x80000000u
 /* Initiator slot pointing at a type register that reports no initiator */
 #define TP_INIT_NONE        0x3f
@@ -149,6 +151,8 @@ struct GutsClass {
     uint32_t tb_divider;
     /* QorIQ chassis 2: cores that share a cluster, reset configuration */
     unsigned int cores_per_cluster;
+    uint32_t core_itype;
+    uint32_t porsr1;
     const uint32_t *rcw;
 };
 
@@ -441,7 +445,7 @@ static uint32_t dcfg_topology(GutsState *s, hwaddr addr)
     if (addr < DCFG_ADDR_TP_CLUSTER0) {
         /* Initiators 0 to ncores - 1 are the cores */
         n = (addr - DCFG_ADDR_TP_ITYP0) / 4;
-        return n < ncores ? TP_ITYP_AV_PPC : 0;
+        return n < ncores ? FSL_GUTS_GET_CLASS(s)->core_itype : 0;
     }
 
     /*
@@ -515,6 +519,7 @@ static void dcfg_write(GutsState *s, hwaddr addr, uint32_t value)
         /* Cores stay released until the next reset */
         dcfg_write_brr(s, value);
         break;
+    case DCFG_ADDR_PORSR1:
     case DCFG_ADDR_TP_ITYP0 ... DCFG_TP_END - 1:
         /* Read-only */
         break;
@@ -529,12 +534,17 @@ static void dcfg_reset(GutsState *s)
     /* The boot core is released by the reset configuration */
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[DCFG_ADDR_BRRL / 4] = 1;
+    s->regs[DCFG_ADDR_PORSR1 / 4] = FSL_GUTS_GET_CLASS(s)->porsr1;
 }
 
 /* The SoC of a chassis 2 flavour, and the reset configuration of its board */
 typedef struct DcfgSoc {
     uint32_t svr;
     unsigned int cores_per_cluster;
+    /* The initiator type of the cores in the topology registers */
+    uint32_t core_itype;
+    /* The power-on reset status, with the source of the RCW */
+    uint32_t porsr1;
     uint32_t rcw[GUTS_NUM_RCWSR];
 } DcfgSoc;
 
@@ -542,6 +552,7 @@ typedef struct DcfgSoc {
 static const DcfgSoc t1040_dcfg = {
     .svr = 0x85200011,
     .cores_per_cluster = 1,
+    .core_itype = TP_ITYP_AV_PPC,
     .rcw = {
         0x0c18000e, 0x0e000000, 0x00000000, 0x00000000,
         0x66000002, 0x40000002, 0x6c027000, 0x01000000,
@@ -558,11 +569,32 @@ static const DcfgSoc t1040_dcfg = {
 static const DcfgSoc t2080_dcfg = {
     .svr = 0x85300011,
     .cores_per_cluster = 4,
+    .core_itype = TP_ITYP_AV_PPC,
     .rcw = {
         0x1207001b, 0x15000000, 0x00000000, 0x00000000,
         0x66150002, 0x00000000, 0x58104000, 0xc1000000,
         0x00800000, 0x00000000, 0x00000000, 0x000307fc,
         0x00000000, 0x00000000, 0x00000000, 0x00000004,
+    },
+};
+
+/*
+ * LS1043A revision 1.1 on the LS1043ARDB, as U-Boot's
+ * board/nxp/ls1043ardb/ls1043ardb_rcw_sd.cfg has it, booting from its
+ * 16-bit IFC NOR flash (RCW_SRC 0x025).  It is the variant without the
+ * security engine (SVR bit 8 set), which QEMU doesn't model, so that
+ * firmware leaves the engine alone.
+ */
+static const DcfgSoc ls1043a_dcfg = {
+    .svr = 0x87920111,
+    .cores_per_cluster = 4,
+    .core_itype = TP_ITYP_AV_ARM,
+    .porsr1 = 0x025 << 23,
+    .rcw = {
+        0x08100010, 0x0a000000, 0x00000000, 0x00000000,
+        0x14550002, 0x80004012, 0x60040000, 0xc1002000,
+        0x00000000, 0x00000000, 0x00000000, 0x00038800,
+        0x00000000, 0x00001100, 0x00000096, 0x00000001,
     },
 };
 
@@ -605,6 +637,8 @@ static void dcfg_class_init(ObjectClass *klass, const void *data)
     k->reset = dcfg_reset;
     k->soc_svr = soc->svr;
     k->cores_per_cluster = soc->cores_per_cluster;
+    k->core_itype = soc->core_itype;
+    k->porsr1 = soc->porsr1;
     k->rcw = soc->rcw;
     device_class_set_props(dc, dcfg_properties);
 }
@@ -654,6 +688,13 @@ static const TypeInfo guts_types[] = {
         .instance_init = dcfg_init,
         .class_init    = dcfg_class_init,
         .class_data    = &t2080_dcfg,
+    },
+    {
+        .name          = "fsl,ls1043a-dcfg",
+        .parent        = TYPE_FSL_GUTS,
+        .instance_init = dcfg_init,
+        .class_init    = dcfg_class_init,
+        .class_data    = &ls1043a_dcfg,
     },
 };
 

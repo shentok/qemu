@@ -409,6 +409,7 @@ config ARM_DTB
     imply FSL_DSPI
     imply GPIO_MPC8XXX
     imply IMX_I2C
+    imply FSL_GUTS
     imply SDHCI
     imply SERIAL_MM
     imply SSI_M25P80
