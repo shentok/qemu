@@ -13,6 +13,11 @@ describes the RAM and the command line, and lets the kernel start the
 secondary cores through the PSCI that QEMU provides.  The kernel starts at
 EL2.
 
+Alternatively, the machine boots the firmware of the board: TF-A BL31,
+given with ``-bios``, which runs the image given with ``-kernel`` as BL33,
+e.g. U-Boot.  QEMU then stands in for BL2: it loads both images and passes
+BL31 the parameters BL2 would, and BL31 starts at EL3 on the boot core.
+
 Supported devices
 -----------------
 
@@ -27,6 +32,7 @@ For the NXP Layerscape SoCs:
 * Device configuration (``fsl,ls1043a-dcfg``)
 * Supplemental configuration (``fsl,ls1043a-scfg``)
 * Clocking (``fsl,ls1043a-clockgen``)
+* On-chip RAM, which device trees leave out
 * eSDHC SD controller (``fsl,esdhc``)
 * GPIO controllers (``fsl,qoriq-gpio``)
 * I2C controllers (``fsl,vf610-i2c``), with the EEPROMs and the RTC on
@@ -64,3 +70,35 @@ DSPI describes, with ``-blockdev driver=file,filename=spi.img,node-name=spi
 
 An SD card goes into the eSDHC with
 ``-drive id=sd,if=none,file=sd.img,format=raw -device sd-card,drive=sd``.
+
+Booting TF-A and U-Boot on the LS1043ARDB
+-----------------------------------------
+
+TF-A builds BL31 for the board, which QEMU loads as an ELF image:
+
+.. code-block:: bash
+
+  $ make CROSS_COMPILE=aarch64-linux-gnu- PLAT=ls1043ardb BOOT_MODE=nor bl31
+
+U-Boot runs on it as BL33.  ``u-boot.bin`` carries U-Boot's device tree,
+which the ELF image lacks:
+
+.. code-block:: bash
+
+  $ make CROSS_COMPILE=aarch64-linux-gnu- ls1043ardb_tfa_defconfig
+  $ make CROSS_COMPILE=aarch64-linux-gnu-
+
+.. code-block:: bash
+
+  $ qemu-system-aarch64 -M arm-dtb -nographic -dtb fsl-ls1043a-rdb.dtb \
+      -bios bl31.elf -kernel u-boot.bin
+
+U-Boot finds the SPI flash with ``sf probe 1:0``.  The kernel, its
+initramfs and its device tree can be loaded with
+``-device loader,file=Image,addr=0x84000000,force-raw=on`` and so on, and
+booted from U-Boot, which passes the device tree on as it is:
+
+.. code-block:: none
+
+  => setenv bootargs console=ttyS0,115200
+  => booti 0x84000000 0x90000000:${initrd_size} 0x8f000000

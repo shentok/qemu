@@ -7,11 +7,16 @@
  * kernel given with -kernel then boots on it with the same tree, as QEMU
  * provides PSCI for it.
  *
+ * Alternatively, the machine boots the firmware of the board: TF-A BL31,
+ * given with -bios, which runs the BL33 given with -kernel, e.g. U-Boot.
+ * QEMU plays BL2 then, which loads both and tells BL31 about them.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include <libfdt.h>
+#include "elf.h"
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
@@ -19,12 +24,14 @@
 #include "qapi/error.h"
 #include "hw/arm/boot.h"
 #include "hw/core/boards.h"
+#include "hw/core/loader.h"
 #include "hw/core/platform-bus.h"
 #include "hw/core/qdev-dt-interface.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/intc/arm_gic.h"
 #include "hw/misc/qoriq.h"
+#include "system/reset.h"
 #include "system/device_tree.h"
 #include "system/address-spaces.h"
 #include "system/system.h"
@@ -51,9 +58,13 @@ struct ArmDtbMachineState {
     ArmDtbBank banks[ARM_DTB_MAX_BANKS];
     unsigned int num_banks;
     MemoryRegion ram_alias[ARM_DTB_MAX_BANKS];
+    MemoryRegion ocram;
     struct arm_boot_info binfo;
     /* The rate of the counter of the cores, 0 for the default */
     uint64_t timer_freq;
+    /* Firmware boot: entry of BL31 and the parameters BL2 passes it */
+    uint64_t bl31_entry;
+    hwaddr bl_params;
 };
 
 /* The device tree */
@@ -181,11 +192,20 @@ static void arm_dtb_create_cpus(MachineState *machine, const void *fdt)
             object_property_set_uint(cpu, "cntfrq", s->timer_freq,
                                      &error_abort);
         }
-        /*
-         * QEMU plays the secure firmware for a directly booted kernel,
-         * which it enters at EL2.
-         */
-        if (object_property_find(cpu, "has_el3")) {
+        if (machine->firmware) {
+            /*
+             * The firmware starts at EL3 on the boot core, and releases
+             * the others.
+             */
+            object_property_set_uint(cpu, "rvbar", s->bl31_entry,
+                                     &error_abort);
+            object_property_set_bool(cpu, "start-powered-off", n > 0,
+                                     &error_abort);
+        } else if (object_property_find(cpu, "has_el3")) {
+            /*
+             * QEMU plays the secure firmware for a directly booted kernel,
+             * which it enters at EL2.
+             */
             object_property_set_bool(cpu, "has_el3", false, &error_abort);
         }
         qdev_realize(DEVICE(cpu), NULL, &error_fatal);
@@ -446,6 +466,177 @@ static void arm_dtb_populated(QDevFdtContext *context, void *opaque)
     arm_dtb_wire_timers(context);
 }
 
+/*
+ * Firmware boot: QEMU plays BL2, which loads BL31 and BL33 and passes BL31
+ * a list of the images it loaded, as TF-A defines it, in x0.  The entry of
+ * BL31 also carries the DRAM regions in arg3, as NXP's BL31 expects them.
+ */
+
+#define TFA_PARAM_EP            0x01
+#define TFA_PARAM_BL_PARAMS     0x05
+#define TFA_VERSION_2           0x02
+#define TFA_EP_SECURE           0x0
+#define TFA_EP_NON_SECURE       0x1
+#define TFA_BL31_IMAGE_ID       3
+#define TFA_BL33_IMAGE_ID       5
+#define TFA_NUM_DRAM_REGIONS    3
+/* AArch64 EL2h with all exceptions masked */
+#define TFA_SPSR_EL2H           0x3c9
+
+typedef struct QEMU_PACKED TfaParamHeader {
+    uint8_t type;
+    uint8_t version;
+    uint16_t size;
+    uint32_t attr;
+} TfaParamHeader;
+
+typedef struct QEMU_PACKED TfaEntryPointInfo {
+    TfaParamHeader h;
+    uint64_t pc;
+    uint32_t spsr;
+    uint32_t pad;
+    uint64_t args[8];
+} TfaEntryPointInfo;
+
+typedef struct QEMU_PACKED TfaParamsNode {
+    uint32_t image_id;
+    uint32_t pad;
+    uint64_t image_info;
+    uint64_t ep_info;
+    uint64_t next;
+} TfaParamsNode;
+
+typedef struct QEMU_PACKED TfaParams {
+    TfaParamHeader h;
+    uint64_t head;
+} TfaParams;
+
+typedef struct QEMU_PACKED TfaDramRegions {
+    uint64_t num_regions;
+    uint64_t total_size;
+    struct {
+        uint64_t addr;
+        uint64_t size;
+    } region[TFA_NUM_DRAM_REGIONS];
+} TfaDramRegions;
+
+typedef struct QEMU_PACKED TfaBl2Handoff {
+    TfaParams params;
+    TfaParamsNode node[2];
+    TfaEntryPointInfo ep[2];
+    TfaDramRegions dram;
+} TfaBl2Handoff;
+
+/* Where NXP's BL2 loads BL33 (BL33_BASE), relative to the RAM */
+#define ARM_DTB_BL33_OFFSET     (32 * MiB)
+
+static uint64_t arm_dtb_load_elf(const char *filename, const char *what)
+{
+    uint64_t entry;
+
+    if (load_elf(filename, NULL, NULL, NULL, &entry, NULL, NULL, NULL,
+                 ELFDATA2LSB, EM_AARCH64, 0, 0) < 0) {
+        error_report("Could not load %s ELF image '%s'", what, filename);
+        exit(1);
+    }
+    return entry;
+}
+
+/*
+ * BL33 is an ELF image or a raw one, such as u-boot.bin, which carries the
+ * device tree of U-Boot the ELF image lacks.
+ */
+static uint64_t arm_dtb_load_bl33(ArmDtbMachineState *s, const char *filename)
+{
+    hwaddr addr = s->banks[0].base + ARM_DTB_BL33_OFFSET;
+    uint64_t entry;
+
+    if (load_elf(filename, NULL, NULL, NULL, &entry, NULL, NULL, NULL,
+                 ELFDATA2LSB, EM_AARCH64, 0, 0) >= 0) {
+        return entry;
+    }
+    if (load_image_targphys(filename, addr,
+                            s->banks[0].size - ARM_DTB_BL33_OFFSET,
+                            NULL) < 0) {
+        error_report("Could not load BL33 image '%s'", filename);
+        exit(1);
+    }
+    return addr;
+}
+
+static void arm_dtb_set_ep(TfaEntryPointInfo *ep, uint32_t attr, uint64_t pc,
+                           uint32_t spsr)
+{
+    ep->h = (TfaParamHeader) {
+        .type = TFA_PARAM_EP,
+        .version = TFA_VERSION_2,
+        .size = cpu_to_le16(sizeof(*ep)),
+        .attr = cpu_to_le32(attr),
+    };
+    ep->pc = cpu_to_le64(pc);
+    ep->spsr = cpu_to_le32(spsr);
+}
+
+/* The hand-off goes to the start of the RAM, which BL31 copies at once */
+static void arm_dtb_load_firmware(ArmDtbMachineState *s,
+                                  MachineState *machine)
+{
+    g_autofree char *bios = qemu_find_file(QEMU_FILE_TYPE_BIOS,
+                                           machine->firmware);
+    TfaBl2Handoff h = { };
+    hwaddr base = s->banks[0].base;
+    uint64_t total = 0;
+
+    if (!machine->kernel_filename) {
+        error_report("Booting TF-A BL31 needs the BL33 image (-kernel)");
+        exit(1);
+    }
+    s->bl31_entry = arm_dtb_load_elf(bios ? bios : machine->firmware,
+                                     "BL31");
+    s->bl_params = base;
+
+    h.params.h = (TfaParamHeader) {
+        .type = TFA_PARAM_BL_PARAMS,
+        .version = TFA_VERSION_2,
+        .size = cpu_to_le16(sizeof(h.params)),
+    };
+    h.params.head = cpu_to_le64(base + offsetof(TfaBl2Handoff, node[0]));
+
+    h.node[0].image_id = cpu_to_le32(TFA_BL31_IMAGE_ID);
+    h.node[0].ep_info = cpu_to_le64(base + offsetof(TfaBl2Handoff, ep[0]));
+    h.node[0].next = cpu_to_le64(base + offsetof(TfaBl2Handoff, node[1]));
+    arm_dtb_set_ep(&h.ep[0], TFA_EP_SECURE, s->bl31_entry, 0);
+    h.ep[0].args[3] = cpu_to_le64(base + offsetof(TfaBl2Handoff, dram));
+
+    h.node[1].image_id = cpu_to_le32(TFA_BL33_IMAGE_ID);
+    h.node[1].ep_info = cpu_to_le64(base + offsetof(TfaBl2Handoff, ep[1]));
+    arm_dtb_set_ep(&h.ep[1], TFA_EP_NON_SECURE,
+                   arm_dtb_load_bl33(s, machine->kernel_filename),
+                   TFA_SPSR_EL2H);
+
+    for (unsigned int i = 0; i < s->num_banks && i < TFA_NUM_DRAM_REGIONS &&
+                             s->ram_alias[i].size; i++) {
+        h.dram.region[i].addr = cpu_to_le64(s->banks[i].base);
+        h.dram.region[i].size = cpu_to_le64(s->banks[i].size);
+        h.dram.num_regions = cpu_to_le64(i + 1);
+        total += s->banks[i].size;
+    }
+    h.dram.total_size = cpu_to_le64(total);
+
+    rom_add_blob_fixed("bl2-handoff", &h, sizeof(h), base);
+}
+
+/* BL31 starts on the boot core with the hand-off in x0 */
+static void arm_dtb_reset_boot_core(void *opaque)
+{
+    ArmDtbMachineState *s = opaque;
+    CPUState *cs = first_cpu;
+
+    cpu_reset(cs);
+    cpu_set_pc(cs, s->bl31_entry);
+    ARM_CPU(cs)->env.xregs[0] = s->bl_params;
+}
+
 /* The QorIQ blocks of the Layerscape SoCs act on the Cortex-A cores */
 static void arm_dtb_set_timer_freq(Object *obj, uint64_t hz)
 {
@@ -469,6 +660,35 @@ static void arm_dtb_release_core(Object *obj, CPUState *cs, uint32_t pir)
     arm_set_cpu_on(arm_cpu_mp_affinity(cpu), entry, 0, 3, true);
 }
 
+/*
+ * The on-chip RAM of a SoC, which device trees don't describe, as it is
+ * the firmware's.  TF-A keeps the state of the cores there, for example.
+ */
+typedef struct ArmDtbOcram {
+    const char *compatible;
+    hwaddr base;
+    uint64_t size;
+} ArmDtbOcram;
+
+static const ArmDtbOcram arm_dtb_ocrams[] = {
+    { "fsl,ls1043a", 0x10000000, 128 * KiB },
+};
+
+static void arm_dtb_map_ocram(ArmDtbMachineState *s)
+{
+    for (int i = 0; i < ARRAY_SIZE(arm_dtb_ocrams); i++) {
+        const ArmDtbOcram *o = &arm_dtb_ocrams[i];
+
+        if (fdt_node_check_compatible(s->fdt, 0, o->compatible) == 0) {
+            memory_region_init_ram(&s->ocram, NULL, "ocram", o->size,
+                                   &error_fatal);
+            memory_region_add_subregion(get_system_memory(), o->base,
+                                        &s->ocram);
+            return;
+        }
+    }
+}
+
 static void arm_dtb_init(MachineState *machine)
 {
     ArmDtbMachineState *s = ARM_DTB_MACHINE(machine);
@@ -484,6 +704,14 @@ static void arm_dtb_init(MachineState *machine)
 
     arm_dtb_find_banks(s, s->fdt);
     arm_dtb_map_ram(s, machine);
+    arm_dtb_map_ocram(s);
+    if (machine->firmware) {
+        arm_dtb_load_firmware(s, machine);
+    } else if (!machine->kernel_filename) {
+        error_report("The %s machine boots a kernel (-kernel) or TF-A "
+                     "(-bios)", MACHINE_GET_CLASS(machine)->name);
+        exit(1);
+    }
 
     /*
      * The devices are mapped into the system address space, which a
@@ -497,6 +725,11 @@ static void arm_dtb_init(MachineState *machine)
     sysbus_init_mmio(root, get_system_memory());
     sysbus_realize_and_unref(root, &error_fatal);
     machine_fdt_populate(root, s->fdt, arm_dtb_populated, machine);
+
+    if (machine->firmware) {
+        qemu_register_reset(arm_dtb_reset_boot_core, s);
+        return;
+    }
 
     s->binfo.ram_size = s->banks[0].size;
     s->binfo.loader_start = s->banks[0].base;
@@ -541,6 +774,8 @@ static void gic400_handle_device_tree_node_pre(DeviceState *dev, int node,
     qdev_prop_set_uint32(dev, "num-irq", GIC400_NUM_IRQ);
     qdev_prop_set_uint32(dev, "revision", 2);
     qdev_prop_set_bit(dev, "has-virtualization-extensions", true);
+    /* The secure firmware needs the security extensions */
+    qdev_prop_set_bit(dev, "has-security-extensions", !!machine->firmware);
 }
 
 /* The PPIs of the first core follow the SPIs */
