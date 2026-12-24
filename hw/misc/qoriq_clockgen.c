@@ -34,6 +34,8 @@ struct QorIQClockgenState {
     MemoryRegion mmio;
 
     uint32_t sysclk;
+    /* Divider of the counter of Arm cores from the system clock, or 0 */
+    uint32_t timer_sysclk_divider;
     uint32_t cc_pll_ratio[2];
     uint32_t platform_pll_ratio;
     uint32_t ddr_pll_ratio;
@@ -100,17 +102,22 @@ static void qoriq_clockgen_init(Object *obj)
 }
 
 /*
- * The cores' timebase runs at a sixteenth of the platform clock, which is
- * what firmware and operating systems derive from the clock configuration.
- * Let the emulated timebase tick at that rate, so that their delays and
- * clocks are right.
+ * The timebase of e500 cores runs at a sixteenth of the platform clock,
+ * while the counter of the Arm cores of the Layerscape SoCs runs at a
+ * fraction of the system clock.  That is what firmware and operating
+ * systems derive from the clock configuration, so let the emulated
+ * counters tick at that rate, so that their delays and clocks are right.
  */
 static void qoriq_clockgen_realize(DeviceState *dev, Error **errp)
 {
     QorIQClockgenState *s = QORIQ_CLOCKGEN(dev);
 
-    qoriq_platform_set_timer_freq((uint64_t)s->sysclk *
-                                  s->platform_pll_ratio / 16);
+    if (s->timer_sysclk_divider) {
+        qoriq_platform_set_timer_freq(s->sysclk / s->timer_sysclk_divider);
+    } else {
+        qoriq_platform_set_timer_freq((uint64_t)s->sysclk *
+                                      s->platform_pll_ratio / 16);
+    }
 }
 
 static void qoriq_clockgen_reset_hold(Object *obj, ResetType type)
@@ -159,6 +166,22 @@ static void t2080_clockgen_init(Object *obj)
     s->ddr_pll_ratio = 14;
 }
 
+/*
+ * The clocks of the LS1043ARDB, as its reset configuration word sets them:
+ * a 100 MHz system clock, a 400 MHz platform, 1.6 GHz cores and 1600 MT/s
+ * DDR
+ */
+static void ls1043a_clockgen_init(Object *obj)
+{
+    QorIQClockgenState *s = QORIQ_CLOCKGEN(obj);
+
+    s->timer_sysclk_divider = 4;
+    s->cc_pll_ratio[0] = 16;
+    s->cc_pll_ratio[1] = 10;
+    s->platform_pll_ratio = 4;
+    s->ddr_pll_ratio = 16;
+}
+
 static const TypeInfo types[] = {
     {
         .name          = TYPE_QORIQ_CLOCKGEN,
@@ -175,6 +198,11 @@ static const TypeInfo types[] = {
         .name          = "fsl,t2080-clockgen",
         .parent        = TYPE_QORIQ_CLOCKGEN,
         .instance_init = t2080_clockgen_init,
+    },
+    {
+        .name          = "fsl,ls1043a-clockgen",
+        .parent        = TYPE_QORIQ_CLOCKGEN,
+        .instance_init = ls1043a_clockgen_init,
     },
 };
 

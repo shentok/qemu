@@ -25,6 +25,7 @@ Supported devices
 For the NXP Layerscape SoCs:
 
 * Device configuration (``fsl,ls1043a-dcfg``)
+* Clocking (``fsl,ls1043a-clockgen``)
 * eSDHC SD controller (``fsl,esdhc``)
 * GPIO controllers (``fsl,qoriq-gpio``)
 * I2C controllers (``fsl,vf610-i2c``), with the EEPROMs and the RTC on
@@ -38,3 +39,27 @@ Options
 The number of cores comes from the device tree, unless ``-smp`` gives it.
 The RAM fills the memory windows of the device tree in turn; ``-m``
 defaults to 2 GiB.
+
+Booting Linux on the LS1043ARDB
+-------------------------------
+
+Linux builds the device tree of the board with its kernel:
+
+.. code-block:: bash
+
+  $ make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+  $ make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image \
+         freescale/fsl-ls1043a-rdb.dtb
+
+.. code-block:: bash
+
+  $ qemu-system-aarch64 -M arm-dtb -nographic \
+      -dtb fsl-ls1043a-rdb.dtb -kernel Image -initrd rootfs.cpio.gz \
+      -append "console=ttyS0,115200"
+
+A flash image goes into the SPI flash, which the ``flash@0`` node of the
+DSPI describes, with ``-blockdev driver=file,filename=spi.img,node-name=spi
+-object id=flash.0,drive=spi``.
+
+An SD card goes into the eSDHC with
+``-drive id=sd,if=none,file=sd.img,format=raw -device sd-card,drive=sd``.
