@@ -33,6 +33,7 @@ struct QorIQClockgenState {
 
     MemoryRegion mmio;
 
+    uint32_t sysclk;
     uint32_t cc_pll_ratio[2];
     uint32_t platform_pll_ratio;
     uint32_t ddr_pll_ratio;
@@ -104,13 +105,11 @@ static void qoriq_clockgen_init(Object *obj)
  * Let the emulated timebase tick at that rate, so that their delays and
  * clocks are right.
  */
-#define CLOCKGEN_SYSCLK_HZ  (100 * 1000 * 1000)
-
 static void qoriq_clockgen_realize(DeviceState *dev, Error **errp)
 {
     QorIQClockgenState *s = QORIQ_CLOCKGEN(dev);
 
-    qoriq_platform_set_timer_freq((uint64_t)CLOCKGEN_SYSCLK_HZ *
+    qoriq_platform_set_timer_freq((uint64_t)s->sysclk *
                                   s->platform_pll_ratio / 16);
 }
 
@@ -121,8 +120,10 @@ static void qoriq_clockgen_reset_hold(Object *obj, ResetType type)
     memset(s->regs, 0, sizeof(s->regs));
 }
 
-/* Multiples of the 100 MHz system clock of the T1040D4RDB */
+/* The clocks of the T1040D4RDB: multiples of its 100 MHz system clock */
 static const Property qoriq_clockgen_properties[] = {
+    DEFINE_PROP_UINT32("sysclk", QorIQClockgenState, sysclk,
+                       100 * 1000 * 1000),
     DEFINE_PROP_UINT32("cc-pll1-ratio", QorIQClockgenState, cc_pll_ratio[0],
                        14),
     DEFINE_PROP_UINT32("cc-pll2-ratio", QorIQClockgenState, cc_pll_ratio[1],
@@ -143,6 +144,21 @@ static void qoriq_clockgen_class_init(ObjectClass *klass, const void *data)
     device_class_set_props(dc, qoriq_clockgen_properties);
 }
 
+/*
+ * The clocks of the T2080RDB, as its U-Boot assumes them: a 66.66 MHz
+ * system clock, a 600 MHz platform, 1.8 GHz cores and 933 MHz DDR
+ */
+static void t2080_clockgen_init(Object *obj)
+{
+    QorIQClockgenState *s = QORIQ_CLOCKGEN(obj);
+
+    s->sysclk = 66660000;
+    s->cc_pll_ratio[0] = 27;
+    s->cc_pll_ratio[1] = 24;
+    s->platform_pll_ratio = 9;
+    s->ddr_pll_ratio = 14;
+}
+
 static const TypeInfo types[] = {
     {
         .name          = TYPE_QORIQ_CLOCKGEN,
@@ -154,6 +170,11 @@ static const TypeInfo types[] = {
     {
         .name          = "fsl,t1040-clockgen",
         .parent        = TYPE_QORIQ_CLOCKGEN,
+    },
+    {
+        .name          = "fsl,t2080-clockgen",
+        .parent        = TYPE_QORIQ_CLOCKGEN,
+        .instance_init = t2080_clockgen_init,
     },
 };
 
