@@ -24,11 +24,13 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/intc/arm_gic.h"
+#include "hw/misc/qoriq.h"
 #include "system/device_tree.h"
 #include "system/address-spaces.h"
 #include "system/system.h"
 #include "target/arm/cpu.h"
 #include "target/arm/cpu-qom.h"
+#include "target/arm/arm-powerctl.h"
 
 #define TYPE_ARM_DTB_MACHINE MACHINE_TYPE_NAME("arm-dtb")
 OBJECT_DECLARE_SIMPLE_TYPE(ArmDtbMachineState, ARM_DTB_MACHINE)
@@ -50,6 +52,8 @@ struct ArmDtbMachineState {
     unsigned int num_banks;
     MemoryRegion ram_alias[ARM_DTB_MAX_BANKS];
     struct arm_boot_info binfo;
+    /* The rate of the counter of the cores, 0 for the default */
+    uint64_t timer_freq;
 };
 
 /* The device tree */
@@ -132,6 +136,7 @@ static const char *arm_dtb_cpu_type(const void *fdt, int node)
 
 static void arm_dtb_create_cpus(MachineState *machine, const void *fdt)
 {
+    ArmDtbMachineState *s = ARM_DTB_MACHINE(machine);
     int cpus = fdt_path_offset(fdt, "/cpus");
     unsigned int n = 0;
     int node;
@@ -172,6 +177,10 @@ static void arm_dtb_create_cpus(MachineState *machine, const void *fdt)
 
         cpu = object_new(type);
         object_property_set_int(cpu, "mp-affinity", affinity, &error_abort);
+        if (s->timer_freq) {
+            object_property_set_uint(cpu, "cntfrq", s->timer_freq,
+                                     &error_abort);
+        }
         /*
          * QEMU plays the secure firmware for a directly booted kernel,
          * which it enters at EL2.
@@ -323,9 +332,52 @@ static void *arm_dtb_get_dtb(const struct arm_boot_info *info, int *size)
     return g_memdup2(s->fdt, s->fdt_size);
 }
 
-/* The timers of the cores, which the "arm,armv8-timer" node wires */
+/*
+ * The outputs of the GIC go to the cores rather than to an interrupt
+ * controller: the IRQ, FIQ, virtual IRQ and virtual FIQ of each core, in
+ * blocks of one line per core.  The maintenance interrupt of each core,
+ * which "interrupts" describes, goes back to the GIC as a PPI of the core.
+ */
+static void arm_dtb_wire_gic(DeviceState *gic, int node,
+                             QDevFdtContext *context)
+{
+    static const int lines[] = { ARM_CPU_IRQ, ARM_CPU_FIQ, ARM_CPU_VIRQ,
+                                 ARM_CPU_VFIQ };
+    SysBusDevice *sbd = SYS_BUS_DEVICE(gic);
+    const fdt32_t *interrupts;
+    uint32_t num_cpu = object_property_get_uint(OBJECT(gic), "num-cpu",
+                                                &error_abort);
+    uint32_t num_irq = object_property_get_uint(OBJECT(gic), "num-irq",
+                                                &error_abort);
+    int len;
+    CPUState *cs;
 
-static void arm_dtb_wire_timers(QDevFdtContext *context, void *opaque)
+    interrupts = fdt_getprop(context->fdt, node, "interrupts", &len);
+
+    CPU_FOREACH(cs) {
+        int n = cs->cpu_index;
+
+        if (n >= num_cpu) {
+            break;
+        }
+        for (int i = 0; i < ARRAY_SIZE(lines); i++) {
+            sysbus_connect_irq(sbd, i * num_cpu + n,
+                               qdev_get_gpio_in(DEVICE(cs), lines[i]));
+        }
+        if (interrupts && len >= 3 * sizeof(fdt32_t) &&
+            fdt32_to_cpu(interrupts[0]) == 1) {
+            uint32_t ppi = fdt32_to_cpu(interrupts[1]);
+
+            sysbus_connect_irq(sbd, 4 * num_cpu + n,
+                               qdev_get_gpio_in(gic, num_irq - GIC_INTERNAL +
+                                                n * GIC_INTERNAL +
+                                                GIC_NR_SGIS + ppi));
+        }
+    }
+}
+
+/* The timers of the cores, which the "arm,armv8-timer" node wires */
+static void arm_dtb_wire_timers(QDevFdtContext *context)
 {
     /* Secure EL1, non-secure EL1, virtual and hypervisor timer */
     static const int timers[] = { GTIMER_SEC, GTIMER_PHYS, GTIMER_VIRT,
@@ -372,6 +424,51 @@ static void arm_dtb_wire_timers(QDevFdtContext *context, void *opaque)
     }
 }
 
+/*
+ * The cores come once the devices exist, as the clocking of the SoC sets
+ * the rate of their counter, which is fixed when they are created.  Then
+ * they get their interrupts.
+ */
+static void arm_dtb_populated(QDevFdtContext *context, void *opaque)
+{
+    MachineState *machine = opaque;
+    GHashTableIter it;
+    gpointer key, value;
+
+    arm_dtb_create_cpus(machine, context->fdt);
+
+    g_hash_table_iter_init(&it, context->device_map);
+    while (g_hash_table_iter_next(&it, &key, &value)) {
+        if (object_dynamic_cast(value, TYPE_ARM_GIC)) {
+            arm_dtb_wire_gic(value, GPOINTER_TO_INT(key), context);
+        }
+    }
+    arm_dtb_wire_timers(context);
+}
+
+/* The QorIQ blocks of the Layerscape SoCs act on the Cortex-A cores */
+static void arm_dtb_set_timer_freq(Object *obj, uint64_t hz)
+{
+    ARM_DTB_MACHINE(obj)->timer_freq = hz;
+}
+
+/*
+ * A released core starts at EL3 where the boot location pointer of the
+ * SCFG points to, or at its reset vector without an SCFG.
+ */
+static void arm_dtb_release_core(Object *obj, CPUState *cs, uint32_t pir)
+{
+    Object *scfg = object_resolve_type_unambiguous("layerscape-scfg", NULL);
+    ARMCPU *cpu = ARM_CPU(cs);
+    uint64_t entry;
+
+    entry = scfg ? object_property_get_uint(scfg, "boot-location",
+                                            &error_abort)
+                 : object_property_get_uint(OBJECT(cs), "rvbar",
+                                            &error_abort);
+    arm_set_cpu_on(arm_cpu_mp_affinity(cpu), entry, 0, 3, true);
+}
+
 static void arm_dtb_init(MachineState *machine)
 {
     ArmDtbMachineState *s = ARM_DTB_MACHINE(machine);
@@ -385,7 +482,6 @@ static void arm_dtb_init(MachineState *machine)
         exit(1);
     }
 
-    arm_dtb_create_cpus(machine, s->fdt);
     arm_dtb_find_banks(s, s->fdt);
     arm_dtb_map_ram(s, machine);
 
@@ -400,7 +496,7 @@ static void arm_dtb_init(MachineState *machine)
     qdev_prop_set_uint32(dev, "mmio_size", 0);
     sysbus_init_mmio(root, get_system_memory());
     sysbus_realize_and_unref(root, &error_fatal);
-    machine_fdt_populate(root, s->fdt, arm_dtb_wire_timers, machine);
+    machine_fdt_populate(root, s->fdt, arm_dtb_populated, machine);
 
     s->binfo.ram_size = s->banks[0].size;
     s->binfo.loader_start = s->banks[0].base;
@@ -413,6 +509,7 @@ static void arm_dtb_init(MachineState *machine)
 static void arm_dtb_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+    QorIQPlatformClass *qpc = QORIQ_PLATFORM_CLASS(oc);
 
     mc->desc = "Arm machine populated from a device tree (-dtb)";
     mc->init = arm_dtb_init;
@@ -422,6 +519,8 @@ static void arm_dtb_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_id = "ram";
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a53");
     mc->minimum_page_bits = 12;
+    qpc->set_timer_freq = arm_dtb_set_timer_freq;
+    qpc->release_core = arm_dtb_release_core;
 }
 
 /*
@@ -466,48 +565,13 @@ static int gic400_get_interrupt_input(DeviceState *dev, const uint32_t *spec,
 }
 
 /*
- * The outputs of the GIC go to the cores rather than to an interrupt
- * controller: the IRQ, FIQ, virtual IRQ and virtual FIQ of each core, in
- * blocks of one line per core.  The maintenance interrupt of each core,
- * which "interrupts" describes, goes back to the GIC as a PPI of the core.
+ * The outputs of the GIC go to the cores, which the machine wires once it
+ * created them (see arm_dtb_wire_gic()), rather than to the interrupt
+ * controller its "interrupts" names.
  */
 static bool gic400_wire_interrupts(DeviceState *dev, int node,
                                    QDevFdtContext *context)
 {
-    static const int lines[] = { ARM_CPU_IRQ, ARM_CPU_FIQ, ARM_CPU_VIRQ,
-                                 ARM_CPU_VFIQ };
-    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
-    const fdt32_t *interrupts;
-    uint32_t num_cpu = object_property_get_uint(OBJECT(dev), "num-cpu",
-                                                &error_abort);
-    uint32_t num_irq = object_property_get_uint(OBJECT(dev), "num-irq",
-                                                &error_abort);
-    int len;
-    CPUState *cs;
-
-    interrupts = fdt_getprop(context->fdt, node, "interrupts", &len);
-
-    CPU_FOREACH(cs) {
-        int n = cs->cpu_index;
-
-        if (n >= num_cpu) {
-            break;
-        }
-        for (int i = 0; i < ARRAY_SIZE(lines); i++) {
-            sysbus_connect_irq(sbd, i * num_cpu + n,
-                               qdev_get_gpio_in(DEVICE(cs), lines[i]));
-        }
-        if (interrupts && len >= 3 * sizeof(fdt32_t) &&
-            fdt32_to_cpu(interrupts[0]) == GIC_SPEC_PPI) {
-            uint32_t ppi = fdt32_to_cpu(interrupts[1]);
-
-            sysbus_connect_irq(sbd, 4 * num_cpu + n,
-                               qdev_get_gpio_in(dev, num_irq - GIC_INTERNAL +
-                                                n * GIC_INTERNAL +
-                                                GIC_NR_SGIS + ppi));
-        }
-    }
-
     return true;
 }
 
@@ -526,6 +590,10 @@ static const TypeInfo arm_dtb_types[] = {
         .parent        = TYPE_MACHINE,
         .instance_size = sizeof(ArmDtbMachineState),
         .class_init    = arm_dtb_machine_class_init,
+        .interfaces    = (const InterfaceInfo[]) {
+            { TYPE_QORIQ_PLATFORM },
+            { }
+        },
     },
     {
         .name          = "arm,gic-400",

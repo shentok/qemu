@@ -410,13 +410,13 @@ config ARM_DTB
     imply GPIO_MPC8XXX
     imply IMX_I2C
     imply LAYERSCAPE_SCFG
-    imply FSL_GUTS
     imply SDHCI
     imply SERIAL_MM
     imply SSI_M25P80
     select ARM_GIC
     select DEVICE_TREE
     select PLATFORM_BUS
+    select FSL_GUTS
 
 config XLNX_ZYNQMP_ARM
     bool
