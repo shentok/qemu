@@ -516,12 +516,24 @@ static void qdev_fdt_connect_irq(DeviceState *dev, int n, qemu_irq irq)
     }
 }
 
+int qdev_fdt_get_interrupt_input(DeviceState *pic, const uint32_t *spec,
+                                 int cells)
+{
+    DeviceDeviceTreeIfClass *dt = qdev_fdt_get_class(pic);
+
+    if (dt && dt->get_interrupt_input) {
+        return dt->get_interrupt_input(pic, spec, cells);
+    }
+    return cells >= 1 && spec[0] <= INT_MAX ? spec[0] : -1;
+}
+
 static void qdev_fdt_wire_device_interrupts(DeviceState *dev, int node,
                                             QDevFdtContext *context)
 {
     const void *fdt = context->fdt;
     DeviceDeviceTreeIfClass *dt = qdev_fdt_get_class(dev);
     const fdt32_t *interrupts;
+    g_autofree uint32_t *spec = NULL;
     DeviceState *pic;
     int irq_node, domain, cells, len;
 
@@ -544,13 +556,18 @@ static void qdev_fdt_wire_device_interrupts(DeviceState *dev, int node,
         return;
     }
 
+    spec = g_new(uint32_t, cells);
     len /= sizeof(fdt32_t);
     for (int i = 0; i + cells <= len; i += cells) {
-        uint32_t n = fdt32_to_cpu(interrupts[i]);
+        int n;
 
+        for (int j = 0; j < cells; j++) {
+            spec[j] = fdt32_to_cpu(interrupts[i + j]);
+        }
+        n = qdev_fdt_get_interrupt_input(pic, spec, cells);
         if (!qdev_fdt_has_gpio_in(pic, NULL, n)) {
             qemu_log_mask(LOG_GUEST_ERROR, "%s: no interrupt %" PRIu32 "\n",
-                          fdt_get_name(fdt, node, NULL), n);
+                          fdt_get_name(fdt, node, NULL), spec[0]);
             continue;
         }
         qdev_fdt_connect_irq(dev, i / cells, qdev_get_gpio_in(pic, n));

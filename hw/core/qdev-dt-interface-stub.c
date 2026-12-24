@@ -75,6 +75,12 @@ uint64_t qemu_fdt_get_range_size(const void *fdt, int node, int i)
     g_assert_not_reached();
 }
 
+int qdev_fdt_get_interrupt_input(DeviceState *pic, const uint32_t *spec,
+                                 int cells)
+{
+    g_assert_not_reached();
+}
+
 static const TypeInfo types[] = {
     {
         .name       = TYPE_DEVICE_DT_IF,

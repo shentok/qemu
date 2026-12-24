@@ -28,6 +28,9 @@ typedef void (*DeviceHandleDeviceTreeNode)(DeviceState *dev, int node,
                                            QDevFdtContext *context);
 typedef bool (*DeviceWireDeviceTreeInterrupts)(DeviceState *dev, int node,
                                                QDevFdtContext *context);
+typedef int (*DeviceGetDeviceTreeInterruptInput)(DeviceState *dev,
+                                                 const uint32_t *spec,
+                                                 int cells);
 
 /**
  * DeviceDeviceTreeIfClass:
@@ -40,6 +43,10 @@ typedef bool (*DeviceWireDeviceTreeInterrupts)(DeviceState *dev, int node,
  * whose interrupts the "interrupts" property does not describe, e.g. PCI
  * hosts with an "interrupt-map".  Returns whether it wired them, which
  * skips the generic wiring.
+ * @get_interrupt_input: for interrupt controllers whose interrupt specifiers
+ * are more than the number of an input, e.g. the Arm GIC.  Returns the GPIO
+ * input that the specifier @spec of @cells cells denotes, or a negative
+ * value.  Without it, the first cell of a specifier numbers the input.
  *
  * Optional interface for devices that need more than the generic handling
  * of a device tree node.
@@ -50,6 +57,7 @@ struct DeviceDeviceTreeIfClass {
     DeviceHandleDeviceTreeNode handle_device_tree_node_pre;
     DeviceHandleDeviceTreeNode handle_device_tree_node_post;
     DeviceWireDeviceTreeInterrupts wire_interrupts;
+    DeviceGetDeviceTreeInterruptInput get_interrupt_input;
 };
 
 void qdev_handle_device_tree_node_pre(DeviceState *dev, int node,
@@ -118,6 +126,14 @@ void machine_fdt_populate(SysBusDevice *sbd, const void *fdt,
  * qdev_fdt_find_device: The device created for a node, or %NULL.
  */
 DeviceState *qdev_fdt_find_device(QDevFdtContext *context, int node);
+
+/**
+ * qdev_fdt_get_interrupt_input: The GPIO input of the interrupt controller
+ * @pic that the interrupt specifier @spec of @cells cells denotes, or a
+ * negative value.
+ */
+int qdev_fdt_get_interrupt_input(DeviceState *pic, const uint32_t *spec,
+                                 int cells);
 
 /**
  * qdev_fdt_get_cells: The value of a "#...-cells" property of @node, or 0.
