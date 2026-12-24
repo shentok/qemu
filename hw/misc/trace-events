@@ -502,3 +502,7 @@ qoriq_pbl_done(int commands) "%d commands"
 # qoriq_clockgen.c
 qoriq_clockgen_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 qoriq_clockgen_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+
+# layerscape_scfg.c
+layerscape_scfg_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
+layerscape_scfg_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64

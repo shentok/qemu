@@ -229,6 +229,9 @@ config FSL_LBC
 config FSL_GUTS
     bool
 
+config LAYERSCAPE_SCFG
+    bool
+
 config LED
     bool
 

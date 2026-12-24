@@ -25,6 +25,7 @@ Supported devices
 For the NXP Layerscape SoCs:
 
 * Device configuration (``fsl,ls1043a-dcfg``)
+* Supplemental configuration (``fsl,ls1043a-scfg``)
 * Clocking (``fsl,ls1043a-clockgen``)
 * eSDHC SD controller (``fsl,esdhc``)
 * GPIO controllers (``fsl,qoriq-gpio``)

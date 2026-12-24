@@ -192,3 +192,4 @@ system_ss.add(when: 'CONFIG_FSL_GUTS', if_true: files(
   'qoriq_pbl.c',
   'qoriq_platform.c',
 ))
+system_ss.add(when: 'CONFIG_LAYERSCAPE_SCFG', if_true: files('layerscape_scfg.c'))
