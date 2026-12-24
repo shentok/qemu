@@ -147,6 +147,9 @@ struct GutsClass {
     uint32_t soc_svr;
     /* Divider of the time base from the platform clock; 0 to keep it */
     uint32_t tb_divider;
+    /* QorIQ chassis 2: cores that share a cluster, reset configuration */
+    unsigned int cores_per_cluster;
+    const uint32_t *rcw;
 };
 
 static uint32_t guts_svr(GutsState *s)
@@ -426,9 +429,12 @@ static void mpc8544_guts_soc_class_init(ObjectClass *klass, const void *data)
 
 /* QorIQ chassis 2 */
 
-static uint32_t dcfg_topology(hwaddr addr)
+static uint32_t dcfg_topology(GutsState *s, hwaddr addr)
 {
     unsigned int ncores = MACHINE(qdev_get_machine())->smp.cpus;
+    unsigned int per_cluster = FSL_GUTS_GET_CLASS(s)->cores_per_cluster;
+    unsigned int nclusters = DIV_ROUND_UP(ncores, per_cluster);
+    uint32_t value;
     unsigned int n;
 
     if (addr < DCFG_ADDR_TP_CLUSTER0) {
@@ -437,20 +443,31 @@ static uint32_t dcfg_topology(hwaddr addr)
         return n < ncores ? TP_ITYP_AV_PPC : 0;
     }
 
-    /* Each core is a cluster of its own; only the lower word is used */
+    /*
+     * The cores fill the clusters in turn, each cluster listing its
+     * initiators from the least significant byte on; only the lower word
+     * is used.
+     */
     if ((addr - DCFG_ADDR_TP_CLUSTER0) % 8 != 4) {
         return 0;
     }
     n = (addr - DCFG_ADDR_TP_CLUSTER0) / 8;
-    if (n >= ncores) {
+    if (n >= nclusters) {
         return 0;
     }
-    return (n == ncores - 1 ? TP_CLUSTER_EOC : 0) |
-           TP_INIT_NONE << 24 | TP_INIT_NONE << 16 | TP_INIT_NONE << 8 | n;
+    value = n == nclusters - 1 ? TP_CLUSTER_EOC : 0;
+    for (unsigned int i = 0; i < 4; i++) {
+        unsigned int core = n * per_cluster + i;
+
+        value |= (i < per_cluster && core < ncores ? core : TP_INIT_NONE)
+                 << (i * 8);
+    }
+    return value;
 }
 
 static void dcfg_write_brr(GutsState *s, uint32_t value)
 {
+    unsigned int per_cluster = FSL_GUTS_GET_CLASS(s)->cores_per_cluster;
     uint32_t released = value & ~s->regs[DCFG_ADDR_BRRL / 4];
     CPUState *cs;
 
@@ -459,13 +476,16 @@ static void dcfg_write_brr(GutsState *s, uint32_t value)
     CPU_FOREACH(cs) {
         if (cs->cpu_index && cs->cpu_index < 32 &&
             (released & BIT(cs->cpu_index))) {
+            unsigned int cluster = cs->cpu_index / per_cluster;
+            unsigned int core = cs->cpu_index % per_cluster;
+
             /*
-             * The power-on PIR encodes the topology, which firmware decodes
-             * and then renumbers: each core is a cluster of its own (see
-             * dcfg_topology()), and clusters count in steps of 0x20.
+             * The power-on PIR encodes the topology (see dcfg_topology()),
+             * which firmware decodes and then renumbers: clusters count in
+             * steps of 0x20, the cores within a cluster in steps of 0x08.
              */
             trace_fsl_guts_release_core(cs->cpu_index);
-            qoriq_platform_release_core(cs, cs->cpu_index << 5);
+            qoriq_platform_release_core(cs, cluster << 5 | core << 3);
         }
     }
 }
@@ -474,7 +494,7 @@ static uint32_t dcfg_read(GutsState *s, hwaddr addr)
 {
     switch (addr) {
     case DCFG_ADDR_TP_ITYP0 ... DCFG_TP_END - 1:
-        return dcfg_topology(addr);
+        return dcfg_topology(s, addr);
     default:
         return s->regs[addr / 4];
     }
@@ -503,37 +523,65 @@ static void dcfg_reset(GutsState *s)
     s->regs[DCFG_ADDR_BRRL / 4] = 1;
 }
 
+/* The SoC of a chassis 2 flavour, and the reset configuration of its board */
+typedef struct DcfgSoc {
+    uint32_t svr;
+    unsigned int cores_per_cluster;
+    uint32_t rcw[GUTS_NUM_RCWSR];
+} DcfgSoc;
+
+/* T1040 revision 1.1 on the T1040D4RDB (SerDes protocol 0x66) */
+static const DcfgSoc t1040_dcfg = {
+    .svr = 0x85200011,
+    .cores_per_cluster = 1,
+    .rcw = {
+        0x0c18000e, 0x0e000000, 0x00000000, 0x00000000,
+        0x66000002, 0x40000002, 0x6c027000, 0x01000000,
+        0x00000000, 0x00000000, 0x00000000, 0x00030810,
+        0x00000000, 0x0342580f, 0x00000000, 0x00000000,
+    },
+};
+
 static const Property dcfg_properties[] = {
     DEFINE_PROP_UINT32("svr", GutsState, svr, 0),
-    /* Reset configuration word of the T1040D4RDB (SerDes protocol 0x66) */
-    DEFINE_PROP_UINT32("rcwsr1", GutsState, rcwsr[0], 0x0c18000e),
-    DEFINE_PROP_UINT32("rcwsr2", GutsState, rcwsr[1], 0x0e000000),
-    DEFINE_PROP_UINT32("rcwsr3", GutsState, rcwsr[2], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr4", GutsState, rcwsr[3], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr5", GutsState, rcwsr[4], 0x66000002),
-    DEFINE_PROP_UINT32("rcwsr6", GutsState, rcwsr[5], 0x40000002),
-    DEFINE_PROP_UINT32("rcwsr7", GutsState, rcwsr[6], 0x6c027000),
-    DEFINE_PROP_UINT32("rcwsr8", GutsState, rcwsr[7], 0x01000000),
-    DEFINE_PROP_UINT32("rcwsr9", GutsState, rcwsr[8], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr10", GutsState, rcwsr[9], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr11", GutsState, rcwsr[10], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr12", GutsState, rcwsr[11], 0x00030810),
-    DEFINE_PROP_UINT32("rcwsr13", GutsState, rcwsr[12], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr14", GutsState, rcwsr[13], 0x0342580f),
-    DEFINE_PROP_UINT32("rcwsr15", GutsState, rcwsr[14], 0x00000000),
-    DEFINE_PROP_UINT32("rcwsr16", GutsState, rcwsr[15], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr1", GutsState, rcwsr[0], 0),
+    DEFINE_PROP_UINT32("rcwsr2", GutsState, rcwsr[1], 0),
+    DEFINE_PROP_UINT32("rcwsr3", GutsState, rcwsr[2], 0),
+    DEFINE_PROP_UINT32("rcwsr4", GutsState, rcwsr[3], 0),
+    DEFINE_PROP_UINT32("rcwsr5", GutsState, rcwsr[4], 0),
+    DEFINE_PROP_UINT32("rcwsr6", GutsState, rcwsr[5], 0),
+    DEFINE_PROP_UINT32("rcwsr7", GutsState, rcwsr[6], 0),
+    DEFINE_PROP_UINT32("rcwsr8", GutsState, rcwsr[7], 0),
+    DEFINE_PROP_UINT32("rcwsr9", GutsState, rcwsr[8], 0),
+    DEFINE_PROP_UINT32("rcwsr10", GutsState, rcwsr[9], 0),
+    DEFINE_PROP_UINT32("rcwsr11", GutsState, rcwsr[10], 0),
+    DEFINE_PROP_UINT32("rcwsr12", GutsState, rcwsr[11], 0),
+    DEFINE_PROP_UINT32("rcwsr13", GutsState, rcwsr[12], 0),
+    DEFINE_PROP_UINT32("rcwsr14", GutsState, rcwsr[13], 0),
+    DEFINE_PROP_UINT32("rcwsr15", GutsState, rcwsr[14], 0),
+    DEFINE_PROP_UINT32("rcwsr16", GutsState, rcwsr[15], 0),
 };
+
+/* The reset configuration of the board, unless properties override it */
+static void dcfg_init(Object *obj)
+{
+    GutsState *s = FSL_GUTS(obj);
+
+    memcpy(s->rcwsr, FSL_GUTS_GET_CLASS(obj)->rcw, sizeof(s->rcwsr));
+}
 
 static void dcfg_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     GutsClass *k = FSL_GUTS_CLASS(klass);
+    const DcfgSoc *soc = data;
 
     k->read = dcfg_read;
     k->write = dcfg_write;
     k->reset = dcfg_reset;
-    /* T1040 revision 1.1 */
-    k->soc_svr = 0x85200011;
+    k->soc_svr = soc->svr;
+    k->cores_per_cluster = soc->cores_per_cluster;
+    k->rcw = soc->rcw;
     device_class_set_props(dc, dcfg_properties);
 }
 
@@ -572,7 +620,9 @@ static const TypeInfo guts_types[] = {
     {
         .name          = "fsl,t1040-device-config",
         .parent        = TYPE_FSL_GUTS,
+        .instance_init = dcfg_init,
         .class_init    = dcfg_class_init,
+        .class_data    = &t1040_dcfg,
     },
 };
 
