@@ -8,6 +8,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/units.h"
 
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -274,9 +275,22 @@ const TypeInfo at24c_eeprom_type = {
     .class_init = at24c_eeprom_class_init,
 };
 
+/* The parts that device trees name, by their size */
+static void at24c256_init(Object *obj)
+{
+    AT24C_EE(obj)->rsize = 32 * KiB;
+}
+
+static const TypeInfo at24c256_type = {
+    .name = "atmel,24c256",
+    .parent = TYPE_AT24C_EE,
+    .instance_init = at24c256_init,
+};
+
 static void at24c_eeprom_register(void)
 {
     type_register_static(&at24c_eeprom_type);
+    type_register_static(&at24c256_type);
 }
 
 type_init(at24c_eeprom_register)
