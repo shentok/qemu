@@ -25,7 +25,10 @@
  * how firmware relocates it from its reset address.
  *
  * The PQ3 SoCs (e500v2) have the ECM flavour with a single CCSRBAR and a
- * boot page translation register (BPTR).
+ * boot page translation register (BPTR).  The QorIQ SoCs (e500mc and
+ * later) have the CoreNet flavour, which commits a 36 bit CCSR base
+ * address through CCSRAR and translates the boot page to RAM through its
+ * boot space translation registers.
  */
 
 #include "qemu/osdep.h"
@@ -47,6 +50,7 @@ OBJECT_DECLARE_TYPE(PPCE500LAWState, PPCE500LAWClass, E500_LAW)
 
 #define E500_LAW_SIZE           0x1000ULL
 #define E500_MPIC_REGS_OFFSET   0x40000ULL
+#define CORENET_NUM_LAWS        32
 
 struct PPCE500LAWState {
     SysBusDevice parent;
@@ -58,6 +62,15 @@ struct PPCE500LAWState {
 
     /* ECM */
     uint32_t bptr;
+
+    /* CoreNet */
+    uint32_t ccsrbarh_shadow;
+    uint32_t ccsrbarh;
+    uint32_t ccsrbarl;
+    uint32_t bstrh;
+    uint32_t bstrl;
+    uint32_t bstar;
+    uint32_t laws[CORENET_NUM_LAWS * 4];
 };
 
 struct PPCE500LAWClass {
@@ -193,6 +206,135 @@ static void ecm_law_reset(PPCE500LAWState *s)
     ecm_law_update_boot_page(s);
 }
 
+/* CoreNet flavour */
+
+REG32(CCSRBARH, 0x000)
+REG32(CCSRBARL, 0x004)
+REG32(CCSRAR, 0x008)
+    FIELD(CCSRAR, C, 31, 1)
+REG32(BSTRH, 0x020)
+REG32(BSTRL, 0x024)
+REG32(BSTAR, 0x028)
+    FIELD(BSTAR, EN, 31, 1)
+    FIELD(BSTAR, SIZE, 0, 6)
+#define A_LAW_FIRST         0xc00
+#define A_LAW_LAST          (A_LAW_FIRST + CORENET_NUM_LAWS * 0x10 - 1)
+
+static void corenet_law_move_ccsr(PPCE500LAWState *s, hwaddr base)
+{
+    s->ccsrbarh = base >> 32;
+    s->ccsrbarl = base;
+    e500_law_move_ccsr(s, base);
+}
+
+static void corenet_law_update_boot_page(PPCE500LAWState *s)
+{
+    e500_law_set_boot_page(s, deposit64(s->bstrl, 32, 32, s->bstrh),
+                           2ULL << FIELD_EX32(s->bstar, BSTAR, SIZE),
+                           FIELD_EX32(s->bstar, BSTAR, EN));
+}
+
+static uint64_t corenet_law_read(void *opaque, hwaddr addr, unsigned len)
+{
+    PPCE500LAWState *s = opaque;
+    uint32_t value = 0;
+
+    switch (addr) {
+    case A_CCSRBARH:
+        value = s->ccsrbarh;
+        break;
+    case A_CCSRBARL:
+        value = s->ccsrbarl;
+        break;
+    case A_CCSRAR:
+        break;
+    case A_BSTRH:
+        value = s->bstrh;
+        break;
+    case A_BSTRL:
+        value = s->bstrl;
+        break;
+    case A_BSTAR:
+        value = s->bstar;
+        break;
+    case A_LAW_FIRST ... A_LAW_LAST:
+        value = s->laws[(addr - A_LAW_FIRST) / 4];
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "%s: unimplemented [0x%" HWADDR_PRIx
+                      "] -> 0\n", __func__, addr);
+        break;
+    }
+
+    trace_ppce500_law_read(addr, value);
+
+    return value;
+}
+
+static void corenet_law_write(void *opaque, hwaddr addr, uint64_t value,
+                              unsigned len)
+{
+    PPCE500LAWState *s = opaque;
+
+    trace_ppce500_law_write(addr, value);
+
+    switch (addr) {
+    case A_CCSRBARH:
+        /* Takes effect together with CCSRBARL */
+        s->ccsrbarh_shadow = value;
+        break;
+    case A_CCSRBARL:
+        s->ccsrbarh = s->ccsrbarh_shadow;
+        s->ccsrbarl = value;
+        break;
+    case A_CCSRAR:
+        if (FIELD_EX32(value, CCSRAR, C)) {
+            corenet_law_move_ccsr(s, deposit64(s->ccsrbarl, 32, 32,
+                                               s->ccsrbarh));
+        }
+        break;
+    case A_BSTRH:
+        s->bstrh = value;
+        corenet_law_update_boot_page(s);
+        break;
+    case A_BSTRL:
+        s->bstrl = value;
+        corenet_law_update_boot_page(s);
+        break;
+    case A_BSTAR:
+        s->bstar = value;
+        corenet_law_update_boot_page(s);
+        break;
+    case A_LAW_FIRST ... A_LAW_LAST:
+        s->laws[(addr - A_LAW_FIRST) / 4] = value;
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "%s: unimplemented [0x%" HWADDR_PRIx
+                      "] <- 0x%" PRIx64 "\n", __func__, addr, value);
+        break;
+    }
+}
+
+static const MemoryRegionOps corenet_law_ops = {
+    .read = corenet_law_read,
+    .write = corenet_law_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static void corenet_law_reset(PPCE500LAWState *s)
+{
+    s->ccsrbarh_shadow = 0;
+    s->bstrh = 0;
+    s->bstrl = 0;
+    s->bstar = 0;
+    corenet_law_update_boot_page(s);
+    memset(s->laws, 0, sizeof(s->laws));
+    s->ccsrbarh = s->ccsrbar_reset >> 32;
+    s->ccsrbarl = s->ccsrbar_reset;
+}
+
 /* Common */
 
 static void e500_law_init(Object *obj)
@@ -251,6 +393,21 @@ static void ecm_law_class_init(ObjectClass *klass, const void *data)
     device_class_set_props(DEVICE_CLASS(klass), ecm_law_properties);
 }
 
+static const Property corenet_law_properties[] = {
+    DEFINE_PROP_UINT64("ccsrbar-reset", PPCE500LAWState, ccsrbar_reset,
+                       0xFE000000ULL),
+};
+
+static void corenet_law_class_init(ObjectClass *klass, const void *data)
+{
+    PPCE500LAWClass *k = E500_LAW_CLASS(klass);
+
+    k->ops = &corenet_law_ops;
+    k->name = "corenet-law";
+    k->reset = corenet_law_reset;
+    device_class_set_props(DEVICE_CLASS(klass), corenet_law_properties);
+}
+
 static const TypeInfo types[] = {
     {
         .name          = TYPE_E500_LAW,
@@ -265,6 +422,11 @@ static const TypeInfo types[] = {
         .name          = "fsl,ecm-law",
         .parent        = TYPE_E500_LAW,
         .class_init    = ecm_law_class_init,
+    },
+    {
+        .name          = "fsl,corenet-law",
+        .parent        = TYPE_E500_LAW,
+        .class_init    = corenet_law_class_init,
     },
 };
 
