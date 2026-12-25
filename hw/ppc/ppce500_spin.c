@@ -79,6 +79,14 @@ static void spin_kick(CPUState *cs, run_on_cpu_data data)
     ppcmas_tlb_t *tlb = booke206_get_tlbm(env, 1, 0, 1);
 
     cpu_synchronize_state(cs);
+    /*
+     * Like U-Boot, set the PIR the guest put into the entry, and report the
+     * PIR the CPU ends up with: PIR is read-only on e500v1 and e500v2.
+     */
+    if (!object_dynamic_cast(OBJECT(cs), "e500v1-family-" TYPE_POWERPC_CPU) &&
+        !object_dynamic_cast(OBJECT(cs), "e500v2-family-" TYPE_POWERPC_CPU)) {
+        env->spr[SPR_BOOKE_PIR] = ldl_p(&curspin->pir);
+    }
     stl_p(&curspin->pir, env->spr[SPR_BOOKE_PIR]);
     env->nip = ldq_p(&curspin->addr) & (map_size - 1);
     env->gpr[3] = ldq_p(&curspin->r3);
