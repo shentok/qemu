@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 #
-# Boot a Linux kernel on a e500 ppc64 machine and check the console
+# Boot a Linux kernel on a e500 ppc64 machine, directly and through
+# QEMU's U-Boot, and check the console
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
@@ -39,6 +40,26 @@ class E500Test(LinuxKernelTest):
         self.wait_for_console_pattern('buildroot login:')
         exec_command_and_wait_for_pattern(self, 'root', '#')
         exec_command_and_wait_for_pattern(self, 'poweroff', 'Power down')
+
+    def test_ppc64_e500_uboot_buildroot(self):
+        self.set_machine('ppce500')
+        self.cpu = 'e5500'
+
+        uimage_path = self.ASSET_BR2_E5500_UIMAGE.fetch()
+        rootfs_path = self.ASSET_BR2_E5500_ROOTFS.fetch()
+
+        # QEMU's U-Boot boots the kernel that -kernel loads behind it
+        self.vm.set_console()
+        self.vm.add_args('-bios', 'u-boot.e500', '-kernel', uimage_path,
+                         '-append', 'console=ttyS0 root=/dev/vda',
+                         '-drive', f'file={rootfs_path},if=virtio,format=raw',
+                         '-nic', 'none', '-snapshot')
+        self.vm.launch()
+
+        self.wait_for_console_pattern('Booting kernel from Legacy Image')
+        self.wait_for_console_pattern('Linux version')
+        self.wait_for_console_pattern('buildroot login:')
+        exec_command_and_wait_for_pattern(self, 'root', '#')
 
 if __name__ == '__main__':
     LinuxKernelTest.main()

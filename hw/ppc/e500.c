@@ -1122,9 +1122,15 @@ void ppce500_init(MachineState *machine)
      * Reserve space for dtb behind the kernel image because Linux has a bug
      * where it can only handle the dtb if it's within the first 64MB of where
      * <kernel> starts. dtb cannot not reach initrd_base because INITRD_LOAD_PAD
-     * ensures enough space between kernel and initrd.
+     * ensures enough space between kernel and initrd.  The kernel may
+     * follow the firmware that boots it.
      */
-    dt_base = (loadaddr + payload_size + DTC_LOAD_PAD) & ~DTC_PAD_MASK;
+    if (kernel_base != -1ULL) {
+        dt_base = kernel_base + kernel_size;
+    } else {
+        dt_base = loadaddr + payload_size;
+    }
+    dt_base = (dt_base + DTC_LOAD_PAD) & ~DTC_PAD_MASK;
     if (dt_base + DTB_MAX_SIZE > machine->ram_size) {
             error_report("not enough memory for device tree");
             exit(1);
