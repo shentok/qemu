@@ -18,6 +18,9 @@ given with ``-bios``, which runs the image given with ``-kernel`` as BL33,
 e.g. U-Boot.  QEMU then stands in for BL2: it loads both images and passes
 BL31 the parameters BL2 would, and BL31 starts at EL3 on the boot core.
 
+Without ``-kernel`` and ``-bios``, the SoC boots itself from its flash as
+the real one does.  QEMU then plays the pre-boot loader of the SoC.
+
 Supported devices
 -----------------
 
@@ -39,6 +42,9 @@ For the NXP Layerscape SoCs:
   them that QEMU models
 * DSPI SPI controller (``fsl,ls1021a-v1.0-dspi``) and the SPI flashes on
   it that QEMU models, e.g. ``n25q128a13``
+* Integrated flash controller (``fsl,ifc``) with the NOR flash
+  (``cfi-flash``) on chip select 0
+* DDR controller (``fsl,qoriq-memory-controller``)
 
 Options
 -------
@@ -102,3 +108,44 @@ booted from U-Boot, which passes the device tree on as it is:
 
   => setenv bootargs console=ttyS0,115200
   => booti 0x84000000 0x90000000:${initrd_size} 0x8f000000
+
+Booting the LS1043ARDB from its NOR flash
+-----------------------------------------
+
+The board boots from its NOR flash: the pre-boot loader (PBL) of the SoC
+reads the reset configuration word (RCW) and pre-boot initialization
+commands from its start.  TF-A builds a PBL image whose commands copy BL2
+to the on-chip RAM and point the boot core there, and a FIP image with
+BL31 and U-Boot, which BL2 loads from the flash after it initialized the
+memory.  TF-A takes the RCW as a PBL image, which the RCW and the
+pre-boot initialization commands of U-Boot's
+``board/nxp/ls1043ardb/ls1043ardb_rcw_sd.cfg`` and
+``ls1043ardb_pbi.cfg`` make up when converted to binary and ended with
+the stop command ``08610040`` and a CRC word:
+
+.. code-block:: bash
+
+  $ make CROSS_COMPILE=aarch64-linux-gnu- PLAT=ls1043ardb BOOT_MODE=nor \
+         RCW=rcw.bin BL33=u-boot.bin pbl fip
+
+The PBL image goes to the start of the 128 MiB flash, the FIP image
+1 MiB into it:
+
+.. code-block:: bash
+
+  $ dd if=/dev/zero bs=1M count=128 | tr '\000' '\377' > nor.img
+  $ dd if=bl2_nor.pbl of=nor.img conv=notrunc
+  $ dd if=fip.bin of=nor.img bs=1M seek=1 conv=notrunc
+
+.. code-block:: bash
+
+  $ qemu-system-aarch64 -M arm-dtb -nographic -dtb fsl-ls1043a-rdb.dtb \
+      -blockdev driver=file,filename=nor.img,node-name=nor \
+      -object id=flash.0.0,drive=nor
+
+The NOR flash is the device that the machine creates from the
+``flash@0,0`` node of the device tree, which QEMU names ``flash.0.0``.
+QEMU plays the PBL at reset: it latches the RCW, executes the commands,
+and starts the boot core where they point it to.  BL2 initializes the
+DDR controller for the memory soldered onto the board, and U-Boot keeps
+its environment in the flash.

@@ -11,6 +11,10 @@
  * given with -bios, which runs the BL33 given with -kernel, e.g. U-Boot.
  * QEMU plays BL2 then, which loads both and tells BL31 about them.
  *
+ * Without either, the SoC boots itself from its flash as the real one
+ * does: QEMU plays the pre-boot loader, which typically copies BL2 to the
+ * on-chip RAM, and the boot core starts where the loader points it to.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -28,6 +32,7 @@
 #include "hw/core/platform-bus.h"
 #include "hw/core/qdev-dt-interface.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/misc/qoriq.h"
 #include "hw/core/sysbus.h"
 #include "hw/intc/arm_gic.h"
 #include "hw/misc/qoriq.h"
@@ -59,6 +64,7 @@ struct ArmDtbMachineState {
     unsigned int num_banks;
     MemoryRegion ram_alias[ARM_DTB_MAX_BANKS];
     MemoryRegion ocram;
+    const struct ArmDtbSoc *soc;
     struct arm_boot_info binfo;
     /* The rate of the counter of the cores, 0 for the default */
     uint64_t timer_freq;
@@ -145,6 +151,12 @@ static const char *arm_dtb_cpu_type(const void *fdt, int node)
     return NULL;
 }
 
+/* Whether QEMU boots a kernel itself, rather than the board's firmware */
+static bool arm_dtb_boots_kernel(MachineState *machine)
+{
+    return machine->kernel_filename && !machine->firmware;
+}
+
 static void arm_dtb_create_cpus(MachineState *machine, const void *fdt)
 {
     ArmDtbMachineState *s = ARM_DTB_MACHINE(machine);
@@ -192,7 +204,7 @@ static void arm_dtb_create_cpus(MachineState *machine, const void *fdt)
             object_property_set_uint(cpu, "cntfrq", s->timer_freq,
                                      &error_abort);
         }
-        if (machine->firmware) {
+        if (!arm_dtb_boots_kernel(machine)) {
             /*
              * The firmware starts at EL3 on the boot core, and releases
              * the others.
@@ -661,32 +673,99 @@ static void arm_dtb_release_core(Object *obj, CPUState *cs, uint32_t pir)
 }
 
 /*
- * The on-chip RAM of a SoC, which device trees don't describe, as it is
- * the firmware's.  TF-A keeps the state of the cores there, for example.
+ * What device trees don't describe of a SoC, as it is the firmware's: the
+ * on-chip RAM, where TF-A keeps the state of the cores, for example, and
+ * how the SoC boots from its flash.
  */
-typedef struct ArmDtbOcram {
+typedef struct ArmDtbSoc {
     const char *compatible;
-    hwaddr base;
-    uint64_t size;
-} ArmDtbOcram;
+    hwaddr ocram_base;
+    uint64_t ocram_size;
+    /* Where the pre-boot loader reads its image from, and writes to */
+    hwaddr pbl_source;
+    QorIQPblLayout pbl;
+} ArmDtbSoc;
 
-static const ArmDtbOcram arm_dtb_ocrams[] = {
-    { "fsl,ls1043a", 0x10000000, 128 * KiB },
+static const ArmDtbSoc arm_dtb_socs[] = {
+    {
+        /* Booting from the IFC NOR flash, whose chip select 0 is there */
+        .compatible = "fsl,ls1043a",
+        .ocram_base = 0x10000000,
+        .ocram_size = 128 * KiB,
+        .pbl_source = 0x60000000,
+        .pbl = {
+            .ccsr = 0x01000000,
+            .rcwsr = 0xee0100,
+            .altcbar = 0x570158,
+            .altcbar_shift = 16,
+        },
+    },
 };
 
-static void arm_dtb_map_ocram(ArmDtbMachineState *s)
+static void arm_dtb_find_soc(ArmDtbMachineState *s)
 {
-    for (int i = 0; i < ARRAY_SIZE(arm_dtb_ocrams); i++) {
-        const ArmDtbOcram *o = &arm_dtb_ocrams[i];
-
-        if (fdt_node_check_compatible(s->fdt, 0, o->compatible) == 0) {
-            memory_region_init_ram(&s->ocram, NULL, "ocram", o->size,
-                                   &error_fatal);
-            memory_region_add_subregion(get_system_memory(), o->base,
-                                        &s->ocram);
+    for (int i = 0; i < ARRAY_SIZE(arm_dtb_socs); i++) {
+        if (fdt_node_check_compatible(s->fdt, 0,
+                                      arm_dtb_socs[i].compatible) == 0) {
+            s->soc = &arm_dtb_socs[i];
             return;
         }
     }
+}
+
+static void arm_dtb_map_ocram(ArmDtbMachineState *s)
+{
+    if (s->soc) {
+        memory_region_init_ram(&s->ocram, NULL, "ocram", s->soc->ocram_size,
+                               &error_fatal);
+        memory_region_add_subregion(get_system_memory(), s->soc->ocram_base,
+                                    &s->ocram);
+    }
+}
+
+/*
+ * The boot core starts where the pre-boot loader points the SCFG's boot
+ * location pointer to.
+ */
+static void arm_dtb_reset_flash_boot(void *opaque)
+{
+    ArmDtbMachineState *s = opaque;
+    g_autofree uint8_t *pbl = g_malloc(QORIQ_PBL_MAX_SIZE);
+    Object *scfg = object_resolve_type_unambiguous("layerscape-scfg", NULL);
+    CPUState *cs = first_cpu;
+
+    address_space_read(&address_space_memory, s->soc->pbl_source,
+                       MEMTXATTRS_UNSPECIFIED, pbl, QORIQ_PBL_MAX_SIZE);
+    qoriq_pbl_run(&address_space_memory, pbl, QORIQ_PBL_MAX_SIZE,
+                  &s->soc->pbl);
+
+    cpu_reset(cs);
+    cpu_set_pc(cs, object_property_get_uint(scfg, "boot-location",
+                                            &error_abort));
+}
+
+static void arm_dtb_check_flash_boot(ArmDtbMachineState *s,
+                                     MachineState *machine)
+{
+    uint32_t preamble;
+
+    if (!s->soc || !s->soc->pbl_source ||
+        !object_resolve_type_unambiguous("layerscape-scfg", NULL)) {
+        error_report("The %s machine boots a kernel (-kernel) or TF-A "
+                     "(-bios) on this SoC",
+                     MACHINE_GET_CLASS(machine)->name);
+        exit(1);
+    }
+    if (address_space_read(&address_space_memory, s->soc->pbl_source,
+                           MEMTXATTRS_UNSPECIFIED, &preamble,
+                           sizeof(preamble)) != MEMTX_OK ||
+        !qoriq_pbl_present(&preamble, sizeof(preamble))) {
+        error_report("The boot flash at 0x%" HWADDR_PRIx " holds no PBL "
+                     "image; give it one, or boot a kernel (-kernel) or "
+                     "TF-A (-bios)", s->soc->pbl_source);
+        exit(1);
+    }
+    qemu_register_reset(arm_dtb_reset_flash_boot, s);
 }
 
 static void arm_dtb_init(MachineState *machine)
@@ -704,13 +783,10 @@ static void arm_dtb_init(MachineState *machine)
 
     arm_dtb_find_banks(s, s->fdt);
     arm_dtb_map_ram(s, machine);
+    arm_dtb_find_soc(s);
     arm_dtb_map_ocram(s);
     if (machine->firmware) {
         arm_dtb_load_firmware(s, machine);
-    } else if (!machine->kernel_filename) {
-        error_report("The %s machine boots a kernel (-kernel) or TF-A "
-                     "(-bios)", MACHINE_GET_CLASS(machine)->name);
-        exit(1);
     }
 
     /*
@@ -730,6 +806,10 @@ static void arm_dtb_init(MachineState *machine)
         qemu_register_reset(arm_dtb_reset_boot_core, s);
         return;
     }
+    if (!machine->kernel_filename) {
+        arm_dtb_check_flash_boot(s, machine);
+        return;
+    }
 
     s->binfo.ram_size = s->banks[0].size;
     s->binfo.loader_start = s->banks[0].base;
@@ -738,6 +818,11 @@ static void arm_dtb_init(MachineState *machine)
     s->binfo.modify_dtb = arm_dtb_modify_dtb;
     arm_load_kernel(ARM_CPU(first_cpu), machine, &s->binfo);
 }
+
+/* The boot window of the IFC is where e500 cores start, not Arm ones */
+static GlobalProperty arm_dtb_compat[] = {
+    { "fsl,ifc", "boot-window", "off" },
+};
 
 static void arm_dtb_machine_class_init(ObjectClass *oc, const void *data)
 {
@@ -752,6 +837,8 @@ static void arm_dtb_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_id = "ram";
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a53");
     mc->minimum_page_bits = 12;
+    compat_props_add(mc->compat_props, arm_dtb_compat,
+                     G_N_ELEMENTS(arm_dtb_compat));
     qpc->set_timer_freq = arm_dtb_set_timer_freq;
     qpc->release_core = arm_dtb_release_core;
 }
@@ -775,7 +862,8 @@ static void gic400_handle_device_tree_node_pre(DeviceState *dev, int node,
     qdev_prop_set_uint32(dev, "revision", 2);
     qdev_prop_set_bit(dev, "has-virtualization-extensions", true);
     /* The secure firmware needs the security extensions */
-    qdev_prop_set_bit(dev, "has-security-extensions", !!machine->firmware);
+    qdev_prop_set_bit(dev, "has-security-extensions",
+                      !arm_dtb_boots_kernel(machine));
 }
 
 /* The PPIs of the first core follow the SPIs */

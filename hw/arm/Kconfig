@@ -406,10 +406,13 @@ config ARM_DTB
     depends on TCG && AARCH64
     imply AT24C
     imply DS1338
+    imply FSL_DDR
+    imply FSL_LBC
     imply FSL_DSPI
     imply GPIO_MPC8XXX
     imply IMX_I2C
     imply LAYERSCAPE_SCFG
+    imply PFLASH_CFI02
     imply SDHCI
     imply SERIAL_MM
     imply SSI_M25P80
