@@ -1719,10 +1719,15 @@ void ppce500_init(MachineState *machine)
      * board described by a device tree provides its own, so QEMU only
      * provides it when it plays firmware for a directly booted kernel.
      * The built-in devices always come with it, as U-Boot for this machine
-     * relies on it.
+     * relies on it.  It takes precedence over the devices of a board's
+     * device tree, such as a NOR flash at its reset location that no
+     * firmware moved out of the way.
      */
     if (machine->kernel_filename || !ppce500_populate_from_dtb(machine)) {
-        sysbus_create_simple("e500-spin", pmc->spin_base, NULL);
+        DeviceState *spin = qdev_new("e500-spin");
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(spin), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(spin), 0, pmc->spin_base, 1);
     }
 
     filename = qemu_find_file(QEMU_FILE_TYPE_DTB, machine->dtb);
