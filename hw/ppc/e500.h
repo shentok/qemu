@@ -33,6 +33,11 @@ struct PPCE500MachineClass {
     int pci_nr_slots;
 
     uint32_t mpic_version;
+    /*
+     * Whether a supplied device tree describes the whole machine, so that
+     * the devices are created from it instead of the built-in ones
+     */
+    bool populate_from_dtb;
     bool has_mpc8xxx_gpio;
     bool has_esdhc;
     hwaddr platform_bus_base;

@@ -31,10 +31,12 @@ information about the addresses, interrupt lines and other configuration of
 the various devices in the system.
 
 If users want to provide their own DTB, they can use the ``-dtb`` option.
-These DTBs should have the following requirements:
-
-* The number of subnodes under /cpus node should match QEMU's ``-smp`` option
-* The /memory reg size should match QEMU’s selected ram_size via ``-m``
+The machine then creates its devices from the device tree instead of the
+built-in ones, so the tree may describe a real board, such as those in
+:doc:`amigang`.  QEMU patches the memory size from ``-m`` into the tree,
+and for a kernel it boots directly also the initrd location and the
+kernel command line.  The number of subnodes under the /cpus node should
+match QEMU's ``-smp`` option.
 
 Both ``qemu-system-ppc`` and ``qemu-system-ppc64`` provide emulation for the
 following 32-bit PowerPC CPUs:
