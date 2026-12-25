@@ -25,7 +25,7 @@
 #include "qom/object.h"
 
 #define TYPE_IMX_I2C "imx.i2c"
-OBJECT_DECLARE_SIMPLE_TYPE(IMXI2CState, IMX_I2C)
+OBJECT_DECLARE_TYPE(IMXI2CState, IMXI2CClass, IMX_I2C)
 
 #define IMX_I2C_MEM_SIZE           0x14
 
@@ -35,6 +35,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IMXI2CState, IMX_I2C)
 #define I2CR_ADDR                  0x08  /* control register */
 #define I2SR_ADDR                  0x0c  /* status register */
 #define I2DR_ADDR                  0x10  /* data register */
+#define IBIC_ADDR                  0x14  /* bus interrupt config (Vybrid) */
 
 #define IADR_MASK                  0xFE
 #define IADR_RESET                 0
@@ -64,6 +65,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(IMXI2CState, IMX_I2C)
 #define I2DR_MASK                  0xFF
 #define I2DR_RESET                 0
 
+#define IBIC_MASK                  0x80
+
 #define ADDR_RESET                 0xFF00
 
 struct IMXI2CState {
@@ -83,6 +86,19 @@ struct IMXI2CState {
     uint16_t i2sr;
     uint16_t i2dr_read;
     uint16_t i2dr_write;
+    uint8_t ibic;
+};
+
+/*
+ * The I2C controller of the Vybrid and Layerscape SoCs has its registers
+ * at byte rather than word stride, a module disable bit in place of the
+ * enable bit and status flags that writing 1 rather than 0 clears.
+ */
+struct IMXI2CClass {
+    SysBusDeviceClass parent_class;
+
+    unsigned int reg_shift;
+    bool vybrid;
 };
 
 #endif /* IMX_I2C_H */

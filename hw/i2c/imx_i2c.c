@@ -40,14 +40,22 @@ static const char *imx_i2c_get_regname(unsigned offset)
         return "I2SR";
     case I2DR_ADDR:
         return "I2DR";
+    case IBIC_ADDR:
+        return "IBIC";
     default:
         return "[?]";
     }
 }
 
+/* The Vybrid controller has a module disable bit in place of IEN */
+static inline bool imx_i2c_enables(IMXI2CState *s, uint16_t i2cr)
+{
+    return !(i2cr & I2CR_IEN) == IMX_I2C_GET_CLASS(s)->vybrid;
+}
+
 static inline bool imx_i2c_is_enabled(IMXI2CState *s)
 {
-    return s->i2cr & I2CR_IEN;
+    return imx_i2c_enables(s, s->i2cr);
 }
 
 static inline bool imx_i2c_interrupt_is_enabled(IMXI2CState *s)
@@ -71,10 +79,22 @@ static void imx_i2c_reset(DeviceState *dev)
     s->address    = ADDR_RESET;
     s->iadr       = IADR_RESET;
     s->ifdr       = IFDR_RESET;
-    s->i2cr       = I2CR_RESET;
+    s->i2cr       = IMX_I2C_GET_CLASS(s)->vybrid ? I2CR_IEN : I2CR_RESET;
     s->i2sr       = I2SR_RESET;
     s->i2dr_read  = I2DR_RESET;
     s->i2dr_write = I2DR_RESET;
+    s->ibic       = 0;
+}
+
+/* The offset of a register as the i.MX controller has it */
+static hwaddr imx_i2c_reg(IMXI2CState *s, hwaddr offset)
+{
+    unsigned int shift = IMX_I2C_GET_CLASS(s)->reg_shift;
+
+    if (offset & ((1 << shift) - 1)) {
+        return HWADDR_MAX;
+    }
+    return offset >> shift << 2;
 }
 
 static inline void imx_i2c_raise_interrupt(IMXI2CState *s)
@@ -94,6 +114,7 @@ static uint64_t imx_i2c_read(void *opaque, hwaddr offset,
     uint16_t value;
     IMXI2CState *s = IMX_I2C(opaque);
 
+    offset = imx_i2c_reg(s, offset);
     switch (offset) {
     case IADR_ADDR:
         value = s->iadr;
@@ -106,6 +127,12 @@ static uint64_t imx_i2c_read(void *opaque, hwaddr offset,
         break;
     case I2SR_ADDR:
         value = s->i2sr;
+        break;
+    case IBIC_ADDR:
+        if (!IMX_I2C_GET_CLASS(s)->vybrid) {
+            goto bad_offset;
+        }
+        value = s->ibic;
         break;
     case I2DR_ADDR:
         value = s->i2dr_read;
@@ -134,6 +161,7 @@ static uint64_t imx_i2c_read(void *opaque, hwaddr offset,
         }
         break;
     default:
+    bad_offset:
         qemu_log_mask(LOG_GUEST_ERROR, "[%s]%s: Bad address at offset 0x%"
                       HWADDR_PRIx "\n", TYPE_IMX_I2C, __func__, offset);
         value = 0;
@@ -150,11 +178,15 @@ static void imx_i2c_write(void *opaque, hwaddr offset,
                           uint64_t value, unsigned size)
 {
     IMXI2CState *s = IMX_I2C(opaque);
+    uint64_t cleared;
 
+    offset = imx_i2c_reg(s, offset);
     trace_imx_i2c_write(DEVICE(s)->canonical_path, imx_i2c_get_regname(offset),
                         offset, value);
 
     value &= 0xff;
+    /* The status flags that the write clears */
+    cleared = IMX_I2C_GET_CLASS(s)->vybrid ? value : ~value;
 
     switch (offset) {
     case IADR_ADDR:
@@ -165,7 +197,7 @@ static void imx_i2c_write(void *opaque, hwaddr offset,
         s->ifdr = value & IFDR_MASK;
         break;
     case I2CR_ADDR:
-        if (imx_i2c_is_enabled(s) && ((value & I2CR_IEN) == 0)) {
+        if (imx_i2c_is_enabled(s) && !imx_i2c_enables(s, value)) {
             /* This is a soft reset. IADR is preserved during soft resets */
             uint16_t iadr = s->iadr;
             imx_i2c_reset(DEVICE(s));
@@ -202,21 +234,28 @@ static void imx_i2c_write(void *opaque, hwaddr offset,
         break;
     case I2SR_ADDR:
         /*
-         * if the user writes 0 to IIF then lower the interrupt and
-         * reset the bit
+         * if the user clears IIF then lower the interrupt and reset the
+         * bit
          */
-        if ((s->i2sr & I2SR_IIF) && !(value & I2SR_IIF)) {
+        if ((s->i2sr & I2SR_IIF) && (cleared & I2SR_IIF)) {
             s->i2sr &= ~I2SR_IIF;
             qemu_irq_lower(s->irq);
         }
 
         /*
-         * if the user writes 0 to IAL, reset the bit
+         * if the user clears IAL, reset the bit
          */
-        if ((s->i2sr & I2SR_IAL) && !(value & I2SR_IAL)) {
+        if ((s->i2sr & I2SR_IAL) && (cleared & I2SR_IAL)) {
             s->i2sr &= ~I2SR_IAL;
         }
 
+        break;
+    case IBIC_ADDR:
+        if (!IMX_I2C_GET_CLASS(s)->vybrid) {
+            goto bad_offset;
+        }
+        /* The bus is idle at once, so the bus idle interrupt doesn't fire */
+        s->ibic = value & IBIC_MASK;
         break;
     case I2DR_ADDR:
         /* if the device is not enabled, nothing to do */
@@ -257,6 +296,7 @@ static void imx_i2c_write(void *opaque, hwaddr offset,
         }
         break;
     default:
+    bad_offset:
         qemu_log_mask(LOG_GUEST_ERROR, "[%s]%s: Bad address at offset 0x%"
                       HWADDR_PRIx "\n", TYPE_IMX_I2C, __func__, offset);
         break;
@@ -269,6 +309,22 @@ static const MemoryRegionOps imx_i2c_ops = {
     .valid.min_access_size = 1,
     .valid.max_access_size = 2,
     .endianness = DEVICE_NATIVE_ENDIAN,
+};
+
+static bool imx_i2c_vybrid_needed(void *opaque)
+{
+    return IMX_I2C_GET_CLASS(opaque)->vybrid;
+}
+
+static const VMStateDescription imx_i2c_vybrid_vmstate = {
+    .name = TYPE_IMX_I2C "/vybrid",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = imx_i2c_vybrid_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(ibic, IMXI2CState),
+        VMSTATE_END_OF_LIST()
+    }
 };
 
 static const VMStateDescription imx_i2c_vmstate = {
@@ -284,6 +340,10 @@ static const VMStateDescription imx_i2c_vmstate = {
         VMSTATE_UINT16(i2dr_read, IMXI2CState),
         VMSTATE_UINT16(i2dr_write, IMXI2CState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &imx_i2c_vybrid_vmstate,
+        NULL
     }
 };
 
@@ -292,7 +352,8 @@ static void imx_i2c_realize(DeviceState *dev, Error **errp)
     IMXI2CState *s = IMX_I2C(dev);
 
     memory_region_init_io(&s->iomem, OBJECT(s), &imx_i2c_ops, s, TYPE_IMX_I2C,
-                          IMX_I2C_MEM_SIZE);
+                          IMX_I2C_MEM_SIZE >> 2 <<
+                          IMX_I2C_GET_CLASS(s)->reg_shift);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
     s->bus = i2c_init_bus(dev, NULL);
@@ -301,6 +362,9 @@ static void imx_i2c_realize(DeviceState *dev, Error **errp)
 static void imx_i2c_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    IMXI2CClass *k = IMX_I2C_CLASS(klass);
+
+    k->reg_shift = 2;
 
     dc->vmsd = &imx_i2c_vmstate;
     device_class_set_legacy_reset(dc, imx_i2c_reset);
@@ -308,16 +372,34 @@ static void imx_i2c_class_init(ObjectClass *klass, const void *data)
     dc->desc = "i.MX I2C Controller";
 }
 
+static void vf610_i2c_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    IMXI2CClass *k = IMX_I2C_CLASS(klass);
+
+    k->reg_shift = 0;
+    k->vybrid = true;
+    dc->desc = "Vybrid I2C Controller";
+}
+
 static const TypeInfo imx_i2c_type_info = {
     .name = TYPE_IMX_I2C,
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(IMXI2CState),
+    .class_size = sizeof(IMXI2CClass),
     .class_init = imx_i2c_class_init,
+};
+
+static const TypeInfo vf610_i2c_type_info = {
+    .name = "fsl,vf610-i2c",
+    .parent = TYPE_IMX_I2C,
+    .class_init = vf610_i2c_class_init,
 };
 
 static void imx_i2c_register_types(void)
 {
     type_register_static(&imx_i2c_type_info);
+    type_register_static(&vf610_i2c_type_info);
 }
 
 type_init(imx_i2c_register_types)
