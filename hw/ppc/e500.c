@@ -34,6 +34,7 @@
 #include "system/physmem.h"
 #include "system/system.h"
 #include "system/kvm.h"
+#include "system/tcg.h"
 #include "system/hw_accel.h"
 #include "system/reset.h"
 #include "kvm_ppc.h"
@@ -1684,6 +1685,23 @@ void ppce500_init(MachineState *machine)
         qdev_realize_and_unref(DEVICE(cs), NULL, &error_fatal);
 
         env->spr_cb[SPR_BOOKE_PIR].default_value = cs->cpu_index = i;
+        /*
+         * The threads of a core are consecutive CPUs.  Out of reset, the
+         * PIR of a multithreaded core holds the thread in its low three
+         * bits and the core above, which Linux renumbers when it starts
+         * a thread.
+         */
+        env->spr_cb[SPR_TIR].default_value = i % machine->smp.threads;
+        if (machine->smp.threads > 1) {
+            env->spr_cb[SPR_BOOKE_PIR].default_value =
+                (i / machine->smp.threads) << 3 | i % machine->smp.threads;
+        }
+        /* The threads of an e6500 core share its TLB */
+        if (i % machine->smp.threads && tcg_enabled()) {
+            int first = i - i % machine->smp.threads;
+
+            booke206_share_tlb(cpu, POWERPC_CPU(qemu_get_cpu(first)));
+        }
         env->mpic_iack = pmc->ccsrbar_base + MPC8544_MPIC_REGS_OFFSET + 0xa0;
 
         ppc_booke_timers_init(cpu, pmc->tb_freq, PPC_TIMER_E500);
@@ -2060,15 +2078,17 @@ static void ppce500_reset(MachineState *ms, ResetType type)
 
 /*
  * A supplied device tree describes the cores of the board, so unless -smp
- * says otherwise, create as many CPUs as it lists.
+ * says otherwise, create as many CPUs as it lists.  The "reg" property of
+ * a CPU node lists the threads of a multithreaded core, such as the two of
+ * an e6500, each of which becomes a CPU of its own.
  */
 static void ppce500_fixup_smp(MachineState *machine)
 {
     MachineClass *mc = MACHINE_GET_CLASS(machine);
     g_autofree char *filename = NULL;
     g_autofree void *fdt = NULL;
-    unsigned int n = 0;
-    int size, cpus, node;
+    unsigned int n = 0, threads = 0;
+    int size, cpus, node, addr_cells;
 
     if (!ppce500_populate_from_dtb(machine)) {
         return;
@@ -2086,27 +2106,41 @@ static void ppce500_fixup_smp(MachineState *machine)
     if (cpus < 0) {
         return;
     }
+    addr_cells = fdt_address_cells(fdt, cpus);
     fdt_for_each_subnode(node, fdt, cpus) {
         const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+        unsigned int t = 1;
+        int len;
 
-        if (type && !strcmp(type, "cpu")) {
-            n++;
+        if (!type || strcmp(type, "cpu")) {
+            continue;
         }
+        if (fdt_getprop(fdt, node, "reg", &len) && addr_cells > 0 &&
+            len >= addr_cells * 4) {
+            t = len / (addr_cells * 4);
+        }
+        if (threads && t != threads) {
+            error_report("The device tree describes cores with %u and %u "
+                         "threads", threads, t);
+            exit(1);
+        }
+        threads = t;
+        n++;
     }
     if (!n) {
         return;
     }
-    if (n > mc->max_cpus) {
+    if (n * threads > mc->max_cpus) {
         error_report("The device tree describes %u CPUs, but the machine "
-                     "supports at most %d", n, mc->max_cpus);
+                     "supports at most %d", n * threads, mc->max_cpus);
         exit(1);
     }
 
-    machine->smp.cpus = n;
-    machine->smp.max_cpus = n;
+    machine->smp.cpus = n * threads;
+    machine->smp.max_cpus = n * threads;
     machine->smp.sockets = 1;
     machine->smp.cores = n;
-    machine->smp.threads = 1;
+    machine->smp.threads = threads;
 }
 
 /* The QorIQ blocks of the SoC act on the e500 cores */

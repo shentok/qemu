@@ -431,7 +431,8 @@ static void mpc8544_guts_soc_class_init(ObjectClass *klass, const void *data)
 
 static uint32_t dcfg_topology(GutsState *s, hwaddr addr)
 {
-    unsigned int ncores = MACHINE(qdev_get_machine())->smp.cpus;
+    MachineState *ms = MACHINE(qdev_get_machine());
+    unsigned int ncores = ms->smp.cpus / ms->smp.threads;
     unsigned int per_cluster = FSL_GUTS_GET_CLASS(s)->cores_per_cluster;
     unsigned int nclusters = DIV_ROUND_UP(ncores, per_cluster);
     uint32_t value;
@@ -468,16 +469,23 @@ static uint32_t dcfg_topology(GutsState *s, hwaddr addr)
 static void dcfg_write_brr(GutsState *s, uint32_t value)
 {
     unsigned int per_cluster = FSL_GUTS_GET_CLASS(s)->cores_per_cluster;
+    unsigned int threads = MACHINE(qdev_get_machine())->smp.threads;
     uint32_t released = value & ~s->regs[DCFG_ADDR_BRRL / 4];
     CPUState *cs;
 
     s->regs[DCFG_ADDR_BRRL / 4] |= value;
 
+    /*
+     * Releasing a core starts its first thread.  Starting the others is up
+     * to the software running on it.
+     */
     CPU_FOREACH(cs) {
-        if (cs->cpu_index && cs->cpu_index < 32 &&
-            (released & BIT(cs->cpu_index))) {
-            unsigned int cluster = cs->cpu_index / per_cluster;
-            unsigned int core = cs->cpu_index % per_cluster;
+        unsigned int n = cs->cpu_index / threads;
+
+        if (cs->cpu_index % threads == 0 && n && n < 32 &&
+            (released & BIT(n))) {
+            unsigned int cluster = n / per_cluster;
+            unsigned int core = n % per_cluster;
 
             /*
              * The power-on PIR encodes the topology (see dcfg_topology()),
