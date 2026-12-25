@@ -287,10 +287,22 @@ static const TypeInfo at24c256_type = {
     .instance_init = at24c256_init,
 };
 
+static void at24c512_init(Object *obj)
+{
+    AT24C_EE(obj)->rsize = 64 * KiB;
+}
+
+static const TypeInfo at24c512_type = {
+    .name = "atmel,24c512",
+    .parent = TYPE_AT24C_EE,
+    .instance_init = at24c512_init,
+};
+
 static void at24c_eeprom_register(void)
 {
     type_register_static(&at24c_eeprom_type);
     type_register_static(&at24c256_type);
+    type_register_static(&at24c512_type);
 }
 
 type_init(at24c_eeprom_register)
