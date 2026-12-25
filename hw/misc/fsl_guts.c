@@ -542,6 +542,22 @@ static const DcfgSoc t1040_dcfg = {
     },
 };
 
+/*
+ * T2080 revision 1.1 on the T2080RDB (SerDes protocols 0x66 and 0x15), as
+ * U-Boot's board/nxp/t208xrdb/t2080_spi_rcw.cfg has it.  The boot source
+ * differs from the NOR boot, which firmware does not look at.
+ */
+static const DcfgSoc t2080_dcfg = {
+    .svr = 0x85300011,
+    .cores_per_cluster = 4,
+    .rcw = {
+        0x1207001b, 0x15000000, 0x00000000, 0x00000000,
+        0x66150002, 0x00000000, 0x58104000, 0xc1000000,
+        0x00800000, 0x00000000, 0x00000000, 0x000307fc,
+        0x00000000, 0x00000000, 0x00000000, 0x00000004,
+    },
+};
+
 static const Property dcfg_properties[] = {
     DEFINE_PROP_UINT32("svr", GutsState, svr, 0),
     DEFINE_PROP_UINT32("rcwsr1", GutsState, rcwsr[0], 0),
@@ -623,6 +639,13 @@ static const TypeInfo guts_types[] = {
         .instance_init = dcfg_init,
         .class_init    = dcfg_class_init,
         .class_data    = &t1040_dcfg,
+    },
+    {
+        .name          = "fsl,t2080-device-config",
+        .parent        = TYPE_FSL_GUTS,
+        .instance_init = dcfg_init,
+        .class_init    = dcfg_class_init,
+        .class_data    = &t2080_dcfg,
     },
 };
 
