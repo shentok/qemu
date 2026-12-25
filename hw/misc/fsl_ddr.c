@@ -174,6 +174,12 @@ static const FslDdrRevision qoriq_v4_7_ddr_rev = { 0x00020407, 0 };
 /* Block revision 5.0, as on the T1040 */
 static const FslDdrRevision qoriq_v5_ddr_rev = { 0x00020500, 0 };
 
+/*
+ * Device trees of the Layerscape SoCs name the controller without its
+ * revision, so it reports zero, as the PQ3 ones do.
+ */
+static const FslDdrRevision qoriq_ddr_rev = { 0, 0 };
+
 static const TypeInfo types[] = {
     {
         .name          = TYPE_FSL_DDR,
@@ -201,6 +207,12 @@ static const TypeInfo types[] = {
         .parent        = TYPE_FSL_DDR,
         .class_init    = fsl_ddr_revision_class_init,
         .class_data    = &pq3_ddr_rev,
+    },
+    {
+        .name          = "fsl,qoriq-memory-controller",
+        .parent        = TYPE_FSL_DDR,
+        .class_init    = fsl_ddr_revision_class_init,
+        .class_data    = &qoriq_ddr_rev,
     },
     {
         .name          = "fsl,qoriq-memory-controller-v4.7",
