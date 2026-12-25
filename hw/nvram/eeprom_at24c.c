@@ -180,8 +180,12 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
     if (ee->blk) {
         int64_t len = blk_getlength(ee->blk);
 
-        if (len != ee->rsize) {
-            error_setg(errp, "%s: Backing file size %" PRId64 " != %u",
+        /*
+         * The block layer rounds the length up to a sector, so a
+         * 256-byte EEPROM image is reported as 512 bytes.
+         */
+        if (len < ee->rsize) {
+            error_setg(errp, "%s: Backing file size %" PRId64 " < %u",
                        name, len, ee->rsize);
             return;
         }
