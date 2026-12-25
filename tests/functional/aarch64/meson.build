@@ -30,6 +30,7 @@ if igvm.found()
 endif
 
 tests_aarch64_system_thorough = [
+  'arm_dtb',
   'aspeed_ast2700a1',
   'aspeed_ast2700a2',
   'aspeed_ast2700fc',

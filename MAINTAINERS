@@ -759,6 +759,7 @@ F: hw/arm/arm-dtb.c
 F: hw/ssi/fsl_dspi.c
 F: docs/system/arm/arm-dtb.rst
 F: hw/misc/layerscape_scfg.c
+F: tests/functional/aarch64/test_arm_dtb.py
 
 Allwinner-a10
 M: Peter Maydell <peter.maydell@linaro.org>

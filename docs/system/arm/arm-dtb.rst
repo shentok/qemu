@@ -149,3 +149,20 @@ QEMU plays the PBL at reset: it latches the RCW, executes the commands,
 and starts the boot core where they point it to.  BL2 initializes the
 DDR controller for the memory soldered onto the board, and U-Boot keeps
 its environment in the flash.
+
+OpenWrt publishes such an image of the NOR flash with its kernel and root
+file system, ``openwrt-<version>-layerscape-armv8_64b-fsl_ls1043a-rdb-
+squashfs-firmware.bin``, which carries its device tree 15 MiB into the
+image.  The flash is the ``nor@0,0`` node of that device tree:
+
+.. code-block:: bash
+
+  $ dd if=/dev/zero bs=1M count=128 | tr '\000' '\377' > nor.img
+  $ dd if=openwrt-24.10.4-layerscape-armv8_64b-fsl_ls1043a-rdb-squashfs-firmware.bin \
+       of=nor.img conv=notrunc
+  $ dd if=nor.img of=openwrt.dtb bs=1M skip=15 count=1
+  $ qemu-system-aarch64 -M arm-dtb -nographic -dtb openwrt.dtb \
+      -blockdev driver=file,filename=nor.img,node-name=nor \
+      -object id=nor.0.0,drive=nor
+
+``tests/functional/aarch64/test_arm_dtb.py`` boots it.
