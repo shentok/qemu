@@ -57,6 +57,7 @@
 /* Controller registers, relative to the start of the block */
 #define PCIE500_BLOCK_REV1              0xbf8
 #define PCIE500_BLOCK_REV2              0xbfc
+#define PCIE500_PEX_CSR0                0xf14
 
 /* ATMU windows, relative to PCIE500_REG_BASE */
 #define PPCE500_PCI_OW_END              (0xCA0 - PCIE500_REG_BASE)
@@ -120,6 +121,7 @@ OBJECT_DECLARE_TYPE(PPCE500PCIState, PPCE500PCIClass, PPC_E500_PCI_HOST_BASE)
 #define TYPE_PPC_E500_PCI_HOST_BRIDGE "e500-pcihost"
 #define TYPE_PPC_E500_PCIE_HOST "e500-pciehost"
 #define TYPE_PPC_E500_PCIE_ROOT "e500-pcie-root"
+#define TYPE_PPC_E500_PCIE_ROOT_V3 "e500-pcie-root-v3"
 
 struct PPCE500PCIState {
     PCIHostState parent_obj;
@@ -157,6 +159,13 @@ struct PPCE500PCIClass {
     /* IP block revision registers, 0 where unknown */
     uint32_t block_rev1;
     uint32_t block_rev2;
+    /*
+     * PEX control/status register 0, whose LTSSM field software checks for
+     * the link of controllers of block revision 3.0 and later
+     */
+    uint32_t pex_csr0;
+    /* The type of the root port of PCIe controllers */
+    const char *root_type;
 };
 
 /* Controller registers, besides configuration access and the ATMU */
@@ -225,6 +234,7 @@ static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
                               unsigned size)
 {
     PPCE500PCIState *pci = opaque;
+    PPCE500PCIClass *k = PPC_E500_PCI_HOST_BASE_GET_CLASS(pci);
     hwaddr win = addr & ~(hwaddr)(PPCE500_PCI_WIN_SIZE - 1);
     int idx;
     struct pci_inbound *pib = e500_pci_inbound(pci, win, &idx);
@@ -267,6 +277,8 @@ static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
         }
     } else if (addr == PPCE500_PCI_GASKET_TIMR) {
         value = pci->gasket_time;
+    } else if (addr + PCIE500_REG_BASE == PCIE500_PEX_CSR0) {
+        value = k->pex_csr0;
     }
 
     trace_e500_pci_reg_read(addr + PCIE500_REG_BASE, value);
@@ -825,6 +837,7 @@ static void e500_pcihost_class_init(ObjectClass *klass, const void *data)
  * block revision 3.0 down unless it reports L0.
  */
 #define E500_PCIE_ROOT_EXP_OFFSET   0x4c
+#define E500_PCIE_ROOT_V3_EXP_OFFSET 0x70
 #define E500_PCIE_ROOT_AER_OFFSET   0x100
 #define E500_PCIE_ROOT_LTSSM        0x404
 #define E500_PCIE_ROOT_LTSSM_L0     0x16
@@ -873,6 +886,14 @@ static void e500_pcie_root_class_init(ObjectClass *klass, const void *data)
     dc->user_creatable = false;
 }
 
+/* Controllers of block revision 3.0 moved the PCIe capability */
+static void e500_pcie_root_v3_class_init(ObjectClass *klass, const void *data)
+{
+    PCIERootPortClass *rpc = PCIE_ROOT_PORT_CLASS(klass);
+
+    rpc->exp_offset = E500_PCIE_ROOT_V3_EXP_OFFSET;
+}
+
 /*
  * The root port sits alone on the root bus.  Devices plug into its
  * secondary bus, named after the controller, e.g. pcie.ffe240000.1.  Each
@@ -884,7 +905,9 @@ static PCIDevice *e500_pcie_create_function(PPCE500PCIState *s, PCIBus *bus,
 {
     static uint16_t next_slot;
     DeviceState *dev = DEVICE(s);
-    PCIDevice *root = pci_new(PCI_DEVFN(0, 0), TYPE_PPC_E500_PCIE_ROOT);
+    PPCE500PCIClass *k = PPC_E500_PCI_HOST_BASE_GET_CLASS(s);
+    PCIDevice *root = pci_new(PCI_DEVFN(0, 0),
+                              k->root_type ?: TYPE_PPC_E500_PCIE_ROOT);
 
     PCI_BRIDGE(root)->bus_name =
         g_strdup_printf("%s.1", dev->id ? dev->id : "pcie");
@@ -915,11 +938,34 @@ static void e500_qoriq_pcie_v24_class_init(ObjectClass *klass,
     k->block_rev1 = 0x02080204;
 }
 
+/*
+ * Those of IP block revision 3.0, which report the state of the link in
+ * PEX_CSR0 rather than in the configuration space of the root complex,
+ * and whose root complex has its PCIe capability at a different offset.
+ * The link is always up, in state L0.
+ */
+#define E500_PCIE_V30_PEX_CSR0_LTSSM_L0 (0x11 << 2)
+
+static void e500_qoriq_pcie_v30_class_init(ObjectClass *klass,
+                                           const void *data)
+{
+    PPCE500PCIClass *k = PPC_E500_PCI_HOST_BASE_CLASS(klass);
+
+    k->block_rev1 = 0x02080300;
+    k->pex_csr0 = E500_PCIE_V30_PEX_CSR0_LTSSM_L0;
+    k->root_type = TYPE_PPC_E500_PCIE_ROOT_V3;
+}
+
 static const TypeInfo e500_pci_types[] = {
     {
         .name          = TYPE_PPC_E500_PCIE_ROOT,
         .parent        = TYPE_PCIE_ROOT_PORT,
         .class_init    = e500_pcie_root_class_init,
+    },
+    {
+        .name          = TYPE_PPC_E500_PCIE_ROOT_V3,
+        .parent        = TYPE_PPC_E500_PCIE_ROOT,
+        .class_init    = e500_pcie_root_v3_class_init,
     },
     {
         .name          = TYPE_PPC_E500_PCI_BRIDGE,
@@ -969,6 +1015,11 @@ static const TypeInfo e500_pci_types[] = {
         .name          = "fsl,qoriq-pcie-v2.4",
         .parent        = TYPE_PPC_E500_PCIE_HOST,
         .class_init    = e500_qoriq_pcie_v24_class_init,
+    },
+    {
+        .name          = "fsl,qoriq-pcie-v3.0",
+        .parent        = TYPE_PPC_E500_PCIE_HOST,
+        .class_init    = e500_qoriq_pcie_v30_class_init,
     },
 };
 
