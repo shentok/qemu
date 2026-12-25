@@ -22,12 +22,7 @@
 #include "hw/pci/pci_host.h"
 #include "hw/pci-host/ppce500.h"
 #include "qom/object.h"
-
-#ifdef DEBUG_PCI
-#define pci_debug(fmt, ...) fprintf(stderr, fmt, ## __VA_ARGS__)
-#else
-#define pci_debug(fmt, ...)
-#endif
+#include "trace.h"
 
 #define PCIE500_CFGADDR       0x0
 #define PCIE500_CFGDATA       0x4
@@ -186,8 +181,7 @@ static uint64_t pci_reg_read4(void *opaque, hwaddr addr,
         break;
     }
 
-    pci_debug("%s: win:%lx(addr:" HWADDR_FMT_plx ") -> value:%x\n", __func__,
-              win, addr, value);
+    trace_e500_pci_reg_read(addr + PCIE500_REG_BASE, value);
     return value;
 }
 
@@ -220,8 +214,7 @@ static void e500_update_piw(PPCE500PCIState *pci, int idx)
     memory_region_add_subregion_overlap(bm, wbar, mem, -1);
     g_free(name);
 
-    pci_debug("%s: Added window of size=%#lx from PCI=%#lx to CPU=%#lx\n",
-              __func__, size, wbar, tar);
+    trace_e500_pci_inbound_window(idx, wbar, tar, size);
 }
 
 /* BAR mapping */
@@ -252,8 +245,7 @@ static void e500_update_pow(PPCE500PCIState *pci, int idx)
     memory_region_add_subregion(address_space_mem, wbar, mem);
     g_free(name);
 
-    pci_debug("%s: Added window of size=%#lx from CPU=%#lx to PCI=%#lx\n",
-              __func__, size, wbar, tar);
+    trace_e500_pci_outbound_window(idx, wbar, tar, size);
 }
 
 static void pci_reg_write4(void *opaque, hwaddr addr,
@@ -265,8 +257,7 @@ static void pci_reg_write4(void *opaque, hwaddr addr,
 
     win = addr & 0xfe0;
 
-    pci_debug("%s: value:%x -> win:%lx(addr:" HWADDR_FMT_plx ")\n",
-              __func__, (unsigned)value, win, addr);
+    trace_e500_pci_reg_write(addr + PCIE500_REG_BASE, value);
 
     switch (win) {
     case PPCE500_PCI_OW1:
@@ -344,9 +335,6 @@ static int mpc85xx_pci_map_irq(PCIDevice *pci_dev, int pin)
 
     ret = ppce500_pci_map_irq_slot(devno, pin);
 
-    pci_debug("%s: devfn %x irq %d -> %d  devno:%x\n", __func__,
-           pci_dev->devfn, pin, ret, devno);
-
     return ret;
 }
 
@@ -355,7 +343,7 @@ static void mpc85xx_pci_set_irq(void *opaque, int pin, int level)
     PPCE500PCIState *s = opaque;
     qemu_irq *pic = s->irq;
 
-    pci_debug("%s: PCI irq %d, level:%d\n", __func__, pin , level);
+    trace_e500_pci_set_irq(pin, level);
 
     qemu_set_irq(pic[pin], level);
 }
@@ -367,8 +355,6 @@ static PCIINTxRoute e500_route_intx_pin_to_irq(void *opaque, int pin)
 
     route.mode = PCI_INTX_ENABLED;
     route.irq = s->irq_num[pin];
-
-    pci_debug("%s: PCI irq-pin = %d, irq_num= %d\n", __func__, pin, route.irq);
     return route;
 }
 
