@@ -1567,6 +1567,13 @@ MSGCLRP         011111 ----- ----- ..... 0010101110 -   @X_rb
 MSGSNDP         011111 ----- ----- ..... 0010001110 -   @X_rb
 MSGSYNC         011111 ----- ----- ----- 1101110110 -
 
+%tmr            11:5 16:5
+&X_tmr          rt tmr
+@X_tmr          ...... rt:5 .......... .......... -     &X_tmr tmr=%tmr
+
+MFTMR           011111 ..... .......... 0101101110 -    @X_tmr
+MTTMR           011111 ..... .......... 0111101110 -    @X_tmr
+
 # Memory Barrier Instructions
 
 &X_sync         l sc

@@ -45,6 +45,32 @@ static bool trans_MSGCLR(DisasContext *ctx, arg_X_rb *a)
     return true;
 }
 
+static bool trans_MFTMR(DisasContext *ctx, arg_X_tmr *a)
+{
+    REQUIRE_INSNS_FLAGS2(ctx, TMR);
+    REQUIRE_HV(ctx);
+
+#if !defined(CONFIG_USER_ONLY)
+    gen_helper_mftmr(cpu_gpr[a->rt], tcg_env, tcg_constant_i32(a->tmr));
+#else
+    qemu_build_not_reached();
+#endif
+    return true;
+}
+
+static bool trans_MTTMR(DisasContext *ctx, arg_X_tmr *a)
+{
+    REQUIRE_INSNS_FLAGS2(ctx, TMR);
+    REQUIRE_HV(ctx);
+
+#if !defined(CONFIG_USER_ONLY)
+    gen_helper_mttmr(tcg_env, tcg_constant_i32(a->tmr), cpu_gpr[a->rt]);
+#else
+    qemu_build_not_reached();
+#endif
+    return true;
+}
+
 static bool trans_MSGSND(DisasContext *ctx, arg_X_rb *a)
 {
     if (!(ctx->insns_flags2 & PPC2_ISA207)) {

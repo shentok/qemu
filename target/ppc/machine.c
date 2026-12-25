@@ -649,6 +649,27 @@ static const VMStateDescription vmstate_tlbmas = {
     }
 };
 
+static bool tmr_needed(void *opaque)
+{
+    PowerPCCPU *cpu = opaque;
+    CPUPPCState *env = &cpu->env;
+
+    return env->tmr_imsr || env->tmr_inia || !env->thread_enabled;
+}
+
+static const VMStateDescription vmstate_tmr = {
+    .name = "cpu/tmr",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = tmr_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(env.thread_enabled, PowerPCCPU),
+        VMSTATE_UINTTL(env.tmr_imsr, PowerPCCPU),
+        VMSTATE_UINTTL(env.tmr_inia, PowerPCCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool compat_needed(void *opaque)
 {
     PowerPCCPU *cpu = opaque;
@@ -775,6 +796,7 @@ const VMStateDescription vmstate_ppc_cpu = {
         &vmstate_tlb6xx,
         &vmstate_tlbemb,
         &vmstate_tlbmas,
+        &vmstate_tmr,
         &vmstate_compat,
         &vmstate_reservation,
         &vmstate_rtas_stopped,

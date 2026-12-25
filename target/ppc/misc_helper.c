@@ -22,6 +22,7 @@
 #include "cpu.h"
 #include "exec/cputlb.h"
 #include "exec/helper-proto.h"
+#include "accel/tcg/cpu-loop.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "mmu-book3s-v3.h"
@@ -426,6 +427,155 @@ void HELPER(store_40x_dbcr0)(CPUPPCState *env, target_ulong val)
     hreg_compute_hflags(env);
     /* Bits 28 & 29 affect reset or shutdown. */
     store_40x_dbcr0(env, val);
+}
+
+/*
+ * e6500 thread management
+ *
+ * Each thread is a vCPU of its own, of which the TIR tells the number
+ * within its core.  The threads of a core are consecutive vCPUs, which
+ * share the TLB of the core.  The thread management registers of a
+ * thread are kept with its vCPU.
+ */
+#define TMRN_TMCFG0   16
+#define TMRN_IMSR0    0x120
+#define TMRN_INIA0    0x140
+
+static CPUState *e6500_thread(CPUPPCState *env, unsigned int thread)
+{
+    CPUState *cs = env_cpu(env);
+
+    if (thread >= cs->nr_threads) {
+        return NULL;
+    }
+    return qemu_get_cpu(cs->cpu_index - env->spr[SPR_TIR] + thread);
+}
+
+/* An enabled thread starts at its initial NIA, with its initial MSR */
+static void e6500_start_thread_work(CPUState *cs, run_on_cpu_data data)
+{
+    CPUPPCState *env = cpu_env(cs);
+
+    hreg_store_msr(env, env->tmr_imsr, 1);
+    env->nip = env->tmr_inia;
+    cs->exception_index = -1;
+    cs->halted = 0;
+    cpu_resume(cs);
+}
+
+static void e6500_stop_thread_work(CPUState *cs, run_on_cpu_data data)
+{
+    cs->halted = 1;
+}
+
+void HELPER(store_e6500_ivpr)(CPUPPCState *env, target_ulong val)
+{
+    for (unsigned int i = 0; i < env_cpu(env)->nr_threads; i++) {
+        CPUState *cs = e6500_thread(env, i);
+
+        if (cs) {
+            CPUPPCState *thread_env = cpu_env(cs);
+
+            thread_env->spr[SPR_BOOKE_IVPR] = val;
+            thread_env->excp_prefix = val & thread_env->ivpr_mask;
+        }
+    }
+}
+
+target_ulong HELPER(load_tensr)(CPUPPCState *env)
+{
+    target_ulong val = 0;
+
+    for (unsigned int i = 0; i < env_cpu(env)->nr_threads; i++) {
+        CPUState *cs = e6500_thread(env, i);
+
+        if (cs && qatomic_read(&cpu_env(cs)->thread_enabled)) {
+            val |= 1 << i;
+        }
+    }
+    return val;
+}
+
+void HELPER(store_tens)(CPUPPCState *env, target_ulong val)
+{
+    for (unsigned int i = 0; i < env_cpu(env)->nr_threads; i++) {
+        CPUState *cs = e6500_thread(env, i);
+
+        if (!(val & (1 << i)) || !cs ||
+            qatomic_xchg(&cpu_env(cs)->thread_enabled, true)) {
+            continue;
+        }
+        async_run_on_cpu(cs, e6500_start_thread_work, RUN_ON_CPU_NULL);
+    }
+}
+
+void HELPER(store_tenc)(CPUPPCState *env, target_ulong val)
+{
+    CPUState *self = env_cpu(env);
+
+    for (unsigned int i = 0; i < self->nr_threads; i++) {
+        CPUState *cs = e6500_thread(env, i);
+
+        if (!(val & (1 << i)) || !cs ||
+            !qatomic_xchg(&cpu_env(cs)->thread_enabled, false)) {
+            continue;
+        }
+        if (cs != self) {
+            async_run_on_cpu(cs, e6500_stop_thread_work, RUN_ON_CPU_NULL);
+        }
+    }
+
+    /* A thread that disables itself stops right away */
+    if (!qatomic_read(&env->thread_enabled)) {
+        self->halted = 1;
+        self->exception_index = EXCP_HLT;
+        cpu_loop_exit(self);
+    }
+}
+
+target_ulong HELPER(mftmr)(CPUPPCState *env, uint32_t tmrn)
+{
+    unsigned int nr_threads = env_cpu(env)->nr_threads;
+    CPUState *cs;
+
+    switch (tmrn) {
+    case TMRN_TMCFG0:
+        /* Number of threads, and of threads that can be active */
+        return nr_threads << 8 | nr_threads;
+    case TMRN_IMSR0 ... TMRN_IMSR0 + 1:
+        cs = e6500_thread(env, tmrn - TMRN_IMSR0);
+        return cs ? cpu_env(cs)->tmr_imsr : 0;
+    case TMRN_INIA0 ... TMRN_INIA0 + 1:
+        cs = e6500_thread(env, tmrn - TMRN_INIA0);
+        return cs ? cpu_env(cs)->tmr_inia : 0;
+    default:
+        qemu_log_mask(LOG_UNIMP, "e6500: unimplemented TMR %u read\n", tmrn);
+        return 0;
+    }
+}
+
+void HELPER(mttmr)(CPUPPCState *env, uint32_t tmrn, target_ulong val)
+{
+    CPUState *cs;
+
+    switch (tmrn) {
+    case TMRN_IMSR0 ... TMRN_IMSR0 + 1:
+        cs = e6500_thread(env, tmrn - TMRN_IMSR0);
+        if (cs) {
+            cpu_env(cs)->tmr_imsr = val;
+        }
+        break;
+    case TMRN_INIA0 ... TMRN_INIA0 + 1:
+        cs = e6500_thread(env, tmrn - TMRN_INIA0);
+        if (cs) {
+            cpu_env(cs)->tmr_inia = val;
+        }
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "e6500: unimplemented TMR %u write\n",
+                      tmrn);
+        break;
+    }
 }
 
 void HELPER(store_40x_sler)(CPUPPCState *env, target_ulong val)

@@ -1205,6 +1205,27 @@ void spr_write_e500_l1csr0(DisasContext *ctx, int sprn, int gprn)
     ctx->base.is_jmp = DISAS_EXIT_UPDATE;
 }
 
+/* The thread enable registers read as the threads that are enabled */
+void spr_read_tensr(DisasContext *ctx, int gprn, int sprn)
+{
+    gen_helper_load_tensr(cpu_gpr[gprn], tcg_env);
+}
+
+void spr_write_e6500_ivpr(DisasContext *ctx, int sprn, int gprn)
+{
+    gen_helper_store_e6500_ivpr(tcg_env, cpu_gpr[gprn]);
+}
+
+void spr_write_tens(DisasContext *ctx, int sprn, int gprn)
+{
+    gen_helper_store_tens(tcg_env, cpu_gpr[gprn]);
+}
+
+void spr_write_tenc(DisasContext *ctx, int sprn, int gprn)
+{
+    gen_helper_store_tenc(tcg_env, cpu_gpr[gprn]);
+}
+
 void spr_write_e500_l1csr1(DisasContext *ctx, int sprn, int gprn)
 {
     TCGv t0 = tcg_temp_new();

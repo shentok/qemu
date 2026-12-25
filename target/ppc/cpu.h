@@ -1419,6 +1419,10 @@ struct CPUArchState {
     target_ulong ivpr_mask;
     target_ulong hreset_vector;
     hwaddr mpic_iack;
+    /* e6500 thread state: enabled, and initial MSR and NIA when enabled */
+    bool thread_enabled;
+    target_ulong tmr_imsr;
+    target_ulong tmr_inia;
     bool mpic_proxy;  /* true if the external proxy facility mode is enabled */
     bool has_hv_mode; /* set when the processor has an HV mode, thus HV priv */
                       /* instructions and SPRs are diallowed if MSR:HV is 0 */
@@ -1973,6 +1977,9 @@ void ppc_compat_add_property(Object *obj, const char *name,
 #define SPR_BOOKE_IVOR42      (0x1B4)
 #define SPR_BOOKE_GIVOR2      (0x1B8)
 #define SPR_BOOKE_GIVOR3      (0x1B9)
+#define SPR_TENSR             (0x1B5)
+#define SPR_TENS              (0x1B6)
+#define SPR_TENC              (0x1B7)
 #define SPR_BOOKE_GIVOR4      (0x1BA)
 #define SPR_BOOKE_GIVOR8      (0x1BB)
 #define SPR_BOOKE_GIVOR13     (0x1BC)
@@ -2617,6 +2624,8 @@ enum {
     PPC2_PPE42XM       = 0x0000000000200000ULL,
     /* ISA 2.05 floating-point instructions and extended FPSCR access        */
     PPC2_FP_ISA205     = 0x0000000000400000ULL,
+    /* e6500 thread management registers                                     */
+    PPC2_TMR           = 0x0000000000800000ULL,
 
 #define PPC_TCG_INSNS2 (PPC2_BOOKE206 | PPC2_VSX | PPC2_PRCNTL | PPC2_DBRX | \
                         PPC2_INT_ISA205 | PPC2_ISA207 | PPC2_PERM_ISA206 | \
@@ -2625,7 +2634,7 @@ enum {
                         PPC2_FP_CVT_S64 | PPC2_TM | PPC2_PM_ISA206 | \
                         PPC2_ISA300 | PPC2_ISA310 | PPC2_MEM_LWSYNC | \
                         PPC2_BCDA_ISA206 | PPC2_PPE42 | PPC2_PPE42X | \
-                        PPC2_PPE42XM | PPC2_FP_ISA205)
+                        PPC2_PPE42XM | PPC2_FP_ISA205 | PPC2_TMR)
 };
 
 /*****************************************************************************/

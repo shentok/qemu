@@ -761,9 +761,12 @@ static void register_BookE_sprs(CPUPPCState *env, uint64_t ivor_mask)
                  SPR_NOACCESS, SPR_NOACCESS,
                  &spr_read_generic, &spr_write_generic,
                  0x00000000);
+    /* The threads of an e6500 core share its interrupt vector prefix */
     spr_register(env, SPR_BOOKE_IVPR, "IVPR",
                  SPR_NOACCESS, SPR_NOACCESS,
-                 &spr_read_generic, &spr_write_excp_prefix,
+                 &spr_read_generic,
+                 env->insns_flags2 & PPC2_TMR ? &spr_write_e6500_ivpr
+                                              : &spr_write_excp_prefix,
                  0x00000000);
     /* Exception vectors */
     for (i = 0; i < 64; i++) {
@@ -3052,6 +3055,19 @@ static void init_proc_e500(CPUPPCState *env, int version)
                      SPR_NOACCESS, SPR_NOACCESS,
                      &spr_read_generic, SPR_NOACCESS,
                      0x00000000);
+        /* Thread enable */
+        spr_register(env, SPR_TENSR, "TENSR",
+                     SPR_NOACCESS, SPR_NOACCESS,
+                     &spr_read_tensr, SPR_NOACCESS,
+                     0x00000000);
+        spr_register(env, SPR_TENS, "TENS",
+                     SPR_NOACCESS, SPR_NOACCESS,
+                     &spr_read_tensr, &spr_write_tens,
+                     0x00000000);
+        spr_register(env, SPR_TENC, "TENC",
+                     SPR_NOACCESS, SPR_NOACCESS,
+                     &spr_read_tensr, &spr_write_tenc,
+                     0x00000000);
         spr_register(env, SPR_BOOKE_TLB0PS, "TLB0PS",
                      SPR_NOACCESS, SPR_NOACCESS,
                      &spr_read_generic, SPR_NOACCESS,
@@ -3295,7 +3311,7 @@ POWERPC_FAMILY(e6500)(ObjectClass *oc, const void *data)
                        PPC_64B | PPC_POPCNTB | PPC_POPCNTWD | PPC_ALTIVEC;
     pcc->insns_flags2 = PPC2_BOOKE206 | PPC2_PRCNTL | PPC2_PERM_ISA206 |
                         PPC2_FP_CVT_S64 | PPC2_ATOMIC_ISA206 |
-                        PPC2_INT_ISA205;
+                        PPC2_INT_ISA205 | PPC2_TMR;
     pcc->msr_mask = (1ull << MSR_CM) |
                     (1ull << MSR_GS) |
                     (1ull << MSR_UCLE) |
@@ -7289,6 +7305,10 @@ static int ppc_cpu_mmu_index(CPUState *cs, bool ifetch)
 #ifndef CONFIG_USER_ONLY
 static bool ppc_cpu_has_work(CPUState *cs)
 {
+    /* A disabled thread of a multithreaded core ignores interrupts */
+    if (!qatomic_read(&cpu_env(cs)->thread_enabled)) {
+        return false;
+    }
     return cpu_test_interrupt(cs, CPU_INTERRUPT_HARD);
 }
 #endif /* !CONFIG_USER_ONLY */
@@ -7409,6 +7429,12 @@ static void ppc_cpu_reset_hold(Object *obj, ResetType type)
         }
         env->spr[i] = spr->default_value;
     }
+
+    /* Out of reset, an e6500 core runs its first thread */
+    env->thread_enabled = !(env->insns_flags2 & PPC2_TMR) ||
+                          env->spr[SPR_TIR] == 0;
+    env->tmr_imsr = 0;
+    env->tmr_inia = 0;
 
 #if defined(TARGET_PPC64)
     bhrb_reset_state(env);
