@@ -226,6 +226,9 @@ config FSL_LBC
     bool
     select DEVICE_TREE
 
+config FSL_GUTS
+    bool
+
 config LED
     bool
 

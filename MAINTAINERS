@@ -1610,6 +1610,8 @@ F: hw/intc/openpic_kvm.c
 F: include/hw/ppc/openpic_kvm.h
 F: hw/misc/fsl_lbc.c
 F: hw/misc/fsl_ddr.c
+F: hw/misc/qoriq_platform.c
+F: include/hw/misc/qoriq.h
 F: docs/system/ppc/ppce500.rst
 F: tests/functional/ppc64/test_e500.py
 F: tests/functional/ppc/test_tuxrun.py
@@ -1619,7 +1621,7 @@ M: Bernhard Beschow <shentey@gmail.com>
 L: qemu-ppc@nongnu.org
 S: Odd Fixes
 F: hw/ppc/mpc8544ds.c
-F: hw/ppc/fsl_guts.c
+F: hw/misc/fsl_guts.c
 F: pc-bios/dtb/qemu-mpc8544ds.dts
 F: pc-bios/dtb/qemu-ppce500.dts
 F: pc-bios/dtb/tabor2.dts

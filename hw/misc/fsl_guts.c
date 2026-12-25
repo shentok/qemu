@@ -20,10 +20,10 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "system/runstate.h"
-#include "target/ppc/cpu.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/registerfields.h"
 #include "hw/core/sysbus.h"
-#include "hw/ppc/ppc.h"
+#include "hw/misc/qoriq.h"
 #include "qom/object.h"
 
 #define MPC8544_GUTS_MMIO_SIZE        0x1000
@@ -100,7 +100,6 @@ static uint64_t mpc8544_guts_read(void *opaque, hwaddr addr,
 {
     GutsState *s = opaque;
     uint32_t value = 0;
-    CPUPPCState *env = cpu_env(current_cpu);
 
     addr &= MPC8544_GUTS_MMIO_SIZE - 1;
 
@@ -135,10 +134,10 @@ static uint64_t mpc8544_guts_read(void *opaque, hwaddr addr,
         value = s->reg800;
         break;
     case MPC8544_GUTS_ADDR_PVR:
-        value = env->spr[SPR_PVR];
+        value = qoriq_platform_get_pvr();
         break;
     case MPC8544_GUTS_ADDR_SVR:
-        value = env->spr[SPR_E500_SVR];
+        value = qoriq_platform_get_svr();
         break;
     case MPC8544_GUTS_ADDR_SRDS1CR1:
         value = s->srds1cr1;
@@ -187,8 +186,9 @@ static void mpc8544_guts_write(void *opaque, hwaddr addr,
         break;
     case MPC8544_GUTS_ADDR_DEVDISR:
         s->devdisr = value;
-        ppc_timebase_freeze((value & MPC8544_GUTS_DEVDISR_TB0 ? BIT(0) : 0) |
-                            (value & MPC8544_GUTS_DEVDISR_TB1 ? BIT(1) : 0));
+        qoriq_platform_hold_timers(
+            (value & MPC8544_GUTS_DEVDISR_TB0 ? BIT(0) : 0) |
+            (value & MPC8544_GUTS_DEVDISR_TB1 ? BIT(1) : 0));
         break;
     case MPC8544_GUTS_ADDR_REG800:
         s->reg800 = value;

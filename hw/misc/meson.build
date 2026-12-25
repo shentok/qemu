@@ -186,3 +186,7 @@ system_ss.add(when: 'CONFIG_QCOM_QDSP6SS_CLK', if_true: files('qcom-qdsp6ss-clk.
 # NXP QorIQ and Layerscape SoCs
 system_ss.add(when: 'CONFIG_FSL_DDR', if_true: files('fsl_ddr.c'))
 system_ss.add(when: 'CONFIG_FSL_LBC', if_true: files('fsl_lbc.c'))
+system_ss.add(when: 'CONFIG_FSL_GUTS', if_true: files(
+  'fsl_guts.c',
+  'qoriq_platform.c',
+))

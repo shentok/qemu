@@ -1,0 +1,42 @@
+/*
+ * QorIQ platform interface
+ *
+ * The global utilities and the clocking block of the QorIQ SoCs act on the
+ * cores: they identify them, release them from reset and set the rate of
+ * their timers.  How that is done depends on the architecture of the cores,
+ * PowerPC or Arm, which the machine knows.  A machine whose SoC has these
+ * blocks implements this interface; without it, the blocks do not act on
+ * the cores.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_MISC_QORIQ_H
+#define HW_MISC_QORIQ_H
+
+#include "qom/object.h"
+
+#define TYPE_QORIQ_PLATFORM "qoriq-platform"
+typedef struct QorIQPlatformClass QorIQPlatformClass;
+DECLARE_CLASS_CHECKERS(QorIQPlatformClass, QORIQ_PLATFORM, TYPE_QORIQ_PLATFORM)
+
+/**
+ * QorIQPlatformClass:
+ * @get_pvr: the processor version of the cores
+ * @get_svr: the system version the cores report, which identifies the SoC
+ * @hold_timers: hold the timers of the cores in @cpu_mask, and let the
+ * others run
+ */
+struct QorIQPlatformClass {
+    InterfaceClass parent_class;
+
+    uint32_t (*get_pvr)(Object *obj);
+    uint32_t (*get_svr)(Object *obj);
+    void (*hold_timers)(Object *obj, uint32_t cpu_mask);
+};
+
+uint32_t qoriq_platform_get_pvr(void);
+uint32_t qoriq_platform_get_svr(void);
+void qoriq_platform_hold_timers(uint32_t cpu_mask);
+
+#endif

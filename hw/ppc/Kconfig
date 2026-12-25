@@ -164,6 +164,7 @@ config E500
     select PFLASH_CFI02
     select PLATFORM_BUS
     select PPCE500_PCI
+    select FSL_GUTS
     select SDHCI
     select SERIAL_MM
     select SSI_EEPROM93CXX

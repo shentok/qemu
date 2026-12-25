@@ -50,6 +50,7 @@
 #include "hw/i2c/i2c.h"
 #include "hw/rtc/ds1338.h"
 #include "hw/sd/sdhci.h"
+#include "hw/misc/qoriq.h"
 #include "hw/misc/unimp.h"
 #include "hw/nvram/eeprom_at24c.h"
 #include "qemu/bswap.h"
@@ -1681,11 +1682,31 @@ static void ppce500_reset(MachineState *ms, ResetType type)
     ppce500_boot_reset(pms, cpu);
 }
 
+/* The QorIQ blocks of the SoC act on the e500 cores */
+static uint32_t ppce500_get_pvr(Object *obj)
+{
+    return cpu_env(first_cpu)->spr[SPR_PVR];
+}
+
+static uint32_t ppce500_get_svr(Object *obj)
+{
+    return cpu_env(first_cpu)->spr[SPR_E500_SVR];
+}
+
+static void ppce500_hold_timers(Object *obj, uint32_t cpu_mask)
+{
+    ppc_timebase_freeze(cpu_mask);
+}
+
 static void ppce500_class_init(ObjectClass *klass, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(klass);
+    QorIQPlatformClass *qpc = QORIQ_PLATFORM_CLASS(klass);
 
     mc->reset = ppce500_reset;
+    qpc->get_pvr = ppce500_get_pvr;
+    qpc->get_svr = ppce500_get_svr;
+    qpc->hold_timers = ppce500_hold_timers;
 }
 
 static const TypeInfo ppce500_info = {
@@ -1695,6 +1716,10 @@ static const TypeInfo ppce500_info = {
     .instance_size = sizeof(PPCE500MachineState),
     .class_size    = sizeof(PPCE500MachineClass),
     .class_init    = ppce500_class_init,
+    .interfaces    = (const InterfaceInfo[]) {
+        { TYPE_QORIQ_PLATFORM },
+        { }
+    },
 };
 
 static void e500_register_types(void)

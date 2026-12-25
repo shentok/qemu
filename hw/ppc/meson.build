@@ -82,11 +82,10 @@ ppc_ss.add(when: 'CONFIG_E500PLAT', if_true: files('e500plat.c'))
 ppc_ss.add(when: 'CONFIG_MPC8544DS', if_true: files('mpc8544ds.c'))
 ppc_ss.add(when: 'CONFIG_E500', if_true: files(
   'e500.c',
-  'fsl_guts.c',
   'ppce500_ccsr.c',
   'ppce500_l2cache.c',
   'ppce500_law.c',
-  'ppce500_spin.c'
+  'ppce500_spin.c',
 ))
 # PowerPC 440 Xilinx ML507 reference board.
 ppc_ss.add(when: 'CONFIG_VIRTEX', if_true: files('virtex_ml507.c'))
