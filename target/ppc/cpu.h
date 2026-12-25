@@ -1345,6 +1345,8 @@ struct CPUArchState {
     int nb_pids;     /* Number of available PID registers */
     int tlb_type;    /* Type of TLB we're dealing with */
     ppc_tlb_t tlb;   /* TLB is optional. Allocate them only if needed */
+    /* Serialises access to a TLB that the threads of a core share */
+    QemuMutex *tlb_lock;
 #ifdef CONFIG_KVM
     bool tlb_dirty;  /* Set to non-zero when modifying TLB */
     bool kvm_sw_tlb; /* non-zero if KVM SW TLB API is active */
@@ -1687,6 +1689,7 @@ void ppc_store_dawr1(CPUPPCState *env, target_ulong value);
 void ppc_store_dawrx1(CPUPPCState *env, uint32_t value);
 #endif /* !defined(CONFIG_USER_ONLY) */
 void ppc_store_msr(CPUPPCState *env, target_ulong value);
+void booke206_share_tlb(PowerPCCPU *cpu, PowerPCCPU *first);
 
 /* Time-base and decrementer management */
 uint64_t cpu_ppc_load_tbl(CPUPPCState *env);

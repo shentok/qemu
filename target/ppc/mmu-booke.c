@@ -388,6 +388,28 @@ found_tlb:
     return access_type == MMU_INST_FETCH ? -3 : -2;
 }
 
+/*
+ * Let @cpu use the TLB of @first, as the threads of an e6500 core share
+ * the TLB of their core.  A lock serialises the accesses of the threads,
+ * which may run in parallel.
+ */
+void booke206_share_tlb(PowerPCCPU *cpu, PowerPCCPU *first)
+{
+    CPUPPCState *env = &cpu->env;
+    CPUPPCState *first_env = &first->env;
+
+    assert(env->tlb_type == TLB_MAS && first_env->tlb_type == TLB_MAS);
+    assert(env->nb_tlb == first_env->nb_tlb);
+
+    if (!first_env->tlb_lock) {
+        first_env->tlb_lock = g_new(QemuMutex, 1);
+        qemu_mutex_init(first_env->tlb_lock);
+    }
+    g_free(env->tlb.tlbm);
+    env->tlb.tlbm = first_env->tlb.tlbm;
+    env->tlb_lock = first_env->tlb_lock;
+}
+
 static int mmubooke206_get_physical_address(CPUPPCState *env, hwaddr *raddr,
                                             int *prot, target_ulong address,
                                             MMUAccessType access_type,
@@ -396,6 +418,7 @@ static int mmubooke206_get_physical_address(CPUPPCState *env, hwaddr *raddr,
     ppcmas_tlb_t *tlb;
     int i, j, ret = -1;
 
+    booke206_tlb_lock(env);
     for (i = 0; i < BOOKE206_MAX_TLBN; i++) {
         int ways = booke206_tlb_ways(env, i);
         for (j = 0; j < ways; j++) {
@@ -412,6 +435,7 @@ static int mmubooke206_get_physical_address(CPUPPCState *env, hwaddr *raddr,
     }
 
 found_tlb:
+    booke206_tlb_unlock(env);
 
     qemu_log_mask(CPU_LOG_MMU, "%s: access %s " TARGET_FMT_lx " => "
                   HWADDR_FMT_plx " %d %d\n", __func__,

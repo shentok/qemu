@@ -121,6 +121,52 @@ static inline void ppc4xx_tlb_invalidate_all(CPUPPCState *env)
     tlb_flush(env_cpu(env));
 }
 
+#define BOOKE206_FLUSH_ALL ((vaddr)-1)
+
+static void booke206_flush_sibling_work(CPUState *cs, run_on_cpu_data data)
+{
+    if (data.target_ptr == BOOKE206_FLUSH_ALL) {
+        tlb_flush(cs);
+    } else {
+        tlb_flush_page(cs, data.target_ptr);
+    }
+}
+
+static void booke206_flush_barrier_work(CPUState *cs, run_on_cpu_data data)
+{
+}
+
+/*
+ * Drop the translations derived from a TLB entry that changed, or from all
+ * of them, from QEMU's TLB.  The threads of a core that share its TLB drop
+ * them as well, before the instruction that changed the entry completes:
+ * the vCPU waits for all others to leave their translation blocks, after
+ * which each sibling drops them before it runs further.
+ */
+static void booke206_flush_qemu_tlb(CPUPPCState *env, vaddr addr)
+{
+    CPUState *cs = env_cpu(env);
+    bool running = false;
+
+    booke206_flush_sibling_work(cs, RUN_ON_CPU_TARGET_PTR(addr));
+
+    if (!env->tlb_lock || current_cpu != cs) {
+        return;
+    }
+    for (int i = 0; i < cs->nr_threads; i++) {
+        CPUState *sibling = qemu_get_cpu(cs->cpu_index - env->spr[SPR_TIR] + i);
+
+        if (sibling && sibling != cs) {
+            async_run_on_cpu(sibling, booke206_flush_sibling_work,
+                             RUN_ON_CPU_TARGET_PTR(addr));
+            running |= !qatomic_read(&sibling->halted);
+        }
+    }
+    if (running) {
+        async_safe_run_on_cpu(cs, booke206_flush_barrier_work, RUN_ON_CPU_NULL);
+    }
+}
+
 static void booke206_flush_tlb(CPUPPCState *env, int flags,
                                const int check_iprot)
 {
@@ -128,6 +174,7 @@ static void booke206_flush_tlb(CPUPPCState *env, int flags,
     int i, j;
     ppcmas_tlb_t *tlb = env->tlb.tlbm;
 
+    booke206_tlb_lock(env);
     for (i = 0; i < BOOKE206_MAX_TLBN; i++) {
         if (flags & (1 << i)) {
             tlb_size = booke206_tlb_size(env, i);
@@ -139,8 +186,9 @@ static void booke206_flush_tlb(CPUPPCState *env, int flags,
         }
         tlb += booke206_tlb_size(env, i);
     }
+    booke206_tlb_unlock(env);
 
-    tlb_flush(env_cpu(env));
+    booke206_flush_qemu_tlb(env, BOOKE206_FLUSH_ALL);
 }
 
 /*****************************************************************************/
@@ -273,6 +321,16 @@ void ppc_tlb_invalidate_all(CPUPPCState *env)
         tlb_flush(env_cpu(env));
         break;
     case POWERPC_MMU_BOOKE206:
+        /*
+         * The first thread of a core resets the TLB that its threads share,
+         * so that the reset of another thread does not invalidate entries
+         * that firmware or the machine already set up.  The machine sets
+         * the thread number as the reset value of the TIR.
+         */
+        if (env->tlb_lock && env->spr_cb[SPR_TIR].default_value) {
+            tlb_flush(env_cpu(env));
+            break;
+        }
         booke206_flush_tlb(env, -1, 0);
         break;
     case POWERPC_MMU_32B:
@@ -1013,9 +1071,9 @@ void HELPER(booke_set_epsc)(CPUPPCState *env, target_ulong val)
 static inline void flush_page(CPUPPCState *env, ppcmas_tlb_t *tlb)
 {
     if (booke206_tlb_to_page_size(env, tlb) == TARGET_PAGE_SIZE) {
-        tlb_flush_page(env_cpu(env), tlb->mas2 & MAS2_EPN_MASK);
+        booke206_flush_qemu_tlb(env, tlb->mas2 & MAS2_EPN_MASK);
     } else {
-        tlb_flush(env_cpu(env));
+        booke206_flush_qemu_tlb(env, BOOKE206_FLUSH_ALL);
     }
 }
 
@@ -1077,6 +1135,7 @@ void HELPER(booke206_tlbwe)(CPUPPCState *env)
         cpu_abort(env_cpu(env), "missing HV implementation\n");
     }
 
+    booke206_tlb_lock(env);
     if (tlb->mas1 & MAS1_VALID) {
         /*
          * Invalidate the page in QEMU TLB if it was a valid entry.
@@ -1135,6 +1194,7 @@ void HELPER(booke206_tlbwe)(CPUPPCState *env)
     }
 
     flush_page(env, tlb);
+    booke206_tlb_unlock(env);
 }
 
 static inline void booke206_tlb_to_mas(CPUPPCState *env, ppcmas_tlb_t *tlb)
@@ -1160,7 +1220,9 @@ void HELPER(booke206_tlbre)(CPUPPCState *env)
     if (!tlb) {
         env->spr[SPR_BOOKE_MAS1] = 0;
     } else {
+        booke206_tlb_lock(env);
         booke206_tlb_to_mas(env, tlb);
+        booke206_tlb_unlock(env);
     }
 }
 
@@ -1174,6 +1236,7 @@ void HELPER(booke206_tlbsx)(CPUPPCState *env, target_ulong address)
     spid = (env->spr[SPR_BOOKE_MAS6] & MAS6_SPID_MASK) >> MAS6_SPID_SHIFT;
     sas = env->spr[SPR_BOOKE_MAS6] & MAS6_SAS;
 
+    booke206_tlb_lock(env);
     for (i = 0; i < BOOKE206_MAX_TLBN; i++) {
         int ways = booke206_tlb_ways(env, i);
 
@@ -1193,9 +1256,11 @@ void HELPER(booke206_tlbsx)(CPUPPCState *env, target_ulong address)
             }
 
             booke206_tlb_to_mas(env, tlb);
+            booke206_tlb_unlock(env);
             return;
         }
     }
+    booke206_tlb_unlock(env);
 
     /* no entry found, fill with defaults */
     env->spr[SPR_BOOKE_MAS0] = env->spr[SPR_BOOKE_MAS4] & MAS4_TLBSELD_MASK;
@@ -1225,6 +1290,7 @@ static inline void booke206_invalidate_ea_tlb(CPUPPCState *env, int tlbn,
     int ways = booke206_tlb_ways(env, tlbn);
     target_ulong mask;
 
+    booke206_tlb_lock(env);
     for (i = 0; i < ways; i++) {
         ppcmas_tlb_t *tlb = booke206_get_tlbm(env, tlbn, ea, i);
         if (!tlb) {
@@ -1236,6 +1302,7 @@ static inline void booke206_invalidate_ea_tlb(CPUPPCState *env, int tlbn,
             tlb->mas1 &= ~MAS1_VALID;
         }
     }
+    booke206_tlb_unlock(env);
 }
 
 void HELPER(booke206_tlbivax)(CPUPPCState *env, target_ulong address)
@@ -1283,6 +1350,7 @@ void HELPER(booke206_tlbilx1)(CPUPPCState *env, target_ulong address)
     int tlb_size;
 
     /* XXX missing LPID handling */
+    booke206_tlb_lock(env);
     for (i = 0; i < BOOKE206_MAX_TLBN; i++) {
         tlb_size = booke206_tlb_size(env, i);
         for (j = 0; j < tlb_size; j++) {
@@ -1293,7 +1361,8 @@ void HELPER(booke206_tlbilx1)(CPUPPCState *env, target_ulong address)
         }
         tlb += booke206_tlb_size(env, i);
     }
-    tlb_flush(env_cpu(env));
+    booke206_tlb_unlock(env);
+    booke206_flush_qemu_tlb(env, BOOKE206_FLUSH_ALL);
 }
 
 void HELPER(booke206_tlbilx3)(CPUPPCState *env, target_ulong address)
@@ -1311,6 +1380,7 @@ void HELPER(booke206_tlbilx3)(CPUPPCState *env, target_ulong address)
 
     /* XXX missing LPID handling */
     /* flush by pid and ea */
+    booke206_tlb_lock(env);
     for (i = 0; i < BOOKE206_MAX_TLBN; i++) {
         int ways = booke206_tlb_ways(env, i);
 
@@ -1333,7 +1403,8 @@ void HELPER(booke206_tlbilx3)(CPUPPCState *env, target_ulong address)
             tlb->mas1 &= ~MAS1_VALID;
         }
     }
-    tlb_flush(env_cpu(env));
+    booke206_tlb_unlock(env);
+    booke206_flush_qemu_tlb(env, BOOKE206_FLUSH_ALL);
 }
 
 void HELPER(booke206_tlbflush)(CPUPPCState *env, target_ulong type)

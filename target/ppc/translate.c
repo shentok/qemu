@@ -3721,6 +3721,19 @@ static void gen_tlbsx_booke206(DisasContext *ctx)
 }
 
 /* tlbwe */
+#if !defined(CONFIG_USER_ONLY)
+/*
+ * The threads of an e6500 core share its TLB: let the vCPU wait for the
+ * other threads to drop the translations of the entries it changed.
+ */
+static void gen_booke206_shared_tlb_sync(DisasContext *ctx)
+{
+    if (ctx->insns_flags2 & PPC2_TMR) {
+        ctx->base.is_jmp = DISAS_EXIT_UPDATE;
+    }
+}
+#endif
+
 static void gen_tlbwe_booke206(DisasContext *ctx)
 {
 #if defined(CONFIG_USER_ONLY)
@@ -3728,6 +3741,7 @@ static void gen_tlbwe_booke206(DisasContext *ctx)
 #else
     CHK_SV(ctx);
     gen_helper_booke206_tlbwe(tcg_env);
+    gen_booke206_shared_tlb_sync(ctx);
 #endif /* defined(CONFIG_USER_ONLY) */
 }
 
@@ -3759,12 +3773,15 @@ static void gen_tlbilx_booke206(DisasContext *ctx)
     switch ((ctx->opcode >> 21) & 0x3) {
     case 0:
         gen_helper_booke206_tlbilx0(tcg_env, t0);
+        gen_booke206_shared_tlb_sync(ctx);
         break;
     case 1:
         gen_helper_booke206_tlbilx1(tcg_env, t0);
+        gen_booke206_shared_tlb_sync(ctx);
         break;
     case 3:
         gen_helper_booke206_tlbilx3(tcg_env, t0);
+        gen_booke206_shared_tlb_sync(ctx);
         break;
     default:
         gen_inval_exception(ctx, POWERPC_EXCP_INVAL_INVAL);
