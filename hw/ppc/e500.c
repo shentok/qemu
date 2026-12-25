@@ -1693,6 +1693,15 @@ static uint32_t ppce500_get_svr(Object *obj)
     return cpu_env(first_cpu)->spr[SPR_E500_SVR];
 }
 
+static void ppce500_set_svr(Object *obj, uint32_t svr)
+{
+    CPUState *cs;
+
+    CPU_FOREACH(cs) {
+        cpu_env(cs)->spr[SPR_E500_SVR] = svr;
+    }
+}
+
 static void ppce500_hold_timers(Object *obj, uint32_t cpu_mask)
 {
     ppc_timebase_freeze(cpu_mask);
@@ -1706,6 +1715,7 @@ static void ppce500_class_init(ObjectClass *klass, const void *data)
     mc->reset = ppce500_reset;
     qpc->get_pvr = ppce500_get_pvr;
     qpc->get_svr = ppce500_get_svr;
+    qpc->set_svr = ppce500_set_svr;
     qpc->hold_timers = ppce500_hold_timers;
 }
 

@@ -24,6 +24,7 @@ DECLARE_CLASS_CHECKERS(QorIQPlatformClass, QORIQ_PLATFORM, TYPE_QORIQ_PLATFORM)
  * QorIQPlatformClass:
  * @get_pvr: the processor version of the cores
  * @get_svr: the system version the cores report, which identifies the SoC
+ * @set_svr: let the cores report @svr
  * @hold_timers: hold the timers of the cores in @cpu_mask, and let the
  * others run
  */
@@ -32,11 +33,13 @@ struct QorIQPlatformClass {
 
     uint32_t (*get_pvr)(Object *obj);
     uint32_t (*get_svr)(Object *obj);
+    void (*set_svr)(Object *obj, uint32_t svr);
     void (*hold_timers)(Object *obj, uint32_t cpu_mask);
 };
 
 uint32_t qoriq_platform_get_pvr(void);
 uint32_t qoriq_platform_get_svr(void);
+void qoriq_platform_set_svr(uint32_t svr);
 void qoriq_platform_hold_timers(uint32_t cpu_mask);
 
 #endif

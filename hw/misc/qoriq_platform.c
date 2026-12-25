@@ -32,6 +32,16 @@ uint32_t qoriq_platform_get_svr(void)
     return k && k->get_svr ? k->get_svr(obj) : 0;
 }
 
+void qoriq_platform_set_svr(uint32_t svr)
+{
+    Object *obj;
+    QorIQPlatformClass *k = qoriq_platform_class(&obj);
+
+    if (k && k->set_svr) {
+        k->set_svr(obj, svr);
+    }
+}
+
 void qoriq_platform_hold_timers(uint32_t cpu_mask)
 {
     Object *obj;
