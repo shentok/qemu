@@ -328,6 +328,27 @@ static bool pflash_sector_is_erasing(PFlashCFI02 *pfl, hwaddr offset)
     return test_bit(sector_num, pfl->sector_erase_map);
 }
 
+/*
+ * An access narrower than the bank drives only the byte lanes it addresses.
+ * A read sees only those lanes of what the device answers to a query.
+ */
+static unsigned int pflash_lane(PFlashCFI02 *pfl, hwaddr offset,
+                                unsigned int width)
+{
+    unsigned int lane = offset & (pfl->width - 1);
+
+    return pfl->be ? pfl->width - width - lane : lane;
+}
+
+static uint64_t pflash_query_lanes(PFlashCFI02 *pfl, hwaddr offset,
+                                   uint64_t resp, unsigned int width)
+{
+    if (width >= pfl->width) {
+        return resp;
+    }
+    return extract64(resp, pflash_lane(pfl, offset, width) * 8, width * 8);
+}
+
 static uint64_t pflash_read(void *opaque, hwaddr offset, unsigned int width)
 {
     PFlashCFI02 *pfl = opaque;
@@ -386,6 +407,7 @@ static uint64_t pflash_read(void *opaque, hwaddr offset, unsigned int width)
         default:
             ret = pflash_data_read(pfl, offset, width);
         }
+        ret = pflash_query_lanes(pfl, offset, ret, width);
         trace_pflash_read_done(pfl->name, boff, ret);
         break;
     case 0x10: /* Chip Erase */
@@ -407,6 +429,7 @@ static uint64_t pflash_read(void *opaque, hwaddr offset, unsigned int width)
         } else {
             ret = 0;
         }
+        ret = pflash_query_lanes(pfl, offset, ret, width);
         break;
     }
     trace_pflash_io_read(pfl->name, offset, width, ret, pfl->cmd, pfl->wcycle);
@@ -461,7 +484,11 @@ static void pflash_write(void *opaque, hwaddr offset, uint64_t value,
     uint8_t cmd;
 
     trace_pflash_io_write(pfl->name, offset, width, value, pfl->wcycle);
-    cmd = value;
+    /*
+     * The device takes commands from its lowest data lines, which a write
+     * narrower than the bank may not drive.
+     */
+    cmd = width < pfl->width && pflash_lane(pfl, offset, width) ? 0 : value;
     if (pfl->cmd != 0xA0) {
         /* Reset does nothing during chip erase and sector erase. */
         if (cmd == 0xF0 && pfl->cmd != 0x10 && pfl->cmd != 0x30) {
