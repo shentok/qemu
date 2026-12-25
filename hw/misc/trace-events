@@ -495,3 +495,7 @@ fsl_elbc_lbcr_read(uint32_t val) "lbcr -> 0x%08x"
 fsl_elbc_lbcr_write(uint32_t val) "lbcr <- 0x%08x"
 fsl_ifc_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 fsl_ifc_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+
+# qoriq_clockgen.c
+qoriq_clockgen_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
+qoriq_clockgen_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64

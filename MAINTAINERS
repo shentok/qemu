@@ -1610,6 +1610,7 @@ F: hw/intc/openpic_kvm.c
 F: include/hw/ppc/openpic_kvm.h
 F: hw/misc/fsl_lbc.c
 F: hw/misc/fsl_ddr.c
+F: hw/misc/qoriq_clockgen.c
 F: hw/misc/qoriq_platform.c
 F: include/hw/misc/qoriq.h
 F: docs/system/ppc/ppce500.rst
