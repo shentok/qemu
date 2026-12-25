@@ -1023,7 +1023,7 @@ void HELPER(booke206_tlbwe)(CPUPPCState *env)
 {
     uint32_t tlbncfg, tlbn;
     ppcmas_tlb_t *tlb;
-    uint32_t size_tlb, size_ps;
+    uint32_t size_tlb, size_ps, rasize;
     target_ulong mask;
 
 
@@ -1095,6 +1095,11 @@ void HELPER(booke206_tlbwe)(CPUPPCState *env)
 
     tlb->mas7_3 = ((uint64_t)env->spr[SPR_BOOKE_MAS7] << 32) |
         env->spr[SPR_BOOKE_MAS3];
+    rasize = (env->spr[SPR_MMUCFG] & MMUCFG_RASIZE_MASK) >> 17;
+    if (rasize) {
+        /* The entry holds only the real page number bits of the core */
+        tlb->mas7_3 &= MAKE_64BIT_MASK(0, rasize);
+    }
     tlb->mas1 = env->spr[SPR_BOOKE_MAS1];
 
     if ((env->spr[SPR_MMUCFG] & MMUCFG_MAVN) == MMUCFG_MAVN_V2) {
