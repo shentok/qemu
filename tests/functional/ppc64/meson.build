@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 test_ppc64_timeouts = {
+  'e500' : 240,
   'fadump' : 480,
   'hv' : 1000,
   'mac99' : 120,

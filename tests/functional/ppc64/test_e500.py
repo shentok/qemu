@@ -3,9 +3,9 @@
 # Boot Linux and U-Boot on the ppce500 machine
 #
 # A Linux kernel boots on the machine's built-in devices, directly and
-# through QEMU's U-Boot.  U-Boot of NXP's
-# P1020RDB-PC, P1020RDB-PD and T1042D4RDB reference boards boots from NOR
-# flash, from an SD card and from SPI flash.
+# through QEMU's U-Boot.  U-Boot of NXP's P1020RDB-PC, P1020RDB-PD,
+# T1042D4RDB and T2080RDB reference boards boots from NOR flash, from an SD
+# card and from SPI flash, and boots Linux on the T1042D4RDB and T2080RDB.
 #
 # The U-Boot images and the boards' device trees, built from Linux, come
 # from the qemu-e500 branch of https://github.com/shentok/u-boot, which
@@ -15,6 +15,8 @@
 # card and SPI flash).
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
+
+import struct
 
 from qemu_test import Asset, LinuxKernelTest, \
     exec_command_and_wait_for_pattern, \
@@ -93,6 +95,9 @@ class E500Test(LinuxKernelTest):
     ASSET_T1042D4RDB_DTB = _asset(
         't1042d4rdb.dtb',
         '81acf487ef31373562a0e7f8c9cba3437c1d8a41a63e689ae89a74132c31b2b2')
+    ASSET_T2080RDB_DTB = _asset(
+        't2080rdb.dtb',
+        '9c90b44a376642f36bba320190ca01faf430a15a532fb72a91de3e3e101c7fa6')
 
     ASSET_P1020RDB_PC_NOR = _asset(
         'P1020RDB-PC-u-boot.bin',
@@ -130,6 +135,15 @@ class E500Test(LinuxKernelTest):
     ASSET_T1042D4RDB_SPI = _asset(
         'T1042D4RDB_SPIFLASH-u-boot-with-spl-pbl.bin',
         '1b0164c746d4db1d59ab31538873bd1b21d2155971df0178be1bf79feddfad44')
+    ASSET_T2080RDB_NOR = _asset(
+        'T2080RDB-u-boot.bin',
+        'b0710bb5033f0bcd5e329c910d1641cd3b34d43e0c0e80b81fc0d582289a5cd7')
+    ASSET_T2080RDB_SD = _asset(
+        'T2080RDB_SDCARD-u-boot-with-spl-pbl.bin',
+        'dc0942cb7263d717c5f42061aad706fbb8e3fb172c55b5b7866b7d6e2cf2140b')
+    ASSET_T2080RDB_SPI = _asset(
+        'T2080RDB_SPIFLASH-u-boot-with-spl-pbl.bin',
+        '39522e0ae2bf22bb09a8c3ac535b3e6f68fce109ad85f3a6e470f4bb68928034')
 
     def _nor_image(self, firmware, size_mib):
         """Place the image at the top of an erased NOR flash image."""
@@ -259,7 +273,163 @@ class E500Test(LinuxKernelTest):
                        self.ASSET_T1042D4RDB_SPI, 64,
                        ['-cpu', 'e5500', '-m', '4G'])
 
+    # The T2080 boots like the T1042.  Its e6500 cores run two threads each.
 
+    def test_t2080rdb_nor(self):
+        self._boot_nor(self.ASSET_T2080RDB_DTB, 'T2080RDB',
+                       self.ASSET_T2080RDB_NOR, 128,
+                       ['-cpu', 'e6500', '-m', '4G'])
+
+    def test_t2080rdb_sd(self):
+        self._boot_sd(self.ASSET_T2080RDB_DTB, 'T2080RDB',
+                      self.ASSET_T2080RDB_SD, 8,
+                      ['-cpu', 'e6500', '-m', '4G'])
+
+    def test_t2080rdb_spi(self):
+        self._boot_spi(self.ASSET_T2080RDB_DTB, 'T2080RDB',
+                       self.ASSET_T2080RDB_SPI, 64,
+                       ['-cpu', 'e6500', '-m', '4G'])
+
+    # U-Boot boots the Buildroot kernel for the e5500, which also runs on
+    # the e6500, with the board's device tree.  Both come from the boot
+    # medium, 4 MiB and 8 MiB into it, and the root file system from the
+    # first partition of an SD card, 32 MiB into it.
+
+    DTB_OFFSET = 4 * 1024 * 1024
+    KERNEL_OFFSET = 8 * 1024 * 1024
+    ROOTFS_OFFSET = 32 * 1024 * 1024
+    DTB_ADDR = 0x0f000000
+    KERNEL_ADDR = 0x10000000
+
+    def _linux_card(self, dtb, firmware=None, sector=0):
+        """Make an SD card image with the root file system in its first
+        partition, the device tree and the kernel in front of it, and the
+        firmware, if any, at the given sector."""
+        path = self.scratch_file('sd.img')
+        with open(self.ASSET_BR2_E5500_ROOTFS.fetch(), 'rb') as f:
+            rootfs = f.read()
+        mbr = bytearray(512)
+        mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\0\0\0', 0x83,
+                                   b'\0\0\0', self.ROOTFS_OFFSET // 512,
+                                   len(rootfs) // 512)
+        mbr[510:512] = b'\x55\xaa'
+        with open(path, 'wb') as f:
+            f.truncate(128 * 1024 * 1024)
+            f.write(mbr)
+            if firmware:
+                with open(firmware, 'rb') as fw:
+                    f.seek(sector * 512)
+                    f.write(fw.read())
+            f.seek(self.DTB_OFFSET)
+            f.write(dtb)
+            f.seek(self.KERNEL_OFFSET)
+            f.write(self._kernel())
+            f.seek(self.ROOTFS_OFFSET)
+            f.write(rootfs)
+        return path
+
+    def _kernel(self):
+        with open(self.ASSET_BR2_E5500_UIMAGE.fetch(), 'rb') as f:
+            return f.read()
+
+    def _with_payload(self, path, dtb):
+        """Put the device tree and the kernel into a flash image."""
+        with open(path, 'r+b') as f:
+            f.seek(self.DTB_OFFSET)
+            f.write(dtb)
+            f.seek(self.KERNEL_OFFSET)
+            f.write(self._kernel())
+
+    def _boot_linux(self, dtb_asset, model, cpu, ncpus, medium, firmware,
+                    size):
+        dtb_path = dtb_asset.fetch()
+        with open(dtb_path, 'rb') as f:
+            dtb = f.read()
+        dtb_size = len(dtb)
+        kernel_size = len(self._kernel())
+        args = ['-cpu', cpu, '-m', '4G']
+
+        if medium == 'sd':
+            card = self._linux_card(dtb, firmware.fetch(), size)
+        else:
+            card = self._linux_card(dtb)
+        args += ['-drive', 'if=none,id=sd,format=raw,file=%s' % card,
+                 '-device', 'sd-card,drive=sd']
+
+        if medium == 'nor':
+            nor = self._nor_image(firmware.fetch(), size)
+            self._with_payload(nor, dtb)
+            args += ['-blockdev', 'driver=file,filename=%s,node-name=nor'
+                                  % nor,
+                     '-object', 'id=nor.0.0,drive=nor']
+            # The 128 MiB NOR flash ends at 4 GiB
+            base = 0xf0000000 - size * 1024 * 1024
+            load = ['cp.b %#x %#x %#x' % (base + self.DTB_OFFSET,
+                                          self.DTB_ADDR, dtb_size),
+                    'cp.b %#x %#x %#x' % (base + self.KERNEL_OFFSET,
+                                          self.KERNEL_ADDR, kernel_size)]
+        elif medium == 'spi':
+            spi = self._spi_image(firmware.fetch(), size)
+            self._with_payload(spi, dtb)
+            args += ['-blockdev', 'driver=file,filename=%s,node-name=spi'
+                                  % spi,
+                     '-object', 'id=flash.0,drive=spi']
+            load = ['sf probe',
+                    'sf read %#x %#x %#x' % (self.DTB_ADDR, self.DTB_OFFSET,
+                                             dtb_size),
+                    'sf read %#x %#x %#x' % (self.KERNEL_ADDR,
+                                             self.KERNEL_OFFSET, kernel_size)]
+        else:
+            def blocks(n):
+                return (n + 511) // 512
+            load = ['mmc read %#x %#x %#x' % (self.DTB_ADDR,
+                                              self.DTB_OFFSET // 512,
+                                              blocks(dtb_size)),
+                    'mmc read %#x %#x %#x' % (self.KERNEL_ADDR,
+                                              self.KERNEL_OFFSET // 512,
+                                              blocks(kernel_size))]
+
+        self._launch(dtb_asset, model, args)
+        exec_command_and_wait_for_pattern(
+            self, 'setenv bootargs console=ttyS0,115200 '
+                  'root=/dev/mmcblk0p1 rootwait', '=> ')
+        for cmd in load:
+            exec_command_and_wait_for_pattern(self, cmd, '=> ')
+        exec_command_and_wait_for_pattern(
+            self, 'bootm %#x - %#x' % (self.KERNEL_ADDR, self.DTB_ADDR),
+            'Linux version', "can't get kernel image")
+        self.wait_for_console_pattern('smp: Brought up 1 node, %d CPUs'
+                                      % ncpus)
+        self.wait_for_console_pattern('buildroot login:')
+        exec_command_and_wait_for_pattern(self, 'root', '#')
+        exec_command_and_wait_for_pattern(self, 'nproc', '%d' % ncpus)
+
+    def test_t1042d4rdb_linux_sd(self):
+        self._boot_linux(self.ASSET_T1042D4RDB_DTB, 'T1042D4RDB', 'e5500', 4,
+                         'sd', self.ASSET_T1042D4RDB_SD, 8)
+
+    def test_t1042d4rdb_linux_nor(self):
+        self._boot_linux(self.ASSET_T1042D4RDB_DTB, 'T1042D4RDB', 'e5500', 4,
+                         'nor', self.ASSET_T1042D4RDB_NOR, 128)
+
+    def test_t1042d4rdb_linux_spi(self):
+        self._boot_linux(self.ASSET_T1042D4RDB_DTB, 'T1042D4RDB', 'e5500', 4,
+                         'spi', self.ASSET_T1042D4RDB_SPI, 64)
+
+    # Linux runs both threads of the four e6500 cores, translating through
+    # page tables that the cores walk in hardware.
+
+    def test_t2080rdb_linux_sd(self):
+        self._boot_linux(self.ASSET_T2080RDB_DTB, 'T2080RDB', 'e6500', 8,
+                         'sd', self.ASSET_T2080RDB_SD, 8)
+
+    def test_t2080rdb_linux_nor(self):
+        self._boot_linux(self.ASSET_T2080RDB_DTB, 'T2080RDB', 'e6500', 8,
+                         'nor', self.ASSET_T2080RDB_NOR, 128)
+
+    def test_t2080rdb_linux_spi(self):
+        self._boot_linux(self.ASSET_T2080RDB_DTB, 'T2080RDB', 'e6500', 8,
+                         'spi', self.ASSET_T2080RDB_SPI, 64)
 
 if __name__ == '__main__':
     LinuxKernelTest.main()

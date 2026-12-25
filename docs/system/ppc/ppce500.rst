@@ -166,16 +166,18 @@ P1020RDB-PC    ``p1020rdb-pc_36b``   16 MiB     16 MiB     0            1G
 (36-bit)
 P1020RDB-PD    ``p1020rdb-pd``       64 MiB     16 MiB     0            2G
 T1042D4RDB     ``t1042d4rdb``        128 MiB    64 MiB     8            4G
+T2080RDB       ``t2080rdb``          128 MiB    64 MiB     8            4G
 ============== ===================== ========== ========== ============ ======
 
 The ``qemu-e500`` branch of https://github.com/shentok/u-boot builds
 U-Boot for these boards on GitHub, one image for each boot source, and
 publishes the images together with the device trees as releases, e.g.
 ``qemu-e500-v1``.  The images for NOR flash (``<board>-u-boot.bin``), SD
-cards (``<board>_SDCARD-u-boot-with-spl.bin`` and
-``T1042D4RDB_SDCARD-u-boot-with-spl-pbl.bin``) and SPI flash
-(``<board>_SPIFLASH-u-boot-with-spl.bin`` and
-``T1042D4RDB_SPIFLASH-u-boot-with-spl-pbl.bin``) boot on the machine;
+cards (``<board>_SDCARD-u-boot-with-spl.bin``, and
+``<board>_SDCARD-u-boot-with-spl-pbl.bin`` for the T1042D4RDB and
+T2080RDB) and SPI flash (``<board>_SPIFLASH-u-boot-with-spl.bin``, and
+``<board>_SPIFLASH-u-boot-with-spl-pbl.bin`` for the T1042D4RDB and
+T2080RDB) boot on the machine;
 the images for NAND flash do not, since the machine does not boot from
 it.  To build an image yourself, configure U-Boot with the board's
 defconfig, e.g. ``P1020RDB-PC_SDCARD_defconfig``, and set
@@ -187,7 +189,8 @@ prepends the boot block that the SoC's boot ROM reads.
 U-Boot sizes the memory from an SPD that QEMU synthesizes from ``-m``,
 except on the P1020RDB-PD, whose 2 GiB are soldered down.  Give the
 machine at least the amount listed above.  The T1042D4RDB needs ``-cpu
-e5500``; the machine takes the number of cores from the device tree.
+e5500`` and the T2080RDB ``-cpu e6500``; the machine takes the number of
+cores from the device tree, and runs both threads of each e6500 core.
 
 To boot from NOR flash, place the image at the end of an erased image of
 the board's flash, and attach it to the flash that the machine creates
@@ -211,8 +214,8 @@ the device tree, here the backend of the flash.
 
 To boot from an SD card, write the image to the given sector of a card
 image whose size is a power of two.  The P1020 boots it from the boot
-block at the start of the card, the T1042 through the pre-boot loader
-(PBL) of the SoC, which starts at sector 8:
+block at the start of the card, the T1042 and T2080 through the pre-boot
+loader (PBL) of the SoC, which starts at sector 8:
 
 .. code-block:: bash
 
@@ -227,8 +230,8 @@ block at the start of the card, the T1042 through the pre-boot loader
 To boot from SPI flash, place the image at the start of an erased image
 of the board's SPI flash, and attach it to the flash that the machine
 creates from the ``flash@0`` node of the eSPI controller.  The P1020
-boots it from the boot block, the T1042 through its PBL, both at the
-start of the flash.  The real boards select the boot source with
+boots it from the boot block, the T1042 and T2080 through their PBL, all
+at the start of the flash.  The real boards select the boot source with
 switches; the machine boots from the SD card if it holds a boot image,
 otherwise from the SPI flash:
 
@@ -247,9 +250,23 @@ U-Boot then stops at the ``=>`` prompt after its autoboot fails, as
 there is no operating system to boot.  It reports the P1020 as an
 unknown CPU, since the machine does not report the SoC's version
 register value.  Messages about the I2C bus of the SPD and failed SPD
-reads are expected, as are the QMan and BMan errors on the T1042, whose
-data path is not emulated.  ``tests/functional/ppc64/test_e500.py`` boots
-all of these images.
+reads are expected, as are the QMan and BMan errors on the T1042 and
+T2080, whose data path is not emulated.
+
+U-Boot boots Linux with the board's device tree, e.g. a kernel and the
+device tree that ``mmc read``, ``sf read`` or ``cp.b`` from the NOR flash
+put into memory, with the root file system on the SD card:
+
+.. code-block:: none
+
+  => setenv bootargs console=ttyS0,115200 root=/dev/mmcblk0p1 rootwait
+  => mmc read 0x0f000000 0x2000 0x40
+  => mmc read 0x10000000 0x4000 0x4500
+  => bootm 0x10000000 - 0x0f000000
+
+``tests/functional/ppc64/test_e500.py`` boots all of these images, and
+Linux through U-Boot of the T1042D4RDB and T2080RDB from each boot
+source.
 
 Networking
 ----------
