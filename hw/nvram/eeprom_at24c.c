@@ -45,6 +45,8 @@ struct EEPROMState {
     uint8_t asize;
 
     bool writable;
+    /* The backing file cannot be written, so writes stay in memory */
+    bool readonly;
     /* cells changed since last START? */
     bool changed;
     /* during WRITE, # of address bytes transferred */
@@ -70,7 +72,7 @@ int at24c_eeprom_event(I2CSlave *s, enum i2c_event event)
         /* fallthrough */
     case I2C_START_RECV:
         DPRINTK("clear\n");
-        if (ee->blk && ee->changed) {
+        if (ee->blk && ee->changed && !ee->readonly) {
             int ret = blk_pwrite(ee->blk, 0, ee->rsize, ee->mem, 0);
             if (ret < 0) {
                 error_report("%s: failed to write backing file", __func__);
@@ -189,14 +191,6 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
                        name, len, ee->rsize);
             return;
         }
-
-        if (blk_set_perm(ee->blk, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
-                         BLK_PERM_ALL, &error_fatal) < 0)
-        {
-            error_setg(errp, "%s: Backing file incorrect permission",
-                       name);
-            return;
-        }
     }
 
     ee->mem = g_malloc0(ee->rsize);
@@ -208,6 +202,18 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
             error_setg(errp, "%s: Failed initial sync with backing file",
                        name);
             return;
+        }
+        /*
+         * A BlockBackend only gets the permissions it asks for, and writes
+         * need BLK_PERM_WRITE.  Ask for it even when the image is
+         * read-only: that just fails, and the guest's writes then only go
+         * to memory.
+         */
+        if (blk_set_perm(ee->blk, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
+                         BLK_PERM_ALL, NULL) < 0) {
+            error_report_once("%s: backing file is read-only, writes are "
+                              "discarded", name);
+            ee->readonly = true;
         }
         DPRINTK("Reset read backing file\n");
     } else if (ee->init_rom) {
