@@ -730,12 +730,25 @@ static void pflash_write(void *opaque, hwaddr offset, uint64_t value,
     pfl->cmd = 0;
 }
 
-static const MemoryRegionOps pflash_cfi02_ops = {
-    .read = pflash_read,
-    .write = pflash_write,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 4,
-    .endianness = DEVICE_NATIVE_ENDIAN,
+/*
+ * The flash is wired to the bus in the byte order its big-endian property
+ * gives, which its commands and data follow whatever the target is.
+ */
+static const MemoryRegionOps pflash_cfi02_ops[2] = {
+    {
+        .read = pflash_read,
+        .write = pflash_write,
+        .valid.min_access_size = 1,
+        .valid.max_access_size = 4,
+        .endianness = DEVICE_LITTLE_ENDIAN,
+    },
+    {
+        .read = pflash_read,
+        .write = pflash_write,
+        .valid.min_access_size = 1,
+        .valid.max_access_size = 4,
+        .endianness = DEVICE_BIG_ENDIAN,
+    },
 };
 
 static void pflash_cfi02_fill_cfi_table(PFlashCFI02 *pfl, int nb_regions)
@@ -905,7 +918,7 @@ static void pflash_cfi02_realize(DeviceState *dev, Error **errp)
     }
 
     memory_region_init_rom_device(&pfl->orig_mem, OBJECT(pfl),
-                                  &pflash_cfi02_ops, pfl, pfl->name,
+                                  &pflash_cfi02_ops[!!pfl->be], pfl, pfl->name,
                                   pfl->chip_len, errp);
     if (*errp) {
         return;
