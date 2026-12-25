@@ -164,10 +164,16 @@ I2CSlave *at24c_eeprom_init_rom(I2CBus *bus, uint8_t address, uint32_t rom_size,
 static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
 {
     EEPROMState *ee = AT24C_EE(dev);
+    const char *name = object_get_typename(OBJECT(dev));
+
+    if (ee->rsize == 0) {
+        error_setg(errp, "%s: rom-size must be set", name);
+        return;
+    }
 
     if (ee->init_rom_size > ee->rsize) {
         error_setg(errp, "%s: init rom is larger than rom: %u > %u",
-                   TYPE_AT24C_EE, ee->init_rom_size, ee->rsize);
+                   name, ee->init_rom_size, ee->rsize);
         return;
     }
 
@@ -176,7 +182,7 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
 
         if (len != ee->rsize) {
             error_setg(errp, "%s: Backing file size %" PRId64 " != %u",
-                       TYPE_AT24C_EE, len, ee->rsize);
+                       name, len, ee->rsize);
             return;
         }
 
@@ -184,7 +190,7 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
                          BLK_PERM_ALL, &error_fatal) < 0)
         {
             error_setg(errp, "%s: Backing file incorrect permission",
-                       TYPE_AT24C_EE);
+                       name);
             return;
         }
     }
@@ -196,7 +202,7 @@ static void at24c_eeprom_realize(DeviceState *dev, Error **errp)
 
         if (ret < 0) {
             error_setg(errp, "%s: Failed initial sync with backing file",
-                       TYPE_AT24C_EE);
+                       name);
             return;
         }
         DPRINTK("Reset read backing file\n");
