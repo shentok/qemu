@@ -16,6 +16,11 @@ fsl_espi_write(const char *reg, unsigned int size, uint32_t value) "%s size: %u 
 fsl_espi_spcom(int cs, bool dual, bool to, int tranlen, int rxskip) "cs: %d, do: %d, to: %d, len: %d, skip: %d"
 fsl_espi_spmode(int cs, bool rev, bool pol, int len) "cs: %d, rev: %d, pol: %d, len: %d"
 
+# fsl_dspi.c
+fsl_dspi_read(uint64_t addr, uint32_t value) "[0x%" PRIx64 "] -> 0x%08" PRIx32
+fsl_dspi_write(uint64_t addr, uint64_t value, unsigned int size) "[0x%" PRIx64 "] <- 0x%" PRIx64 " (size %u)"
+fsl_dspi_frame(uint32_t pcs, unsigned int bits, uint32_t tx, uint32_t rx) "pcs 0x%x, %u bits: tx 0x%08" PRIx32 " rx 0x%08" PRIx32
+
 # npcm7xx_fiu.c
 
 npcm7xx_fiu_enter_reset(const char *id, int reset_type) "%s reset type: %d"

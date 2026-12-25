@@ -3,6 +3,11 @@ config FSL_ESPI
     select SSI
     select SSI_FDT
 
+config FSL_DSPI
+    bool
+    select SSI
+    select SSI_FDT
+
 config PL022
     bool
     select SSI
