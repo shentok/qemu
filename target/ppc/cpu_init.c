@@ -3050,6 +3050,11 @@ static void init_proc_e500(CPUPPCState *env, int version)
         spr_register(env, SPR_Exxx_PWRMGTCR0, "PWRMGTCR0",
                      SPR_NOACCESS, SPR_NOACCESS,
                      &spr_read_generic, &spr_write_generic32, 0);
+        /* Hardware tablewalk: indirect entries of any size, 4 KiB pages */
+        spr_register(env, SPR_BOOKE_EPTCFG, "EPTCFG",
+                     SPR_NOACCESS, SPR_NOACCESS,
+                     &spr_read_generic, SPR_NOACCESS,
+                     0x00000002);
         /* Thread identification */
         spr_register(env, SPR_TIR, "TIR",
                      SPR_NOACCESS, SPR_NOACCESS,

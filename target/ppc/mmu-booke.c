@@ -21,6 +21,7 @@
 #include "exec/page-protection.h"
 #include "exec/target_page.h"
 #include "exec/log.h"
+#include "system/memory.h"
 #include "cpu.h"
 #include "internal.h"
 #include "mmu-booke.h"
@@ -316,6 +317,11 @@ static int mmubooke206_check_tlb(CPUPPCState *env, ppcmas_tlb_t *tlb,
     bool as, pr;
     bool use_epid = mmubooke206_get_as(env, mmu_idx, &epid, &as, &pr);
 
+    /* An indirect entry only locates a page table */
+    if (tlb->mas1 & MAS1_IND) {
+        return -1;
+    }
+
     if (!use_epid) {
         if (ppcmas_tlb_check(env, tlb, raddr, address,
                              env->spr[SPR_BOOKE_PID]) >= 0) {
@@ -410,10 +416,168 @@ void booke206_share_tlb(PowerPCCPU *cpu, PowerPCCPU *first)
     env->tlb_lock = first_env->tlb_lock;
 }
 
+/* Whether an indirect entry covers the virtual address of an access */
+static bool mmubooke206_match_indirect(CPUPPCState *env, ppcmas_tlb_t *tlb,
+                                       target_ulong address,
+                                       MMUAccessType access_type, int mmu_idx)
+{
+    uint32_t epid;
+    bool as, pr;
+    bool use_epid = mmubooke206_get_as(env, mmu_idx, &epid, &as, &pr);
+
+    if (!(tlb->mas1 & MAS1_IND)) {
+        return false;
+    }
+    if (access_type == MMU_INST_FETCH) {
+        as = FIELD_EX64(env->msr, MSR, IR);
+    }
+    if (as != ((tlb->mas1 & MAS1_TS) >> MAS1_TS_SHIFT)) {
+        return false;
+    }
+    if (use_epid) {
+        return ppcmas_tlb_check(env, tlb, NULL, address, epid) >= 0;
+    }
+    return ppcmas_tlb_check(env, tlb, NULL, address,
+                            env->spr[SPR_BOOKE_PID]) >= 0 ||
+           (env->spr[SPR_BOOKE_PID1] &&
+            ppcmas_tlb_check(env, tlb, NULL, address,
+                             env->spr[SPR_BOOKE_PID1]) >= 0) ||
+           (env->spr[SPR_BOOKE_PID2] &&
+            ppcmas_tlb_check(env, tlb, NULL, address,
+                             env->spr[SPR_BOOKE_PID2]) >= 0);
+}
+
+/* Page table entry of the Embedded.Page Table category */
+#define PTE_V           0x0000000000000001ULL
+#define PTE_BAP_SR      0x0000000000000004ULL
+#define PTE_BAP_UR      0x0000000000000008ULL
+#define PTE_BAP_SW      0x0000000000000010ULL
+#define PTE_BAP_UW      0x0000000000000020ULL
+#define PTE_BAP_SX      0x0000000000000040ULL
+#define PTE_BAP_UX      0x0000000000000080ULL
+#define PTE_C           0x0000000000001000ULL
+#define PTE_U1          0x0000000000010000ULL
+#define PTE_U0          0x0000000000020000ULL
+#define PTE_R           0x0000000000040000ULL
+#define PTE_WIMGE_SHIFT 19
+#define PTE_ARPN_SHIFT  24
+/* The e6500 uses the low 28 bits of the abbreviated real page number */
+#define PTE_ARPN_BITS   28
+
+/*
+ * Hardware page table translation (e6500 core reference manual, 6.2.2):
+ * when no TLB entry translates an address, an indirect entry in TLB1 that
+ * covers it locates the page table, of which an 8 byte PTE maps each 4 KiB
+ * page of the range of the indirect entry.  A valid PTE gives an entry for
+ * TLB0, whose permissions also require the PTE's referenced bit, and its
+ * changed bit for writes.  The access that faults during the translation
+ * sets ESR[PT], and the entry is not written.
+ *
+ * Returns like mmubooke206_check_tlb(), and -1 if no indirect entry covers
+ * the address, which is a TLB miss.
+ */
+static int mmubooke206_page_table_translate(CPUPPCState *env, hwaddr *raddr,
+                                            int *prot, target_ulong address,
+                                            MMUAccessType access_type,
+                                            int mmu_idx, bool guest_visible,
+                                            bool *pt)
+{
+    ppcmas_tlb_t *ind = NULL, entry, *victim = NULL;
+    hwaddr size, epn, pte_addr;
+    uint32_t perm = 0;
+    MemTxResult res;
+    uint64_t pte;
+    int i, ways, ret;
+
+    if (!(env->spr[SPR_BOOKE_TLB0CFG] & TLBnCFG_PT)) {
+        return -1;
+    }
+    if (!FIELD_EX64(env->msr, MSR, CM)) {
+        address = (uint32_t)address;
+    }
+
+    for (i = 0; i < booke206_tlb_ways(env, 1); i++) {
+        ppcmas_tlb_t *tlb = booke206_get_tlbm(env, 1, address, i);
+
+        if (tlb && mmubooke206_match_indirect(env, tlb, address, access_type,
+                                              mmu_idx)) {
+            ind = tlb;
+            break;
+        }
+    }
+    if (!ind) {
+        return -1;
+    }
+
+    *pt = true;
+    size = booke206_tlb_to_page_size(env, ind);
+    epn = ind->mas2 & MAS2_EPN_MASK & ~(size - 1);
+    pte_addr = (ind->mas7_3 & ~(hwaddr)0xfff) +
+               ((address - epn) >> 12) * 8;
+    pte = address_space_ldq_be(env_cpu(env)->as, pte_addr,
+                               MEMTXATTRS_UNSPECIFIED, &res);
+    if (res != MEMTX_OK || !(pte & PTE_V)) {
+        qemu_log_mask(CPU_LOG_MMU, "%s: page table fault for " TARGET_FMT_lx
+                      ": PTE %016" PRIx64 " at " HWADDR_FMT_plx "\n",
+                      __func__, address, pte, pte_addr);
+        return access_type == MMU_INST_FETCH ? -3 : -2;
+    }
+
+    if (pte & PTE_R) {
+        perm |= (pte & PTE_BAP_UX ? MAS3_UX : 0) |
+                (pte & PTE_BAP_SX ? MAS3_SX : 0) |
+                (pte & PTE_BAP_UR ? MAS3_UR : 0) |
+                (pte & PTE_BAP_SR ? MAS3_SR : 0);
+        if (pte & PTE_C) {
+            perm |= (pte & PTE_BAP_UW ? MAS3_UW : 0) |
+                    (pte & PTE_BAP_SW ? MAS3_SW : 0);
+        }
+    }
+    perm |= (pte & PTE_U0 ? MAS3_U0 : 0) | (pte & PTE_U1 ? MAS3_U1 : 0);
+
+    entry.mas1 = MAS1_VALID | (ind->mas1 & (MAS1_TID_MASK | MAS1_TS)) |
+                 (2 << MAS1_TSIZE_SHIFT);
+    entry.mas2 = (address & MAS2_EPN_MASK) |
+                 ((pte >> PTE_WIMGE_SHIFT) & (MAS2_W | MAS2_I | MAS2_M |
+                                              MAS2_G | MAS2_E));
+    entry.mas7_3 = (((pte >> PTE_ARPN_SHIFT) &
+                     MAKE_64BIT_MASK(0, PTE_ARPN_BITS)) << 12) | perm;
+    entry.mas8 = ind->mas8;
+
+    ret = mmubooke206_check_tlb(env, &entry, raddr, prot, address,
+                                access_type, mmu_idx);
+    if (ret || !guest_visible) {
+        return ret;
+    }
+
+    /*
+     * Hardware selects the way of TLB0: a free one, or round-robin.  QEMU's
+     * TLBs may keep a translation of the entry replaced, but it reflects a
+     * PTE that software has not changed yet: changing it is followed by
+     * tlbilx, which flushes them.
+     */
+    ways = booke206_tlb_ways(env, 0);
+    for (i = 0; i < ways && !victim; i++) {
+        ppcmas_tlb_t *tlb = booke206_get_tlbm(env, 0, address, i);
+
+        if (tlb && !(tlb->mas1 & MAS1_VALID)) {
+            victim = tlb;
+        }
+    }
+    if (!victim) {
+        victim = booke206_get_tlbm(env, 0, address, env->last_way);
+        env->last_way = (env->last_way + 1) & (ways - 1);
+    }
+    *victim = entry;
+    *pt = false;
+    return 0;
+}
+
 static int mmubooke206_get_physical_address(CPUPPCState *env, hwaddr *raddr,
                                             int *prot, target_ulong address,
                                             MMUAccessType access_type,
-                                            int mmu_idx)
+                                            int mmu_idx, bool guest_visible,
+                                            bool *pt)
 {
     ppcmas_tlb_t *tlb;
     int i, j, ret = -1;
@@ -433,6 +597,10 @@ static int mmubooke206_get_physical_address(CPUPPCState *env, hwaddr *raddr,
             }
         }
     }
+
+    ret = mmubooke206_page_table_translate(env, raddr, prot, address,
+                                           access_type, mmu_idx,
+                                           guest_visible, pt);
 
 found_tlb:
     booke206_tlb_unlock(env);
@@ -490,6 +658,10 @@ static void booke206_update_mas_tlb_miss(CPUPPCState *env, target_ulong address,
     }
     env->spr[SPR_BOOKE_MAS1] |= (missed_tid << MAS1_TID_SHIFT);
 
+    if (env->spr[SPR_BOOKE_MAS4] & MAS4_INDD) {
+        env->spr[SPR_BOOKE_MAS1] |= MAS1_IND;
+        env->spr[SPR_BOOKE_MAS6] |= MAS6_SIND;
+    }
 
     /* next victim logic */
     env->spr[SPR_BOOKE_MAS0] |= env->last_way << MAS0_ESEL_SHIFT;
@@ -506,10 +678,12 @@ bool ppc_booke_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
     CPUPPCState *env = &cpu->env;
     hwaddr raddr;
     int prot, ret;
+    bool pt = false;
 
     if (env->mmu_model == POWERPC_MMU_BOOKE206) {
         ret = mmubooke206_get_physical_address(env, &raddr, &prot, eaddr,
-                                               access_type, mmu_idx);
+                                               access_type, mmu_idx,
+                                               guest_visible, &pt);
     } else {
         ret = mmubooke_get_physical_address(env, &raddr, &prot, eaddr,
                                             access_type);
@@ -542,13 +716,16 @@ bool ppc_booke_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
                               POWERPC_EXCP_ISI : POWERPC_EXCP_DSI;
         if (access_type != MMU_INST_FETCH) {
             env->spr[SPR_BOOKE_DEAR] = eaddr;
-            env->spr[SPR_BOOKE_ESR] = mmubooke206_esr(mmu_idx, access_type);
+            env->spr[SPR_BOOKE_ESR] = mmubooke206_esr(mmu_idx, access_type) |
+                                      (pt ? ESR_PT : 0);
+        } else if (pt) {
+            env->spr[SPR_BOOKE_ESR] = ESR_PT;
         }
         break;
     case -3:
         /* No execute protection violation */
         cs->exception_index = POWERPC_EXCP_ISI;
-        env->spr[SPR_BOOKE_ESR] = 0;
+        env->spr[SPR_BOOKE_ESR] = pt ? ESR_PT : 0;
         break;
     }
 

@@ -1070,6 +1070,10 @@ void HELPER(booke_set_epsc)(CPUPPCState *env, target_ulong val)
 
 static inline void flush_page(CPUPPCState *env, ppcmas_tlb_t *tlb)
 {
+    /* QEMU's TLB holds no translations from indirect entries */
+    if (tlb->mas1 & MAS1_IND) {
+        return;
+    }
     if (booke206_tlb_to_page_size(env, tlb) == TARGET_PAGE_SIZE) {
         booke206_flush_qemu_tlb(env, tlb->mas2 & MAS2_EPN_MASK);
     } else {
@@ -1193,6 +1197,11 @@ void HELPER(booke206_tlbwe)(CPUPPCState *env)
         tlb->mas1 &= ~MAS1_IPROT;
     }
 
+    if (!(tlbncfg & TLBnCFG_IND)) {
+        /* no indirect entries supported by TLB */
+        tlb->mas1 &= ~MAS1_IND;
+    }
+
     flush_page(env, tlb);
     booke206_tlb_unlock(env);
 }
@@ -1255,6 +1264,11 @@ void HELPER(booke206_tlbsx)(CPUPPCState *env, target_ulong address)
                 continue;
             }
 
+            if (!(tlb->mas1 & MAS1_IND) !=
+                !(env->spr[SPR_BOOKE_MAS6] & MAS6_SIND)) {
+                continue;
+            }
+
             booke206_tlb_to_mas(env, tlb);
             booke206_tlb_unlock(env);
             return;
@@ -1275,6 +1289,10 @@ void HELPER(booke206_tlbsx)(CPUPPCState *env, target_ulong address)
 
     env->spr[SPR_BOOKE_MAS1] |= (env->spr[SPR_BOOKE_MAS6] >> 16)
         << MAS1_TID_SHIFT;
+
+    if (env->spr[SPR_BOOKE_MAS4] & MAS4_INDD) {
+        env->spr[SPR_BOOKE_MAS1] |= MAS1_IND;
+    }
 
     /* next victim logic */
     env->spr[SPR_BOOKE_MAS0] |= env->last_way << MAS0_ESEL_SHIFT;
