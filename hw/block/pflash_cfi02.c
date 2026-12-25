@@ -35,6 +35,7 @@
 #include "qemu/osdep.h"
 #include "hw/block/block.h"
 #include "hw/block/flash.h"
+#include "hw/core/qdev-dt-interface.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "qapi/error.h"
@@ -47,7 +48,10 @@
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 #include "system/runstate.h"
+#include "qemu/units.h"
+#include "system/device_tree.h"
 #include "trace.h"
+#include <libfdt.h>
 
 #define PFLASH_LAZY_ROMD_THRESHOLD 42
 
@@ -1036,10 +1040,47 @@ static void pflash_cfi02_unrealize(DeviceState *dev)
     g_free(pfl->sector_erase_map);
 }
 
+/*
+ * The NOR flash of the QorIQ and Layerscape boards, such as the Spansion
+ * S29GL01GS, an x8/x16 part in uniform 128 KiB sectors used at the width of
+ * its bank.  The boards wire it big-endian.
+ */
+static void pflash_cfi02_handle_device_tree_node_pre(DeviceState *dev, int node,
+                                                     QDevFdtContext *context)
+{
+    const int sector_len = 128 * KiB;
+    const void *fdt = context->fdt;
+    const fdt32_t *bank_width;
+    /*
+     * The flash is as large as the board decodes it.  Its backend, if any,
+     * is given with "-object id=<node>,drive=<block device>", which is
+     * applied just before the flash is realized.
+     */
+    uint64_t size = qemu_fdt_get_reg_size(fdt, node, 0);
+
+    bank_width = fdt_getprop(fdt, node, "bank-width", NULL);
+
+    assert(QEMU_IS_ALIGNED(size, sector_len));
+    qdev_prop_set_uint32(dev, "num-blocks", size / sector_len);
+    qdev_prop_set_uint32(dev, "sector-length", sector_len);
+    qdev_prop_set_uint8(dev, "width", bank_width ? fdt32_to_cpu(*bank_width)
+                                                 : 1);
+    qdev_prop_set_uint8(dev, "big-endian", 1);
+    qdev_prop_set_uint16(dev, "id0", 0x0001);
+    qdev_prop_set_uint16(dev, "id1", 0x227e);
+    qdev_prop_set_uint16(dev, "id2", 0x2228);
+    qdev_prop_set_uint16(dev, "id3", 0x2201);
+    qdev_prop_set_uint16(dev, "unlock-addr0", 0x555);
+    qdev_prop_set_uint16(dev, "unlock-addr1", 0x2aa);
+    qdev_prop_set_string(dev, "name", fdt_get_name(fdt, node, NULL));
+}
+
 static void pflash_cfi02_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    DeviceDeviceTreeIfClass *dt = DEVICE_DT_IF_CLASS(klass);
 
+    dt->handle_device_tree_node_pre = pflash_cfi02_handle_device_tree_node_pre;
     dc->realize = pflash_cfi02_realize;
     device_class_set_legacy_reset(dc, pflash_cfi02_reset);
     dc->unrealize = pflash_cfi02_unrealize;
@@ -1048,19 +1089,24 @@ static void pflash_cfi02_class_init(ObjectClass *klass, const void *data)
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
 }
 
-static const TypeInfo pflash_cfi02_info = {
-    .name           = TYPE_PFLASH_CFI02,
-    .parent         = TYPE_SYS_BUS_DEVICE,
-    .instance_size  = sizeof(PFlashCFI02),
-    .class_init     = pflash_cfi02_class_init,
+static const TypeInfo pflash_cfi02_types[] = {
+    {
+        .name           = TYPE_PFLASH_CFI02,
+        .parent         = TYPE_SYS_BUS_DEVICE,
+        .instance_size  = sizeof(PFlashCFI02),
+        .class_init     = pflash_cfi02_class_init,
+        .interfaces     = (const InterfaceInfo[]) {
+            { TYPE_DEVICE_DT_IF },
+            { },
+        },
+    },
+    {
+        .name           = "cfi-flash",
+        .parent         = TYPE_PFLASH_CFI02,
+    },
 };
 
-static void pflash_cfi02_register_types(void)
-{
-    type_register_static(&pflash_cfi02_info);
-}
-
-type_init(pflash_cfi02_register_types)
+DEFINE_TYPES(pflash_cfi02_types)
 
 PFlashCFI02 *pflash_cfi02_register(hwaddr base,
                                    const char *name,

@@ -160,6 +160,7 @@ config E500
     select FSL_ESPI
     select FSL_MPIC
     select PFLASH_CFI01
+    select PFLASH_CFI02
     select PLATFORM_BUS
     select PPCE500_PCI
     select SDHCI
