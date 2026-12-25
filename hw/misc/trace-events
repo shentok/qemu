@@ -478,6 +478,7 @@ tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 
 # fsl_guts.c
 fsl_guts_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"
 fsl_guts_write(uint64_t addr, uint64_t val) "[0x%" PRIx64 "] <- 0x%08" PRIx64
+fsl_guts_release_core(int cpu) "releasing core %d"
 
 # fsl_ddr.c
 fsl_ddr_read(uint64_t addr, uint32_t val) "[0x%" PRIx64 "] -> 0x%08x"

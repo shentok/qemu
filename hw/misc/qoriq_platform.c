@@ -52,6 +52,16 @@ void qoriq_platform_hold_timers(uint32_t cpu_mask)
     }
 }
 
+void qoriq_platform_release_core(CPUState *cs, uint32_t pir)
+{
+    Object *obj;
+    QorIQPlatformClass *k = qoriq_platform_class(&obj);
+
+    if (k && k->release_core) {
+        k->release_core(obj, cs, pir);
+    }
+}
+
 static const TypeInfo types[] = {
     {
         .name       = TYPE_QORIQ_PLATFORM,

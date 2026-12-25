@@ -32,6 +32,7 @@
 #include "system/physmem.h"
 #include "system/system.h"
 #include "system/kvm.h"
+#include "system/hw_accel.h"
 #include "system/reset.h"
 #include "kvm_ppc.h"
 #include "system/device_tree.h"
@@ -974,6 +975,34 @@ static uint64_t mmubooke_initial_mapsize(CPUPPCState *env)
     return (1ULL << 10 << tsize);
 }
 
+static void ppce500_release_cpu_work(CPUState *cs, run_on_cpu_data data)
+{
+    CPUPPCState *env = cpu_env(cs);
+    ppcmas_tlb_t *tlb = booke206_get_tlbm(env, 1, 0, 0);
+
+    cpu_synchronize_state(cs);
+    env->spr[SPR_BOOKE_PIR] = data.host_int;
+    booke206_set_tlb(tlb, 0xfffff000, 0xfffff000, 4 * KiB);
+    tlb->mas1 |= MAS1_IPROT;
+    env->nip = 0xfffffffc;
+#ifdef CONFIG_KVM
+    env->tlb_dirty = true;
+#endif
+
+    cs->halted = 0;
+    cs->exception_index = -1;
+    cpu_resume(cs);
+}
+
+/*
+ * A released core starts as out of reset: at the reset vector, with the
+ * boot page at the top of the 32 bit address space mapped by TLB1 entry 0.
+ */
+void ppce500_release_cpu(CPUState *cs, uint32_t pir)
+{
+    async_run_on_cpu(cs, ppce500_release_cpu_work, RUN_ON_CPU_HOST_INT(pir));
+}
+
 static void ppce500_cpu_reset_sec(void *opaque)
 {
     PowerPCCPU *cpu = opaque;
@@ -1707,6 +1736,11 @@ static void ppce500_hold_timers(Object *obj, uint32_t cpu_mask)
     ppc_timebase_freeze(cpu_mask);
 }
 
+static void ppce500_release_core(Object *obj, CPUState *cs, uint32_t pir)
+{
+    ppce500_release_cpu(cs, pir);
+}
+
 static void ppce500_class_init(ObjectClass *klass, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(klass);
@@ -1717,6 +1751,7 @@ static void ppce500_class_init(ObjectClass *klass, const void *data)
     qpc->get_svr = ppce500_get_svr;
     qpc->set_svr = ppce500_set_svr;
     qpc->hold_timers = ppce500_hold_timers;
+    qpc->release_core = ppce500_release_core;
 }
 
 static const TypeInfo ppce500_info = {

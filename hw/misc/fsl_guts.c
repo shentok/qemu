@@ -14,11 +14,19 @@
  *
  * The documentation for this device is noted in the MPC8544 documentation,
  * file name "MPC8544ERM.pdf". You can easily find it on the web.
+ *
+ * The QorIQ chassis 2 SoCs call the block device configuration (DCFG).
+ * Firmware learns from it which SoC it runs on, which cores exist and how
+ * the board strapped the SoC (the reset configuration word), and releases
+ * the secondary cores through its boot release register.
  */
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/units.h"
 #include "system/runstate.h"
+#include "hw/core/boards.h"
+#include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/registerfields.h"
 #include "hw/core/resettable.h"
@@ -81,6 +89,19 @@ REG32(GUTS_PORPLLSR, 0x00)
 #define MPC8544_GUTS_DDR_RATIO        12
 #define MPC8544_GUTS_PLAT_RATIO       6
 
+/* QorIQ chassis 2 */
+#define DCFG_ADDR_BRRL                0x0e4
+#define DCFG_ADDR_TP_ITYP0            0x740
+#define DCFG_ADDR_TP_CLUSTER0         0x840
+#define DCFG_NUM_CLUSTERS             16
+#define DCFG_TP_END    (DCFG_ADDR_TP_CLUSTER0 + 8 * DCFG_NUM_CLUSTERS)
+
+/* Topology initiator type: available PowerPC core */
+#define TP_ITYP_AV_PPC      0x3
+#define TP_CLUSTER_EOC      0x80000000u
+/* Initiator slot pointing at a type register that reports no initiator */
+#define TP_INIT_NONE        0x3f
+
 #define TYPE_FSL_GUTS "fsl-guts"
 OBJECT_DECLARE_TYPE(GutsState, GutsClass, FSL_GUTS)
 
@@ -106,6 +127,9 @@ struct GutsState {
     uint32_t pmuxcr2;
     uint32_t devdisr;
     uint32_t reg800;
+
+    /* QorIQ chassis 2 */
+    uint32_t regs[GUTS_MMIO_SIZE / 4];
 };
 
 struct GutsClass {
@@ -359,6 +383,119 @@ static void mpc8544_guts_soc_class_init(ObjectClass *klass, const void *data)
     k->soc_svr = (uintptr_t)data;
 }
 
+/* QorIQ chassis 2 */
+
+static uint32_t dcfg_topology(hwaddr addr)
+{
+    unsigned int ncores = MACHINE(qdev_get_machine())->smp.cpus;
+    unsigned int n;
+
+    if (addr < DCFG_ADDR_TP_CLUSTER0) {
+        /* Initiators 0 to ncores - 1 are the cores */
+        n = (addr - DCFG_ADDR_TP_ITYP0) / 4;
+        return n < ncores ? TP_ITYP_AV_PPC : 0;
+    }
+
+    /* Each core is a cluster of its own; only the lower word is used */
+    if ((addr - DCFG_ADDR_TP_CLUSTER0) % 8 != 4) {
+        return 0;
+    }
+    n = (addr - DCFG_ADDR_TP_CLUSTER0) / 8;
+    if (n >= ncores) {
+        return 0;
+    }
+    return (n == ncores - 1 ? TP_CLUSTER_EOC : 0) |
+           TP_INIT_NONE << 24 | TP_INIT_NONE << 16 | TP_INIT_NONE << 8 | n;
+}
+
+static void dcfg_write_brr(GutsState *s, uint32_t value)
+{
+    uint32_t released = value & ~s->regs[DCFG_ADDR_BRRL / 4];
+    CPUState *cs;
+
+    s->regs[DCFG_ADDR_BRRL / 4] |= value;
+
+    CPU_FOREACH(cs) {
+        if (cs->cpu_index && cs->cpu_index < 32 &&
+            (released & BIT(cs->cpu_index))) {
+            /*
+             * The power-on PIR encodes the topology, which firmware decodes
+             * and then renumbers: each core is a cluster of its own (see
+             * dcfg_topology()), and clusters count in steps of 0x20.
+             */
+            trace_fsl_guts_release_core(cs->cpu_index);
+            qoriq_platform_release_core(cs, cs->cpu_index << 5);
+        }
+    }
+}
+
+static uint32_t dcfg_read(GutsState *s, hwaddr addr)
+{
+    switch (addr) {
+    case DCFG_ADDR_TP_ITYP0 ... DCFG_TP_END - 1:
+        return dcfg_topology(addr);
+    default:
+        return s->regs[addr / 4];
+    }
+}
+
+static void dcfg_write(GutsState *s, hwaddr addr, uint32_t value)
+{
+    switch (addr) {
+    case DCFG_ADDR_BRRL:
+        /* Cores stay released until the next reset */
+        dcfg_write_brr(s, value);
+        break;
+    case DCFG_ADDR_TP_ITYP0 ... DCFG_TP_END - 1:
+        /* Read-only */
+        break;
+    default:
+        s->regs[addr / 4] = value;
+        break;
+    }
+}
+
+static void dcfg_reset(GutsState *s)
+{
+    /* The boot core is released by the reset configuration */
+    memset(s->regs, 0, sizeof(s->regs));
+    s->regs[DCFG_ADDR_BRRL / 4] = 1;
+}
+
+static const Property dcfg_properties[] = {
+    DEFINE_PROP_UINT32("svr", GutsState, svr, 0),
+    /* Reset configuration word of the T1040D4RDB (SerDes protocol 0x66) */
+    DEFINE_PROP_UINT32("rcwsr1", GutsState, rcwsr[0], 0x0c18000e),
+    DEFINE_PROP_UINT32("rcwsr2", GutsState, rcwsr[1], 0x0e000000),
+    DEFINE_PROP_UINT32("rcwsr3", GutsState, rcwsr[2], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr4", GutsState, rcwsr[3], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr5", GutsState, rcwsr[4], 0x66000002),
+    DEFINE_PROP_UINT32("rcwsr6", GutsState, rcwsr[5], 0x40000002),
+    DEFINE_PROP_UINT32("rcwsr7", GutsState, rcwsr[6], 0x6c027000),
+    DEFINE_PROP_UINT32("rcwsr8", GutsState, rcwsr[7], 0x01000000),
+    DEFINE_PROP_UINT32("rcwsr9", GutsState, rcwsr[8], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr10", GutsState, rcwsr[9], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr11", GutsState, rcwsr[10], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr12", GutsState, rcwsr[11], 0x00030810),
+    DEFINE_PROP_UINT32("rcwsr13", GutsState, rcwsr[12], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr14", GutsState, rcwsr[13], 0x0342580f),
+    DEFINE_PROP_UINT32("rcwsr15", GutsState, rcwsr[14], 0x00000000),
+    DEFINE_PROP_UINT32("rcwsr16", GutsState, rcwsr[15], 0x00000000),
+};
+
+static void dcfg_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    GutsClass *k = FSL_GUTS_CLASS(klass);
+
+    k->read = dcfg_read;
+    k->write = dcfg_write;
+    k->reset = dcfg_reset;
+    /* T1040 revision 1.1 */
+    k->soc_svr = 0x85200011;
+    device_class_set_props(dc, dcfg_properties);
+}
+
 static const TypeInfo guts_types[] = {
     {
         .name          = TYPE_FSL_GUTS,
@@ -390,6 +527,11 @@ static const TypeInfo guts_types[] = {
         .name          = "fsl,mpc8544-guts",
         .parent        = TYPE_MPC8544_GUTS,
         .class_init    = mpc8544_guts_soc_class_init,
+    },
+    {
+        .name          = "fsl,t1040-device-config",
+        .parent        = TYPE_FSL_GUTS,
+        .class_init    = dcfg_class_init,
     },
 };
 

@@ -27,6 +27,8 @@ DECLARE_CLASS_CHECKERS(QorIQPlatformClass, QORIQ_PLATFORM, TYPE_QORIQ_PLATFORM)
  * @set_svr: let the cores report @svr
  * @hold_timers: hold the timers of the cores in @cpu_mask, and let the
  * others run
+ * @release_core: start the held core @cs, as the boot release register
+ * does; @pir is the power-on processor ID of the core
  */
 struct QorIQPlatformClass {
     InterfaceClass parent_class;
@@ -35,11 +37,13 @@ struct QorIQPlatformClass {
     uint32_t (*get_svr)(Object *obj);
     void (*set_svr)(Object *obj, uint32_t svr);
     void (*hold_timers)(Object *obj, uint32_t cpu_mask);
+    void (*release_core)(Object *obj, CPUState *cs, uint32_t pir);
 };
 
 uint32_t qoriq_platform_get_pvr(void);
 uint32_t qoriq_platform_get_svr(void);
 void qoriq_platform_set_svr(uint32_t svr);
 void qoriq_platform_hold_timers(uint32_t cpu_mask);
+void qoriq_platform_release_core(CPUState *cs, uint32_t pir);
 
 #endif
