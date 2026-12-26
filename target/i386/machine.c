@@ -616,6 +616,24 @@ static const VMStateDescription vmstate_amd_syscfg = {
     }
 };
 
+static bool amd_smm_mask_needed(void *opaque)
+{
+    X86CPU *cpu = opaque;
+
+    return cpu->env.amd_smm_mask != 0;
+}
+
+static const VMStateDescription vmstate_amd_smm_mask = {
+    .name = "cpu/amd_smm_mask",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = amd_smm_mask_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(env.amd_smm_mask, X86CPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_msr_smi_count = {
     .name = "cpu/msr_smi_count",
     .version_id = 1,
@@ -1952,6 +1970,7 @@ const VMStateDescription vmstate_x86_cpu = {
         &vmstate_tsc_khz,
         &vmstate_msr_smi_count,
         &vmstate_amd_syscfg,
+        &vmstate_amd_smm_mask,
         &vmstate_pkru,
         &vmstate_pkrs,
         &vmstate_spec_ctrl,

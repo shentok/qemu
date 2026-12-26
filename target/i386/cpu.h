@@ -511,6 +511,8 @@ typedef enum X86Seg {
 #define MSR_AMD_SYSCFG                  0xc0010010
 #define AMD_SYSCFG_MTRR_FIX_DRAM_EN     (1ULL << 18)
 #define AMD_SYSCFG_MTRR_FIX_DRAM_MOD_EN (1ULL << 19)
+#define MSR_AMD_SMM_MASK                0xc0010113
+#define AMD_SMM_MASK_AVALID             (1ULL << 0)
 /* RdDram and WrDram of each entry of a fixed-range MTRR */
 #define AMD_MTRR_FIX_DRAM_BITS          0x1818181818181818ULL
 
@@ -2287,6 +2289,7 @@ typedef struct CPUArchState {
     uint64_t mtrr_fixed[11];
     uint64_t mtrr_deftype;
     uint64_t amd_syscfg;
+    uint64_t amd_smm_mask;
     MTRRVar mtrr_var[MSR_MTRRcap_VCNT];
 
     /* For KVM */

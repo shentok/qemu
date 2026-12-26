@@ -14,6 +14,9 @@
  * private RAM at such a range instead. This is only done while the bits are
  * enabled in SYSCFG, as some firmware types all fixed ranges write-back.
  *
+ * SMM_MASK.AValid overrides all this for 0xa0000-0xbffff: The range is DRAM in
+ * SMM and memory mapped I/O otherwise.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -43,6 +46,12 @@
 #define AMD_MTRR_DEFTYPE_E      (1ULL << 11)
 
 /* one view per CPU address space */
+enum {
+    AMD_MTRR_VIEW_NORMAL,
+    AMD_MTRR_VIEW_SMM,
+    AMD_MTRR_VIEWS,
+};
+
 typedef struct AMDMTRRView {
     MemoryRegion container;
     PAMMemoryRegion chunk[AMD_MTRR_CHUNKS];
@@ -54,7 +63,7 @@ struct AMDMTRR {
     MemoryRegion car_ram;
     AddressSpace dram_as;
     AddressSpace mmio_as;
-    AMDMTRRView view[2];
+    AMDMTRRView view[AMD_MTRR_VIEWS];
 };
 
 static void amd_mtrr_chunk_range(int chunk, uint32_t *start, uint32_t *size)
@@ -100,7 +109,9 @@ void x86_amd_mtrr_update(CPUX86State *env)
     for (i = 0; i < AMD_MTRR_CHUNKS; i++) {
         uint8_t type = amd_mtrr_type(env, i);
         uint8_t mode = 0;
-        bool car = dram_bits && fixed &&
+        bool smram = m->has_dram_bits && i < AMD_MTRR_16K_CHUNKS &&
+                     (env->amd_smm_mask & AMD_SMM_MASK_AVALID);
+        bool car = !smram && dram_bits && fixed &&
                    (type & AMD_MTRR_TYPE_MASK) == MSR_MTRR_MEM_TYPE_WB &&
                    !(type & (AMD_MTRR_RDDRAM | AMD_MTRR_WRDRAM));
 
@@ -112,6 +123,9 @@ void x86_amd_mtrr_update(CPUX86State *env)
         for (v = 0; v < ARRAY_SIZE(m->view); v++) {
             PAMMemoryRegion *pam = &m->view[v].chunk[i];
 
+            if (smram) {
+                mode = v == AMD_MTRR_VIEW_SMM ? 3 : 0;
+            }
             memory_region_set_enabled(&m->view[v].car[i], car);
             if (m->has_dram_bits) {
                 pam_update(pam, mode);
@@ -126,7 +140,7 @@ void x86_amd_mtrr_update(CPUX86State *env)
 void x86_amd_mtrr_init(X86CPU *cpu)
 {
     MemoryRegion *dram, *mmio;
-    MemoryRegion *roots[2];
+    MemoryRegion *roots[AMD_MTRR_VIEWS];
     g_autofree char *name = NULL;
     struct AMDMTRR *m;
     int i, v;
@@ -148,8 +162,8 @@ void x86_amd_mtrr_init(X86CPU *cpu)
         address_space_init(&m->mmio_as, mmio, "amd-mtrr-mmio");
     }
 
-    roots[0] = cpu->cpu_as_normal;
-    roots[1] = cpu->cpu_as_root;
+    roots[AMD_MTRR_VIEW_NORMAL] = cpu->cpu_as_normal;
+    roots[AMD_MTRR_VIEW_SMM] = cpu->cpu_as_root;
 
     memory_region_transaction_begin();
     for (v = 0; v < ARRAY_SIZE(m->view); v++) {

@@ -18,6 +18,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/log.h"
 #include "qemu/main-loop.h"
 #include "cpu.h"
 #include "exec/helper-proto.h"
@@ -325,6 +326,14 @@ void HELPER(wrmsr)(CPUX86State *env)
         env->amd_syscfg = val;
         x86_amd_mtrr_update(env);
         break;
+    case MSR_AMD_SMM_MASK:
+        if (val & ~AMD_SMM_MASK_AVALID) {
+            qemu_log_mask(LOG_UNIMP, "SMM_MASK: only AValid is implemented, "
+                          "got 0x%" PRIx64 "\n", val);
+        }
+        env->amd_smm_mask = val;
+        x86_amd_mtrr_update(env);
+        break;
     case MSR_MCG_STATUS:
         env->mcg_status = val;
         break;
@@ -507,6 +516,9 @@ void HELPER(rdmsr)(CPUX86State *env)
         break;
     case MSR_AMD_SYSCFG:
         val = env->amd_syscfg;
+        break;
+    case MSR_AMD_SMM_MASK:
+        val = env->amd_smm_mask;
         break;
     case MSR_MTRRcap:
         if (env->features[FEAT_1_EDX] & CPUID_MTRR) {
