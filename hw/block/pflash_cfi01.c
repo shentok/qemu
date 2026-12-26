@@ -46,6 +46,7 @@
 #include "qemu/error-report.h"
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
+#include "qemu/units.h"
 #include "qemu/log.h"
 #include "qemu/option.h"
 #include "hw/core/sysbus.h"
@@ -81,6 +82,7 @@ struct PFlashCFI01 {
     uint64_t counter;
     uint32_t writeblock_size;
     uint32_t page_length;
+    uint32_t erase_length;
     uint64_t page_offset;
     uint32_t page_bytes;
     MemoryRegion mem;
@@ -455,6 +457,21 @@ static void pflash_blk_write_flush(PFlashCFI01 *pfl)
     pfl->blk_offset = -1;
 }
 
+static void pflash_jedec_block_erase(PFlashCFI01 *pfl, hwaddr offset)
+{
+    uint64_t total_len = pfl->sector_len * pfl->nb_blocs;
+    uint64_t len = MIN(pfl->erase_length, total_len);
+
+    offset = QEMU_ALIGN_DOWN(offset, len);
+    len = MIN(len, total_len - offset);
+    trace_pflash_write_block_erase(pfl->name, offset, len);
+
+    if (!pfl->ro) {
+        memset(pfl->storage + offset, 0xff, len);
+        pflash_update(pfl, offset, len);
+    }
+}
+
 /* discard block update buffer changes */
 static void pflash_blk_write_abort(PFlashCFI01 *pfl)
 {
@@ -644,6 +661,10 @@ static void pflash_write(PFlashCFI01 *pfl, hwaddr offset,
         case 0x55:
             if ((offset & 0xffff) == 0x5555) {
                 switch (cmd) {
+                case 0x80: /* erase, needs another unlock sequence */
+                    pfl->cmd = cmd;
+                    pfl->wcycle++;
+                    break;
                 case 0x90: /* product identification */
                     pfl->cmd = cmd;
                     pfl->wcycle = 0;
@@ -742,6 +763,12 @@ static void pflash_write(PFlashCFI01 *pfl, hwaddr offset,
         break;
     case 3: /* Confirm mode */
         switch (pfl->cmd) {
+        case 0x80: /* JEDEC erase */
+            if (cmd != 0xaa || (offset & 0xffff) != 0x5555) {
+                goto error_flash;
+            }
+            pfl->wcycle++;
+            break;
         case 0xe8: /* Block write */
             if ((cmd == 0xd0) && !(pfl->status & 0x10)) {
                 pflash_blk_write_flush(pfl);
@@ -757,6 +784,18 @@ static void pflash_write(PFlashCFI01 *pfl, hwaddr offset,
             goto error_flash;
         }
         break;
+    case 4: /* JEDEC erase */
+        if (cmd != 0x55 || (offset & 0x7fff) != 0x2aaa) {
+            goto error_flash;
+        }
+        pfl->wcycle++;
+        break;
+    case 5: /* JEDEC erase */
+        if (cmd != 0x30) {
+            goto error_flash;
+        }
+        pflash_jedec_block_erase(pfl, offset);
+        goto mode_read_array;
     default:
         /* Should never happen */
         trace_pflash_write(pfl->name, "invalid write state");
@@ -921,6 +960,10 @@ static void pflash_cfi01_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "attribute \"sector-length\" not specified or zero.");
         return;
     }
+    if (!is_power_of_2(pfl->erase_length)) {
+        error_setg(errp, "attribute \"erase-length\" must be a power of two.");
+        return;
+    }
     if (pfl->nb_blocs == 0) {
         error_setg(errp, "attribute \"num-blocks\" not specified or zero.");
         return;
@@ -1013,6 +1056,8 @@ static const Property pflash_cfi01_properties[] = {
     DEFINE_PROP_UINT64("sector-length", PFlashCFI01, sector_len, 0),
     /* Page size for the A0 page program command; 0 means single byte */
     DEFINE_PROP_UINT32("page-length", PFlashCFI01, page_length, 0),
+    /* Block size for the JEDEC block erase command */
+    DEFINE_PROP_UINT32("erase-length", PFlashCFI01, erase_length, 64 * KiB),
     /* width here is the overall width of this QEMU device in bytes.
      * The QEMU device may be emulating a number of flash devices
      * wired up in parallel; the width of each individual flash
