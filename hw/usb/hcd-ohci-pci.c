@@ -27,6 +27,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
 #include "trace.h"
+#include "hw/southbridge/nforce2.h"
 #include "hcd-ohci.h"
 #include "qom/object.h"
 
@@ -58,13 +59,14 @@ static void ohci_pci_die(struct OHCIState *ohci)
                  PCI_STATUS_DETECTED_PARITY);
 }
 
-static void usb_ohci_realize_pci(PCIDevice *dev, Error **errp)
+static void usb_ohci_realize_pci_pin(PCIDevice *dev, uint8_t pin,
+                                     Error **errp)
 {
     Error *err = NULL;
     OHCIPCIState *ohci = PCI_OHCI(dev);
 
     dev->config[PCI_CLASS_PROG] = 0x10; /* OHCI */
-    dev->config[PCI_INTERRUPT_PIN] = 0x01; /* interrupt pin A */
+    dev->config[PCI_INTERRUPT_PIN] = pin;
 
     usb_ohci_init(&ohci->state, DEVICE(dev), ohci->num_ports, 0,
                   ohci->masterbus, ohci->firstport,
@@ -76,6 +78,17 @@ static void usb_ohci_realize_pci(PCIDevice *dev, Error **errp)
 
     ohci->state.irq = pci_allocate_irq(dev);
     pci_register_bar(dev, 0, 0, &ohci->state.mem);
+}
+
+static void usb_ohci_realize_pci(PCIDevice *dev, Error **errp)
+{
+    usb_ohci_realize_pci_pin(dev, 0x01, errp); /* interrupt pin A */
+}
+
+/* Each function of the multifunction device has an interrupt pin of its own */
+static void nforce2_ohci_realize(PCIDevice *dev, Error **errp)
+{
+    usb_ohci_realize_pci_pin(dev, PCI_FUNC(dev->devfn) + 1, errp);
 }
 
 static void usb_ohci_exit(PCIDevice *dev)
@@ -143,6 +156,26 @@ static void ohci_pci_class_init(ObjectClass *klass, const void *data)
     device_class_set_legacy_reset(dc, usb_ohci_reset_pci);
 }
 
+static void nforce2_ohci_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+
+    k->realize = nforce2_ohci_realize;
+    k->vendor_id = PCI_VENDOR_ID_NVIDIA;
+    k->device_id = 0x0067;
+    k->revision = 0xa4;
+    dc->desc = "nForce2 USB controller";
+    /* Reason: part of the southbridge */
+    dc->user_creatable = false;
+}
+
+static const TypeInfo nforce2_ohci_info = {
+    .name          = TYPE_NFORCE2_OHCI,
+    .parent        = TYPE_PCI_OHCI,
+    .class_init    = nforce2_ohci_class_init,
+};
+
 static const TypeInfo ohci_pci_info = {
     .name          = TYPE_PCI_OHCI,
     .parent        = TYPE_PCI_DEVICE,
@@ -157,6 +190,7 @@ static const TypeInfo ohci_pci_info = {
 static void ohci_pci_register_types(void)
 {
     type_register_static(&ohci_pci_info);
+    type_register_static(&nforce2_ohci_info);
 }
 
 type_init(ohci_pci_register_types)

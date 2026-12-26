@@ -26,6 +26,8 @@
 
 #define NFORCE2_IO_BLOCK_SIZE 0x100
 
+#define NFORCE2_NUM_OHCI 2
+
 enum {
     NFORCE2_IO_PM,      /* config 0x60: power management */
     NFORCE2_IO_SYSCTL,  /* config 0x64: system control */
@@ -626,6 +628,21 @@ static void nforce2_lpc_realize(PCIDevice *d, Error **errp)
     object_property_add_child(OBJECT(s), "smbus", OBJECT(s->smbus));
     if (!pci_realize_and_unref(s->smbus, pci_get_bus(d), errp)) {
         return;
+    }
+
+    /*
+     * Device +1: USB. It is always present as the BIOS writes to address 0
+     * if there is none.
+     */
+    for (i = 0; i < NFORCE2_NUM_OHCI; i++) {
+        g_autofree char *name = g_strdup_printf("ohci%d", i);
+        PCIDevice *ohci = pci_new_multifunction(
+            PCI_DEVFN(PCI_SLOT(d->devfn) + 1, i), TYPE_NFORCE2_OHCI);
+
+        object_property_add_child(OBJECT(s), name, OBJECT(ohci));
+        if (!pci_realize_and_unref(ohci, pci_get_bus(d), errp)) {
+            return;
+        }
     }
 
     pci_bus_irqs(pci_get_bus(d), nforce2_lpc_set_irq, s, NFORCE2_NUM_IRQS);

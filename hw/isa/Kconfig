@@ -43,6 +43,7 @@ config NFORCE2
     select I8257
     select MC146818RTC
     select SMBUS_NFORCE2
+    select USB_OHCI_PCI
 
 config PIIX
     bool
