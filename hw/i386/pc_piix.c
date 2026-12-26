@@ -35,6 +35,7 @@
 #include "hw/pci-host/vt82c694t.h"
 #include "hw/isa/vt82c686.h"
 #include "hw/southbridge/nforce2.h"
+#include "hw/isa/superio.h"
 #include "hw/southbridge/piix.h"
 #include "hw/display/ramfb.h"
 #include "hw/pci/pci.h"
@@ -325,6 +326,11 @@ static void pc_init1(MachineState *machine, const char *pci_type)
 
     pc_vga_init(isa_bus, pcms->pcibus);
 
+    /* its devices take the place of those created below */
+    if (pcms->super_io == PC_SUPER_IO_OPTION_W83627HF) {
+        isa_create_simple(isa_bus, TYPE_W83627HF_SUPERIO);
+    }
+
     /* init basic PC hardware */
     pc_basic_device_init(pcms, isa_bus, x86ms->gsi, x86ms->rtc,
                          !MACHINE_CLASS(pcmc)->no_floppy, 0x4);
@@ -398,6 +404,20 @@ static void pc_set_south_bridge(Object *obj, int value, Error **errp)
     PCMachineState *pcms = PC_MACHINE(obj);
 
     pcms->south_bridge = value;
+}
+
+static int pc_get_super_io(Object *obj, Error **errp)
+{
+    PCMachineState *pcms = PC_MACHINE(obj);
+
+    return pcms->super_io;
+}
+
+static void pc_set_super_io(Object *obj, int value, Error **errp)
+{
+    PCMachineState *pcms = PC_MACHINE(obj);
+
+    pcms->super_io = value;
 }
 
 static int pc_get_north_bridge(Object *obj, Error **errp)
@@ -480,6 +500,11 @@ static void pc_i440fx_machine_options(MachineClass *m)
                                    pc_get_north_bridge, pc_set_north_bridge);
     object_class_property_set_description(oc, "x-north-bridge",
                                     "Use a different north bridge than I440FX");
+    object_class_property_add_enum(oc, "x-super-io", "PCSuperIOOption",
+                                   &PCSuperIOOption_type_info,
+                                   pc_get_super_io, pc_set_super_io);
+    object_class_property_set_description(oc, "x-super-io",
+                                          "Use a Super I/O chip");
     compat_props_add(m->compat_props,
                      pc_piix_compat_defaults, pc_piix_compat_defaults_len);
 }

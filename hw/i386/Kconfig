@@ -86,6 +86,7 @@ config I440FX
     imply VT82C686
     imply NFORCE2
     imply PCI_NFORCE2
+    imply W83627HF
     select ACPI_PIIX4
     select PC_PCI
     select PC_ACPI

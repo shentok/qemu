@@ -431,6 +431,19 @@
   'data': ['i440fx', 'vt82c694t', 'nforce2'] }
 
 ##
+# @PCSuperIOOption:
+#
+# An enumeration of Super I/O chips for the PC machine type
+#
+# @none: individual legacy devices instead of a chip
+#
+# @w83627hf: Winbond W83627HF
+#
+# Since: 11.2
+##
+{ 'enum': 'PCSuperIOOption', 'data': ['none', 'w83627hf'] }
+
+##
 # @PCSouthBridgeOption:
 #     South bridge chipset option for PC i440FX/VIA machines.
 #
