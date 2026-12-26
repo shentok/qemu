@@ -108,6 +108,7 @@ typedef bool QEMURDMSRHandler(X86CPU *cpu, uint32_t msr, uint64_t *val);
 typedef bool QEMUWRMSRHandler(X86CPU *cpu, uint32_t msr, uint64_t val);
 typedef struct {
     uint32_t msr;
+    uint32_t nmsrs;
     QEMURDMSRHandler *rdmsr;
     QEMUWRMSRHandler *wrmsr;
 } KVMMSRHandlers;
@@ -115,6 +116,8 @@ typedef struct {
 static void kvm_init_msrs(X86CPU *cpu);
 static int kvm_filter_msr(KVMState *s, uint32_t msr, QEMURDMSRHandler *rdmsr,
                           QEMUWRMSRHandler *wrmsr);
+static int kvm_filter_msrs(KVMState *s, uint32_t msr, uint32_t nmsrs,
+                           QEMURDMSRHandler *rdmsr, QEMUWRMSRHandler *wrmsr);
 static int unregister_smram_listener(NotifierWithReturn *notifier,
                                      void *data, Error** errp);
 NotifierWithReturn kvm_vmfd_change_notifier = {
@@ -3383,9 +3386,11 @@ static int kvm_vm_enable_notify_vmexit(KVMState *s)
 
 static int kvm_vm_enable_userspace_msr(KVMState *s)
 {
-    static const uint32_t p6_msrs[] = {
-        0x88, 0x89, 0x8a, 0x8b,
-        0x116, 0x119, 0x11a, 0x11b, 0x11e,
+    static const struct {
+        uint32_t base;
+        uint32_t count;
+    } p6_msrs[] = {
+        { 0x88, 4 }, { 0x116, 1 }, { 0x119, 3 }, { 0x11e, 1 },
     };
     int ret;
     size_t i;
@@ -3407,11 +3412,11 @@ static int kvm_vm_enable_userspace_msr(KVMState *s)
     }
 
     for (i = 0; i < ARRAY_SIZE(p6_msrs); i++) {
-        ret = kvm_filter_msr(s, p6_msrs[i],
-                             kvm_rdmsr_ignore, kvm_wrmsr_ignore);
+        ret = kvm_filter_msrs(s, p6_msrs[i].base, p6_msrs[i].count,
+                              kvm_rdmsr_ignore, kvm_wrmsr_ignore);
         if (ret < 0) {
             error_report("Could not install MSR 0x%x handler: %s",
-                         p6_msrs[i], strerror(-ret));
+                         p6_msrs[i].base, strerror(-ret));
             exit(1);
         }
     }
@@ -6397,7 +6402,7 @@ static int kvm_install_msr_filters(KVMState *s)
 
             *range = (struct kvm_msr_filter_range) {
                 .flags = 0,
-                .nmsrs = 1,
+                .nmsrs = handler->nmsrs,
                 .base = handler->msr,
                 .bitmap = (__u8 *)&zero,
             };
@@ -6418,7 +6423,16 @@ static int kvm_install_msr_filters(KVMState *s)
 static int kvm_filter_msr(KVMState *s, uint32_t msr, QEMURDMSRHandler *rdmsr,
                           QEMUWRMSRHandler *wrmsr)
 {
+    return kvm_filter_msrs(s, msr, 1, rdmsr, wrmsr);
+}
+
+static int kvm_filter_msrs(KVMState *s, uint32_t msr, uint32_t nmsrs,
+                           QEMURDMSRHandler *rdmsr, QEMUWRMSRHandler *wrmsr)
+{
     int i, ret = 0;
+
+    /* the size of the bitmap in kvm_install_msr_filters() */
+    assert(nmsrs <= 64);
 
     for (i = 0; i < ARRAY_SIZE(msr_handlers); i++) {
         if (msr_handlers[i].msr == msr) {
@@ -6426,6 +6440,7 @@ static int kvm_filter_msr(KVMState *s, uint32_t msr, QEMURDMSRHandler *rdmsr,
         } else if (!msr_handlers[i].msr) {
             msr_handlers[i] = (KVMMSRHandlers) {
                 .msr = msr,
+                .nmsrs = nmsrs,
                 .rdmsr = rdmsr,
                 .wrmsr = wrmsr,
             };
@@ -6454,9 +6469,9 @@ static int kvm_handle_rdmsr(X86CPU *cpu, struct kvm_run *run)
 
     for (i = 0; i < ARRAY_SIZE(msr_handlers); i++) {
         KVMMSRHandlers *handler = &msr_handlers[i];
-        if (run->msr.index == handler->msr) {
+        if (run->msr.index - handler->msr < handler->nmsrs) {
             if (handler->rdmsr) {
-                r = handler->rdmsr(cpu, handler->msr,
+                r = handler->rdmsr(cpu, run->msr.index,
                                    (uint64_t *)&run->msr.data);
                 run->msr.error = r ? 0 : 1;
                 return 0;
@@ -6474,9 +6489,9 @@ static int kvm_handle_wrmsr(X86CPU *cpu, struct kvm_run *run)
 
     for (i = 0; i < ARRAY_SIZE(msr_handlers); i++) {
         KVMMSRHandlers *handler = &msr_handlers[i];
-        if (run->msr.index == handler->msr) {
+        if (run->msr.index - handler->msr < handler->nmsrs) {
             if (handler->wrmsr) {
-                r = handler->wrmsr(cpu, handler->msr, run->msr.data);
+                r = handler->wrmsr(cpu, run->msr.index, run->msr.data);
                 run->msr.error = r ? 0 : 1;
                 return 0;
             }
