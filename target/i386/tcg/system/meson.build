@@ -1,5 +1,6 @@
 i386_system_ss.add(when: ['CONFIG_TCG', 'CONFIG_SYSTEM_ONLY'], if_true: files(
   'tcg-cpu.c',
+  'amd-mtrr.c',
   'smm_helper.c',
   'excp_helper.c',
   'bpt_helper.c',

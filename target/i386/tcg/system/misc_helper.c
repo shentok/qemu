@@ -27,6 +27,7 @@
 #include "system/memory.h"
 #include "exec/cputlb.h"
 #include "tcg/helper-tcg.h"
+#include "tcg/tcg-cpu.h"
 #include "hw/i386/apic.h"
 
 void HELPER(outb)(CPUX86State *env, uint32_t port, uint32_t data)
@@ -128,6 +129,32 @@ void HELPER(write_crN)(CPUX86State *env, int reg, target_ulong t0)
         env->cr[reg] = t0;
         break;
     }
+}
+
+static bool amd_mtrr_hides_dram_bits(CPUX86State *env)
+{
+    return IS_AMD_CPU(env) &&
+           !(env->amd_syscfg & AMD_SYSCFG_MTRR_FIX_DRAM_MOD_EN);
+}
+
+static void amd_mtrr_fixed_write(CPUX86State *env, int reg, uint64_t val)
+{
+    if (amd_mtrr_hides_dram_bits(env)) {
+        val = (val & ~AMD_MTRR_FIX_DRAM_BITS) |
+              (env->mtrr_fixed[reg] & AMD_MTRR_FIX_DRAM_BITS);
+    }
+    env->mtrr_fixed[reg] = val;
+    x86_amd_mtrr_update(env);
+}
+
+static uint64_t amd_mtrr_fixed_read(CPUX86State *env, int reg)
+{
+    uint64_t val = env->mtrr_fixed[reg];
+
+    if (amd_mtrr_hides_dram_bits(env)) {
+        val &= ~AMD_MTRR_FIX_DRAM_BITS;
+    }
+    return val;
 }
 
 void HELPER(wrmsr)(CPUX86State *env)
@@ -271,13 +298,13 @@ void HELPER(wrmsr)(CPUX86State *env)
                        MSR_MTRRphysMask(0)) / 2].mask = val;
         break;
     case MSR_MTRRfix64K_00000:
-        env->mtrr_fixed[(uint32_t)env->regs[R_ECX] -
-                        MSR_MTRRfix64K_00000] = val;
+        amd_mtrr_fixed_write(env, (uint32_t)env->regs[R_ECX] -
+                                  MSR_MTRRfix64K_00000, val);
         break;
     case MSR_MTRRfix16K_80000:
     case MSR_MTRRfix16K_A0000:
-        env->mtrr_fixed[(uint32_t)env->regs[R_ECX] -
-                        MSR_MTRRfix16K_80000 + 1] = val;
+        amd_mtrr_fixed_write(env, (uint32_t)env->regs[R_ECX] -
+                                  MSR_MTRRfix16K_80000 + 1, val);
         break;
     case MSR_MTRRfix4K_C0000:
     case MSR_MTRRfix4K_C8000:
@@ -287,11 +314,15 @@ void HELPER(wrmsr)(CPUX86State *env)
     case MSR_MTRRfix4K_E8000:
     case MSR_MTRRfix4K_F0000:
     case MSR_MTRRfix4K_F8000:
-        env->mtrr_fixed[(uint32_t)env->regs[R_ECX] -
-                        MSR_MTRRfix4K_C0000 + 3] = val;
+        amd_mtrr_fixed_write(env, (uint32_t)env->regs[R_ECX] -
+                                  MSR_MTRRfix4K_C0000 + 3, val);
         break;
     case MSR_MTRRdefType:
         env->mtrr_deftype = val;
+        break;
+    case MSR_AMD_SYSCFG:
+        env->amd_syscfg = val;
+        x86_amd_mtrr_update(env);
         break;
     case MSR_MCG_STATUS:
         env->mcg_status = val;
@@ -452,12 +483,12 @@ void HELPER(rdmsr)(CPUX86State *env)
                              MSR_MTRRphysMask(0)) / 2].mask;
         break;
     case MSR_MTRRfix64K_00000:
-        val = env->mtrr_fixed[0];
+        val = amd_mtrr_fixed_read(env, 0);
         break;
     case MSR_MTRRfix16K_80000:
     case MSR_MTRRfix16K_A0000:
-        val = env->mtrr_fixed[(uint32_t)env->regs[R_ECX] -
-                              MSR_MTRRfix16K_80000 + 1];
+        val = amd_mtrr_fixed_read(env, (uint32_t)env->regs[R_ECX] -
+                                       MSR_MTRRfix16K_80000 + 1);
         break;
     case MSR_MTRRfix4K_C0000:
     case MSR_MTRRfix4K_C8000:
@@ -467,11 +498,14 @@ void HELPER(rdmsr)(CPUX86State *env)
     case MSR_MTRRfix4K_E8000:
     case MSR_MTRRfix4K_F0000:
     case MSR_MTRRfix4K_F8000:
-        val = env->mtrr_fixed[(uint32_t)env->regs[R_ECX] -
-                              MSR_MTRRfix4K_C0000 + 3];
+        val = amd_mtrr_fixed_read(env, (uint32_t)env->regs[R_ECX] -
+                                       MSR_MTRRfix4K_C0000 + 3);
         break;
     case MSR_MTRRdefType:
         val = env->mtrr_deftype;
+        break;
+    case MSR_AMD_SYSCFG:
+        val = env->amd_syscfg;
         break;
     case MSR_MTRRcap:
         if (env->features[FEAT_1_EDX] & CPUID_MTRR) {

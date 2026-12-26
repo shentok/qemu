@@ -10035,6 +10035,12 @@ static void x86_cpu_reset_hold(Object *obj, ResetType type)
     env->mtrr_deftype = 0;
     memset(env->mtrr_var, 0, sizeof(env->mtrr_var));
     memset(env->mtrr_fixed, 0, sizeof(env->mtrr_fixed));
+    env->amd_syscfg = 0;
+#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
+    if (tcg_enabled()) {
+        x86_amd_mtrr_update(env);
+    }
+#endif
 
     env->interrupt_injected = -1;
     env->exception_nr = -1;

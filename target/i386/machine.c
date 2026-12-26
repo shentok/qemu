@@ -1,5 +1,6 @@
 #include "qemu/osdep.h"
 #include "cpu.h"
+#include "tcg/tcg-cpu.h"
 #include "exec/cputlb.h"
 #include "hw/isa/isa.h"
 #include "migration/cpu.h"
@@ -402,6 +403,12 @@ static int cpu_post_load(void *opaque, int version_id)
         env->dr[7] = dr7 & ~(DR7_GLOBAL_BP_MASK | DR7_LOCAL_BP_MASK);
         cpu_x86_update_dr7(env, dr7);
     }
+#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
+    if (tcg_enabled()) {
+        x86_amd_mtrr_update(env);
+    }
+#endif
+
     return 0;
 }
 
@@ -590,6 +597,24 @@ static bool msr_smi_count_needed(void *opaque)
 
     return cpu->migrate_smi_count && env->msr_smi_count != 0;
 }
+
+static bool amd_syscfg_needed(void *opaque)
+{
+    X86CPU *cpu = opaque;
+
+    return cpu->env.amd_syscfg != 0;
+}
+
+static const VMStateDescription vmstate_amd_syscfg = {
+    .name = "cpu/amd_syscfg",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = amd_syscfg_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(env.amd_syscfg, X86CPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_msr_smi_count = {
     .name = "cpu/msr_smi_count",
@@ -1926,6 +1951,7 @@ const VMStateDescription vmstate_x86_cpu = {
         &vmstate_umwait,
         &vmstate_tsc_khz,
         &vmstate_msr_smi_count,
+        &vmstate_amd_syscfg,
         &vmstate_pkru,
         &vmstate_pkrs,
         &vmstate_spec_ctrl,

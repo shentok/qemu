@@ -40,8 +40,10 @@ static void tcg_cpu_machine_done(Notifier *n, void *unused)
                                  smram, 0, 4 * GiB);
         memory_region_set_enabled(cpu->smram, true);
         memory_region_add_subregion_overlap(cpu->cpu_as_root, 0,
-                                            cpu->smram, 1);
+                                            cpu->smram, 2);
     }
+
+    x86_amd_mtrr_init(cpu);
 }
 
 bool tcg_cpu_realizefn(CPUState *cs, Error **errp)
@@ -73,7 +75,22 @@ bool tcg_cpu_realizefn(CPUState *cs, Error **errp)
     memory_region_add_subregion_overlap(cpu->cpu_as_root, 0, cpu->cpu_as_mem, 0);
     memory_region_set_enabled(cpu->cpu_as_mem, true);
 
-    cpu_address_space_init(cs, X86ASIdx_MEM, "cpu-memory", cs->memory);
+    /*
+     * AMD CPUs need a root of their own in normal mode, too, so that their
+     * fixed-range MTRRs can overlay system memory.
+     */
+    if (IS_AMD_CPU(&cpu->env)) {
+        MemoryRegion *alias = g_new(MemoryRegion, 1);
+
+        cpu->cpu_as_normal = g_new(MemoryRegion, 1);
+        memory_region_init(cpu->cpu_as_normal, OBJECT(cpu), "memory-normal",
+                           ~0ull);
+        memory_region_init_alias(alias, OBJECT(cpu), "memory-normal-alias",
+                                 cs->memory, 0, ~0ull);
+        memory_region_add_subregion_overlap(cpu->cpu_as_normal, 0, alias, 0);
+    }
+    cpu_address_space_init(cs, X86ASIdx_MEM, "cpu-memory",
+                           cpu->cpu_as_normal ?: cs->memory);
     cpu_address_space_init(cs, X86ASIdx_SMM, "cpu-smm", cpu->cpu_as_root);
 
     /* ... SMRAM with higher priority, linked from /machine/smram.  */

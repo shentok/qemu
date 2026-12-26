@@ -92,4 +92,9 @@ bool tcg_cpu_realizefn(CPUState *cs, Error **errp);
 
 int x86_mmu_index_pl(CPUX86State *env, unsigned pl);
 
+#ifndef CONFIG_USER_ONLY
+void x86_amd_mtrr_init(X86CPU *cpu);
+void x86_amd_mtrr_update(CPUX86State *env);
+#endif
+
 #endif /* TCG_CPU_H */

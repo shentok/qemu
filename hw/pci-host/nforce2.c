@@ -218,6 +218,12 @@ static void nforce2_pcihost_realize(DeviceState *dev, Error **errp)
     address_space_init(&s->ram_as, s->ram_memory, "ram");
     address_space_init(&s->pci_as, s->pci_address_space, "pci");
 
+    /* what the fixed-range MTRRs of the CPU select between */
+    object_property_add_const_link(qdev_get_machine(), "x86-dram",
+                                   OBJECT(s->ram_memory));
+    object_property_add_const_link(qdev_get_machine(), "x86-mmio",
+                                   OBJECT(s->pci_address_space));
+
     /* All segments decode to PCI, which holds the flash, after reset */
     for (i = 0; i < NFORCE2_NUM_PAM - 1; i++) {
         init_pam(&s->pam_regions[i], OBJECT(dev), &s->ram_as, s->system_memory,

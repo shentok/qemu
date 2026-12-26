@@ -508,6 +508,12 @@ typedef enum X86Seg {
 
 #define MSR_MTRRdefType                 0x2ff
 
+#define MSR_AMD_SYSCFG                  0xc0010010
+#define AMD_SYSCFG_MTRR_FIX_DRAM_EN     (1ULL << 18)
+#define AMD_SYSCFG_MTRR_FIX_DRAM_MOD_EN (1ULL << 19)
+/* RdDram and WrDram of each entry of a fixed-range MTRR */
+#define AMD_MTRR_FIX_DRAM_BITS          0x1818181818181818ULL
+
 #define MSR_CORE_PERF_FIXED_CTR0        0x309
 #define MSR_CORE_PERF_FIXED_CTR1        0x30a
 #define MSR_CORE_PERF_FIXED_CTR2        0x30b
@@ -2280,6 +2286,7 @@ typedef struct CPUArchState {
     /* MTRRs */
     uint64_t mtrr_fixed[11];
     uint64_t mtrr_deftype;
+    uint64_t amd_syscfg;
     MTRRVar mtrr_var[MSR_MTRRcap_VCNT];
 
     /* For KVM */
@@ -2535,6 +2542,9 @@ struct ArchCPU {
        user */
     APICCommonState *apic_state;
     struct MemoryRegion *cpu_as_root, *cpu_as_mem, *smram;
+    /* root of the normal mode address space, AMD CPUs only */
+    struct MemoryRegion *cpu_as_normal;
+    struct AMDMTRR *amd_mtrr;
     Notifier machine_done;
 
     struct kvm_msrs *kvm_msr_buf;
