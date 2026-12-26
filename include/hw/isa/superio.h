@@ -57,5 +57,6 @@ struct ISASuperIOClass {
 #define TYPE_FDC37M81X_SUPERIO  "fdc37m81x-superio"
 #define TYPE_SMC37C669_SUPERIO  "smc37c669-superio"
 #define TYPE_W83627HF_SUPERIO   "w83627hf"
+#define TYPE_IT8708F_SUPERIO    "it8708f"
 
 #endif /* HW_ISA_SUPERIO_H */

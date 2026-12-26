@@ -73,6 +73,10 @@ config VT82C686
     select IDE_VIA
     select MC146818RTC
 
+config IT8708F
+    bool
+    select ISA_SUPERIO
+
 config W83627HF
     bool
     select ISA_SUPERIO

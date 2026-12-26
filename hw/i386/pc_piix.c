@@ -442,6 +442,8 @@ static void pc_init1(MachineState *machine, const char *pci_type)
     /* its devices take the place of those created below */
     if (pcms->super_io == PC_SUPER_IO_OPTION_W83627HF) {
         isa_create_simple(isa_bus, TYPE_W83627HF_SUPERIO);
+    } else if (pcms->super_io == PC_SUPER_IO_OPTION_IT8708F) {
+        isa_create_simple(isa_bus, TYPE_IT8708F_SUPERIO);
     }
 
     /* init basic PC hardware */

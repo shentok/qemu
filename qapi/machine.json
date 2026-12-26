@@ -439,9 +439,11 @@
 #
 # @w83627hf: Winbond W83627HF
 #
+# @it8708f: ITE IT8708F
+#
 # Since: 11.2
 ##
-{ 'enum': 'PCSuperIOOption', 'data': ['none', 'w83627hf'] }
+{ 'enum': 'PCSuperIOOption', 'data': ['none', 'w83627hf', 'it8708f'] }
 
 ##
 # @PCSouthBridgeOption:
