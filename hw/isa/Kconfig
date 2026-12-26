@@ -36,6 +36,14 @@ config PC87312
     select MC146818RTC
     select IDE_ISA
 
+config NFORCE2
+    bool
+    select ACPI
+    select ISA_BUS
+    select I8257
+    select MC146818RTC
+    select SMBUS_NFORCE2
+
 config PIIX
     bool
     # For historical reasons, SuperIO devices are created in the board

@@ -33,6 +33,7 @@
 #include "hw/pci-host/i440fx.h"
 #include "hw/pci-host/vt82c694t.h"
 #include "hw/isa/vt82c686.h"
+#include "hw/southbridge/nforce2.h"
 #include "hw/southbridge/piix.h"
 #include "hw/display/ramfb.h"
 #include "hw/pci/pci.h"
@@ -84,6 +85,7 @@ static const char *pc_south_bridge_type[] = {
     [PC_SOUTH_BRIDGE_OPTION_PIIX4] = TYPE_PIIX4_PCI_DEVICE,
     [PC_SOUTH_BRIDGE_OPTION_VT82C686B] = TYPE_VT82C686B_ISA,
     [PC_SOUTH_BRIDGE_OPTION_VT8231] = TYPE_VT8231_ISA,
+    [PC_SOUTH_BRIDGE_OPTION_MCP2] = TYPE_NFORCE2_LPC,
 };
 
 static const char *pc_norh_bridge_type[] = {
@@ -302,9 +304,11 @@ static void pc_init1(MachineState *machine, const char *pci_type)
                                                           "rtc"));
     piix4_pm = object_resolve_path_component(OBJECT(pci_dev), "pm");
     dev = DEVICE(object_resolve_path_component(OBJECT(pci_dev), "ide"));
-    pci_ide_create_devs(PCI_DEVICE(dev));
-    pcms->idebus[0] = qdev_get_child_bus(dev, "ide.0");
-    pcms->idebus[1] = qdev_get_child_bus(dev, "ide.1");
+    if (dev) {
+        pci_ide_create_devs(PCI_DEVICE(dev));
+        pcms->idebus[0] = qdev_get_child_bus(dev, "ide.0");
+        pcms->idebus[1] = qdev_get_child_bus(dev, "ide.1");
+    }
 
 
     if (x86ms->pic == ON_OFF_AUTO_ON || x86ms->pic == ON_OFF_AUTO_AUTO) {
@@ -335,7 +339,25 @@ static void pc_init1(MachineState *machine, const char *pci_type)
                                  piix4_pm, &error_abort);
     }
 
-    if (pcms->smbus) {
+    if (pcms->south_bridge == PC_SOUTH_BRIDGE_OPTION_MCP2) {
+        smi_irq = qemu_allocate_irq(pc_acpi_smi_interrupt, first_cpu, 0);
+        qdev_connect_gpio_out_named(DEVICE(pci_dev), "smi-irq", 0, smi_irq);
+        for (i = 0; i < NFORCE2_NUM_APIC_IRQS; i++) {
+            qdev_connect_gpio_out_named(DEVICE(pci_dev), "apic-irqs", i,
+                                        x86ms->gsi[NFORCE2_APIC_IRQ_BASE + i]);
+        }
+    }
+
+    dev = DEVICE(object_resolve_path_component(OBJECT(pci_dev), "smbus"));
+    if (dev) {
+        uint8_t *spd_data;
+
+        pcms->smbus = I2C_BUS(qdev_get_child_bus(dev, "i2c"));
+        /* A single DDR module in the first slot */
+        spd_data = spd_data_generate(DDR,
+                                     1ULL << (63 - clz64(machine->ram_size)));
+        smbus_eeprom_init_one(pcms->smbus, 0x50, spd_data);
+    } else if (pcms->smbus) {
         ram_addr_t size_pow2 = 1ULL << (63 - clz64(machine->ram_size));
         const uint8_t *spd_data = spd_data_generate(SDR, size_pow2);
         smbus_eeprom_init(pcms->smbus, 8, spd_data, 256);

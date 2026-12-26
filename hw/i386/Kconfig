@@ -83,6 +83,7 @@ config I440FX
     imply VMPORT
     imply VMMOUSE
     imply VT82C686
+    imply NFORCE2
     select ACPI_PIIX4
     select PC_PCI
     select PC_ACPI

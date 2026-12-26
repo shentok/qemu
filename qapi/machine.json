@@ -440,10 +440,12 @@
 #
 # @vt8231: VIA VT8231
 #
+# @mcp2: NVIDIA nForce2 MCP2 (since 11.2)
+#
 # Since: 11.2
 ##
 { 'enum': 'PCSouthBridgeOption',
-  'data': ['piix3', 'piix4', 'vt82c686b', 'vt8231'] }
+  'data': ['piix3', 'piix4', 'vt82c686b', 'vt8231', 'mcp2'] }
 
 ##
 # @inject-nmi:

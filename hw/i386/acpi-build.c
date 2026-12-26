@@ -2340,6 +2340,11 @@ void acpi_setup(void)
         return;
     }
 
+    if (!x86ms->acpi_dev) {
+        ACPI_BUILD_DPRINTF("No ACPI device. Bailing out.\n");
+        return;
+    }
+
     build_state = g_malloc0(sizeof *build_state);
 
     acpi_build_tables_init(&tables);
