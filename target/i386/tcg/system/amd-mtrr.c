@@ -1,13 +1,18 @@
 /*
- * AMD extended fixed-range MTRRs
+ * AMD extended fixed-range MTRRs and cache-as-RAM
  *
  * On K7 and later, each fixed-range MTRR entry has RdDram and WrDram bits
  * which decide whether reads and writes of the range are served by DRAM or
  * passed on as memory mapped I/O. Firmware uses them to shadow itself. As
  * they are per CPU, they are applied to the address spaces of the CPU.
  *
- * A chipset opts in by linking its DRAM and MMIO memory regions to the
- * machine as "x86-dram" and "x86-mmio".
+ * A chipset opts in to these bits by linking its DRAM and MMIO memory regions
+ * to the machine as "x86-dram" and "x86-mmio".
+ *
+ * Before DRAM works, firmware uses cache lines as RAM by typing a range
+ * write-back without either bit. There is no cache model, so give the CPU
+ * private RAM at such a range instead. This is only done while the bits are
+ * enabled in SYSCFG, as some firmware types all fixed ranges write-back.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -15,6 +20,7 @@
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 #include "qemu/main-loop.h"
+#include "qapi/error.h"
 #include "cpu.h"
 #include "hw/pci-host/pam.h"
 #include "system/memory.h"
@@ -30,14 +36,22 @@
 
 #define AMD_MTRR_WRDRAM         0x08
 #define AMD_MTRR_RDDRAM         0x10
+#define AMD_MTRR_TYPE_MASK      0x07
+
+/* MTRRdefType: MTRRs and fixed-range MTRRs enabled */
+#define AMD_MTRR_DEFTYPE_FE     (1ULL << 10)
+#define AMD_MTRR_DEFTYPE_E      (1ULL << 11)
 
 /* one view per CPU address space */
 typedef struct AMDMTRRView {
     MemoryRegion container;
     PAMMemoryRegion chunk[AMD_MTRR_CHUNKS];
+    MemoryRegion car[AMD_MTRR_CHUNKS];
 } AMDMTRRView;
 
 struct AMDMTRR {
+    bool has_dram_bits;
+    MemoryRegion car_ram;
     AddressSpace dram_as;
     AddressSpace mmio_as;
     AMDMTRRView view[2];
@@ -73,6 +87,8 @@ void x86_amd_mtrr_update(CPUX86State *env)
 {
     struct AMDMTRR *m = env_archcpu(env)->amd_mtrr;
     bool dram_bits = env->amd_syscfg & AMD_SYSCFG_MTRR_FIX_DRAM_EN;
+    bool fixed = (env->mtrr_deftype & AMD_MTRR_DEFTYPE_E) &&
+                 (env->mtrr_deftype & AMD_MTRR_DEFTYPE_FE);
     int i, v;
 
     if (!m) {
@@ -84,6 +100,9 @@ void x86_amd_mtrr_update(CPUX86State *env)
     for (i = 0; i < AMD_MTRR_CHUNKS; i++) {
         uint8_t type = amd_mtrr_type(env, i);
         uint8_t mode = 0;
+        bool car = dram_bits && fixed &&
+                   (type & AMD_MTRR_TYPE_MASK) == MSR_MTRR_MEM_TYPE_WB &&
+                   !(type & (AMD_MTRR_RDDRAM | AMD_MTRR_WRDRAM));
 
         if (dram_bits) {
             mode = (type & AMD_MTRR_RDDRAM ? 1 : 0) |
@@ -93,9 +112,12 @@ void x86_amd_mtrr_update(CPUX86State *env)
         for (v = 0; v < ARRAY_SIZE(m->view); v++) {
             PAMMemoryRegion *pam = &m->view[v].chunk[i];
 
-            pam_update(pam, mode);
-            /* leave it to the chipset where neither bit is set */
-            memory_region_set_enabled(&pam->alias[mode], mode != 0);
+            memory_region_set_enabled(&m->view[v].car[i], car);
+            if (m->has_dram_bits) {
+                pam_update(pam, mode);
+                /* leave it to the chipset where neither bit is set */
+                memory_region_set_enabled(&pam->alias[mode], mode != 0);
+            }
         }
     }
     memory_region_transaction_commit();
@@ -105,18 +127,26 @@ void x86_amd_mtrr_init(X86CPU *cpu)
 {
     MemoryRegion *dram, *mmio;
     MemoryRegion *roots[2];
+    g_autofree char *name = NULL;
     struct AMDMTRR *m;
     int i, v;
 
-    dram = (MemoryRegion *)object_resolve_path("/machine/x86-dram", NULL);
-    mmio = (MemoryRegion *)object_resolve_path("/machine/x86-mmio", NULL);
-    if (!cpu->cpu_as_normal || !dram || !mmio) {
+    if (!cpu->cpu_as_normal) {
         return;
     }
 
     m = g_new0(struct AMDMTRR, 1);
-    address_space_init(&m->dram_as, dram, "amd-mtrr-dram");
-    address_space_init(&m->mmio_as, mmio, "amd-mtrr-mmio");
+    name = g_strdup_printf("amd-mtrr-car-%d", CPU(cpu)->cpu_index);
+    memory_region_init_ram(&m->car_ram, OBJECT(cpu), name, AMD_MTRR_SIZE,
+                           &error_fatal);
+
+    dram = (MemoryRegion *)object_resolve_path("/machine/x86-dram", NULL);
+    mmio = (MemoryRegion *)object_resolve_path("/machine/x86-mmio", NULL);
+    m->has_dram_bits = dram && mmio;
+    if (m->has_dram_bits) {
+        address_space_init(&m->dram_as, dram, "amd-mtrr-dram");
+        address_space_init(&m->mmio_as, mmio, "amd-mtrr-mmio");
+    }
 
     roots[0] = cpu->cpu_as_normal;
     roots[1] = cpu->cpu_as_root;
@@ -134,8 +164,16 @@ void x86_amd_mtrr_init(X86CPU *cpu)
             uint32_t start, size;
 
             amd_mtrr_chunk_range(i, &start, &size);
-            init_pam(&view->chunk[i], OBJECT(cpu), &m->dram_as,
-                     &view->container, &m->mmio_as, start, size);
+            if (m->has_dram_bits) {
+                init_pam(&view->chunk[i], OBJECT(cpu), &m->dram_as,
+                         &view->container, &m->mmio_as, start, size);
+            }
+
+            memory_region_init_alias(&view->car[i], OBJECT(cpu), "amd-car",
+                                     &m->car_ram, start - AMD_MTRR_BASE, size);
+            memory_region_set_enabled(&view->car[i], false);
+            memory_region_add_subregion_overlap(&view->container, start,
+                                                &view->car[i], 2);
         }
     }
     memory_region_transaction_commit();

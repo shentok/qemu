@@ -319,6 +319,7 @@ void HELPER(wrmsr)(CPUX86State *env)
         break;
     case MSR_MTRRdefType:
         env->mtrr_deftype = val;
+        x86_amd_mtrr_update(env);
         break;
     case MSR_AMD_SYSCFG:
         env->amd_syscfg = val;
