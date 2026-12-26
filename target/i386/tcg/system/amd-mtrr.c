@@ -128,7 +128,10 @@ void x86_amd_mtrr_update(CPUX86State *env)
             }
             memory_region_set_enabled(&m->view[v].car[i], car);
             if (m->has_dram_bits) {
-                pam_update(pam, mode);
+                /* firmware writes these MSRs often, avoid needless updates */
+                if (pam->mode != mode) {
+                    pam_update(pam, mode);
+                }
                 /* leave it to the chipset where neither bit is set */
                 memory_region_set_enabled(&pam->alias[mode], mode != 0);
             }
