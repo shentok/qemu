@@ -424,9 +424,11 @@
 #
 # @vt82c694t: VIA VT82C694T
 #
+# @nforce2: NVIDIA nForce2 SPP (since 11.2)
+#
 ##
 { 'enum': 'PCNorthBridgeOption',
-  'data': ['i440fx', 'vt82c694t'] }
+  'data': ['i440fx', 'vt82c694t', 'nforce2'] }
 
 ##
 # @PCSouthBridgeOption:

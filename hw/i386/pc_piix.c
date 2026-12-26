@@ -31,6 +31,7 @@
 #include "hw/i386/pc.h"
 #include "hw/i386/apic.h"
 #include "hw/pci-host/i440fx.h"
+#include "hw/pci-host/nforce2.h"
 #include "hw/pci-host/vt82c694t.h"
 #include "hw/isa/vt82c686.h"
 #include "hw/southbridge/nforce2.h"
@@ -91,6 +92,7 @@ static const char *pc_south_bridge_type[] = {
 static const char *pc_norh_bridge_type[] = {
     [PC_NORTH_BRIDGE_OPTION_I440FX] = TYPE_I440FX_PCI_HOST_BRIDGE,
     [PC_NORTH_BRIDGE_OPTION_VT82C694T] = TYPE_VT82C694T_PCI_HOST_BRIDGE,
+    [PC_NORTH_BRIDGE_OPTION_NFORCE2] = TYPE_NFORCE2_PCI_HOST_BRIDGE,
 };
 
 /*
