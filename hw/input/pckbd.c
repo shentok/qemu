@@ -480,6 +480,8 @@ static void kbd_reset(void *opaque)
     s->mode = KBD_MODE_KBD_INT | KBD_MODE_MOUSE_INT;
     s->status = KBD_STAT_CMD | KBD_STAT_UNLOCKED;
     s->outport = KBD_OUT_RESET | KBD_OUT_A20 | KBD_OUT_ONES;
+    /* let other A20 sources know that the gate is held open */
+    qemu_set_irq(s->a20_out, 1);
     s->pending = 0;
     kbd_deassert_irq(s);
     if (s->throttle_timer) {
