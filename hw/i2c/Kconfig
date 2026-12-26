@@ -10,6 +10,10 @@ config SMBUS
     bool
     select I2C
 
+config SMBUS_NFORCE2
+    bool
+    select SMBUS
+
 config SMBUS_EEPROM
     bool
     select SMBUS
