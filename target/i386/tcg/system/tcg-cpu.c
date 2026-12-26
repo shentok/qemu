@@ -26,6 +26,7 @@
 #include "system/address-spaces.h"
 #include "system/memory.h"
 
+#include "amd-mtrr.h"
 #include "tcg/tcg-cpu.h"
 
 static void tcg_cpu_machine_done(Notifier *n, void *unused)
@@ -43,7 +44,9 @@ static void tcg_cpu_machine_done(Notifier *n, void *unused)
                                             cpu->smram, 2);
     }
 
-    x86_amd_mtrr_init(cpu);
+    if (cpu->cpu_as_normal) {
+        x86_amd_mtrr_init(cpu, cpu->cpu_as_normal, cpu->cpu_as_root);
+    }
 }
 
 bool tcg_cpu_realizefn(CPUState *cs, Error **errp)

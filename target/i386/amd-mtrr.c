@@ -4,7 +4,8 @@
  * On K7 and later, each fixed-range MTRR entry has RdDram and WrDram bits
  * which decide whether reads and writes of the range are served by DRAM or
  * passed on as memory mapped I/O. Firmware uses them to shadow itself. As
- * they are per CPU, they are applied to the address spaces of the CPU.
+ * they are per CPU, they are applied to the address spaces of the CPU. With
+ * KVM all CPUs share these, so only one CPU is supported there.
  *
  * A chipset opts in to these bits by linking its DRAM and MMIO memory regions
  * to the machine as "x86-dram" and "x86-mmio".
@@ -22,12 +23,12 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/log.h"
 #include "qemu/main-loop.h"
 #include "qapi/error.h"
-#include "cpu.h"
+#include "amd-mtrr.h"
 #include "hw/pci-host/pam.h"
 #include "system/memory.h"
-#include "tcg/tcg-cpu.h"
 
 #define AMD_MTRR_BASE           0xa0000
 #define AMD_MTRR_SIZE           (384 * KiB)
@@ -140,17 +141,89 @@ void x86_amd_mtrr_update(CPUX86State *env)
     memory_region_transaction_commit();
 }
 
-void x86_amd_mtrr_init(X86CPU *cpu)
+static bool amd_mtrr_hides_dram_bits(CPUX86State *env)
+{
+    return IS_AMD_CPU(env) &&
+           !(env->amd_syscfg & AMD_SYSCFG_MTRR_FIX_DRAM_MOD_EN);
+}
+
+static int amd_mtrr_fixed_index(uint32_t msr)
+{
+    switch (msr) {
+    case MSR_MTRRfix64K_00000:
+        return 0;
+    case MSR_MTRRfix16K_80000:
+    case MSR_MTRRfix16K_A0000:
+        return msr - MSR_MTRRfix16K_80000 + 1;
+    case MSR_MTRRfix4K_C0000 ... MSR_MTRRfix4K_F8000:
+        return msr - MSR_MTRRfix4K_C0000 + 3;
+    default:
+        g_assert_not_reached();
+    }
+}
+
+void x86_amd_mtrr_wrmsr(CPUX86State *env, uint32_t msr, uint64_t val)
+{
+    switch (msr) {
+    case MSR_MTRRdefType:
+        env->mtrr_deftype = val;
+        break;
+    case MSR_AMD_SYSCFG:
+        env->amd_syscfg = val;
+        break;
+    case MSR_AMD_SMM_MASK:
+        if (val & ~AMD_SMM_MASK_AVALID) {
+            qemu_log_mask(LOG_UNIMP, "SMM_MASK: only AValid is implemented, "
+                          "got 0x%" PRIx64 "\n", val);
+        }
+        env->amd_smm_mask = val;
+        break;
+    default: {
+        uint64_t *fixed = &env->mtrr_fixed[amd_mtrr_fixed_index(msr)];
+
+        if (amd_mtrr_hides_dram_bits(env)) {
+            val = (val & ~AMD_MTRR_FIX_DRAM_BITS) |
+                  (*fixed & AMD_MTRR_FIX_DRAM_BITS);
+        }
+        *fixed = val;
+        break;
+    }
+    }
+
+    x86_amd_mtrr_update(env);
+}
+
+uint64_t x86_amd_mtrr_rdmsr(CPUX86State *env, uint32_t msr)
+{
+    uint64_t val;
+
+    switch (msr) {
+    case MSR_MTRRdefType:
+        return env->mtrr_deftype;
+    case MSR_AMD_SYSCFG:
+        return env->amd_syscfg;
+    case MSR_AMD_SMM_MASK:
+        return env->amd_smm_mask;
+    default:
+        val = env->mtrr_fixed[amd_mtrr_fixed_index(msr)];
+        if (amd_mtrr_hides_dram_bits(env)) {
+            val &= ~AMD_MTRR_FIX_DRAM_BITS;
+        }
+        return val;
+    }
+}
+
+void x86_amd_mtrr_init(X86CPU *cpu, MemoryRegion *normal_root,
+                       MemoryRegion *smm_root)
 {
     MemoryRegion *dram, *mmio;
-    MemoryRegion *roots[AMD_MTRR_VIEWS];
+    MemoryRegion *roots[AMD_MTRR_VIEWS] = {
+        [AMD_MTRR_VIEW_NORMAL] = normal_root,
+        [AMD_MTRR_VIEW_SMM] = smm_root,
+    };
     g_autofree char *name = NULL;
     struct AMDMTRR *m;
     int i, v;
-
-    if (!cpu->cpu_as_normal) {
-        return;
-    }
 
     m = g_new0(struct AMDMTRR, 1);
     name = g_strdup_printf("amd-mtrr-car-%d", CPU(cpu)->cpu_index);
@@ -164,9 +237,6 @@ void x86_amd_mtrr_init(X86CPU *cpu)
         address_space_init(&m->dram_as, dram, "amd-mtrr-dram");
         address_space_init(&m->mmio_as, mmio, "amd-mtrr-mmio");
     }
-
-    roots[AMD_MTRR_VIEW_NORMAL] = cpu->cpu_as_normal;
-    roots[AMD_MTRR_VIEW_SMM] = cpu->cpu_as_root;
 
     memory_region_transaction_begin();
     for (v = 0; v < ARRAY_SIZE(m->view); v++) {

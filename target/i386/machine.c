@@ -1,5 +1,6 @@
 #include "qemu/osdep.h"
 #include "cpu.h"
+#include "amd-mtrr.h"
 #include "tcg/tcg-cpu.h"
 #include "exec/cputlb.h"
 #include "hw/isa/isa.h"
@@ -403,11 +404,7 @@ static int cpu_post_load(void *opaque, int version_id)
         env->dr[7] = dr7 & ~(DR7_GLOBAL_BP_MASK | DR7_LOCAL_BP_MASK);
         cpu_x86_update_dr7(env, dr7);
     }
-#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
-    if (tcg_enabled()) {
-        x86_amd_mtrr_update(env);
-    }
-#endif
+    x86_amd_mtrr_update(env);
 
     return 0;
 }

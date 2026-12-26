@@ -511,6 +511,7 @@ typedef enum X86Seg {
 #define MSR_AMD_SYSCFG                  0xc0010010
 #define AMD_SYSCFG_MTRR_FIX_DRAM_EN     (1ULL << 18)
 #define AMD_SYSCFG_MTRR_FIX_DRAM_MOD_EN (1ULL << 19)
+#define MSR_AMD_SMM_BASE                0xc0010111
 #define MSR_AMD_SMM_MASK                0xc0010113
 #define AMD_SMM_MASK_AVALID             (1ULL << 0)
 /* RdDram and WrDram of each entry of a fixed-range MTRR */

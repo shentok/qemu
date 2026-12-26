@@ -21,6 +21,7 @@
 #include "qemu/log.h"
 #include "qemu/main-loop.h"
 #include "cpu.h"
+#include "amd-mtrr.h"
 #include "exec/helper-proto.h"
 #include "accel/tcg/cpu-ldst.h"
 #include "accel/tcg/cpu-loop.h"
@@ -132,32 +133,6 @@ void HELPER(write_crN)(CPUX86State *env, int reg, target_ulong t0)
     }
 }
 
-static bool amd_mtrr_hides_dram_bits(CPUX86State *env)
-{
-    return IS_AMD_CPU(env) &&
-           !(env->amd_syscfg & AMD_SYSCFG_MTRR_FIX_DRAM_MOD_EN);
-}
-
-static void amd_mtrr_fixed_write(CPUX86State *env, int reg, uint64_t val)
-{
-    if (amd_mtrr_hides_dram_bits(env)) {
-        val = (val & ~AMD_MTRR_FIX_DRAM_BITS) |
-              (env->mtrr_fixed[reg] & AMD_MTRR_FIX_DRAM_BITS);
-    }
-    env->mtrr_fixed[reg] = val;
-    x86_amd_mtrr_update(env);
-}
-
-static uint64_t amd_mtrr_fixed_read(CPUX86State *env, int reg)
-{
-    uint64_t val = env->mtrr_fixed[reg];
-
-    if (amd_mtrr_hides_dram_bits(env)) {
-        val &= ~AMD_MTRR_FIX_DRAM_BITS;
-    }
-    return val;
-}
-
 void HELPER(wrmsr)(CPUX86State *env)
 {
     uint64_t val;
@@ -253,7 +228,7 @@ void HELPER(wrmsr)(CPUX86State *env)
      * write was silently ignored, SMM entered at the default 0x30000 and
      * the "Updating ESCD" step never completed.
      */
-    case 0xc0010111:
+    case MSR_AMD_SMM_BASE:
         env->smbase = val & ~0x7fff;
         break;
 #ifdef TARGET_X86_64
@@ -299,40 +274,13 @@ void HELPER(wrmsr)(CPUX86State *env)
                        MSR_MTRRphysMask(0)) / 2].mask = val;
         break;
     case MSR_MTRRfix64K_00000:
-        amd_mtrr_fixed_write(env, (uint32_t)env->regs[R_ECX] -
-                                  MSR_MTRRfix64K_00000, val);
-        break;
     case MSR_MTRRfix16K_80000:
     case MSR_MTRRfix16K_A0000:
-        amd_mtrr_fixed_write(env, (uint32_t)env->regs[R_ECX] -
-                                  MSR_MTRRfix16K_80000 + 1, val);
-        break;
-    case MSR_MTRRfix4K_C0000:
-    case MSR_MTRRfix4K_C8000:
-    case MSR_MTRRfix4K_D0000:
-    case MSR_MTRRfix4K_D8000:
-    case MSR_MTRRfix4K_E0000:
-    case MSR_MTRRfix4K_E8000:
-    case MSR_MTRRfix4K_F0000:
-    case MSR_MTRRfix4K_F8000:
-        amd_mtrr_fixed_write(env, (uint32_t)env->regs[R_ECX] -
-                                  MSR_MTRRfix4K_C0000 + 3, val);
-        break;
+    case MSR_MTRRfix4K_C0000 ... MSR_MTRRfix4K_F8000:
     case MSR_MTRRdefType:
-        env->mtrr_deftype = val;
-        x86_amd_mtrr_update(env);
-        break;
     case MSR_AMD_SYSCFG:
-        env->amd_syscfg = val;
-        x86_amd_mtrr_update(env);
-        break;
     case MSR_AMD_SMM_MASK:
-        if (val & ~AMD_SMM_MASK_AVALID) {
-            qemu_log_mask(LOG_UNIMP, "SMM_MASK: only AValid is implemented, "
-                          "got 0x%" PRIx64 "\n", val);
-        }
-        env->amd_smm_mask = val;
-        x86_amd_mtrr_update(env);
+        x86_amd_mtrr_wrmsr(env, (uint32_t)env->regs[R_ECX], val);
         break;
     case MSR_MCG_STATUS:
         env->mcg_status = val;
@@ -422,7 +370,7 @@ void HELPER(rdmsr)(CPUX86State *env)
     case MSR_VM_HSAVE_PA:
         val = env->vm_hsave;
         break;
-    case 0xc0010111: /* AMD SMBASE, see HELPER(wrmsr) */
+    case MSR_AMD_SMM_BASE: /* AMD SMBASE, see HELPER(wrmsr) */
         val = env->smbase;
         break;
     case MSR_IA32_PERF_STATUS:
@@ -493,32 +441,13 @@ void HELPER(rdmsr)(CPUX86State *env)
                              MSR_MTRRphysMask(0)) / 2].mask;
         break;
     case MSR_MTRRfix64K_00000:
-        val = amd_mtrr_fixed_read(env, 0);
-        break;
     case MSR_MTRRfix16K_80000:
     case MSR_MTRRfix16K_A0000:
-        val = amd_mtrr_fixed_read(env, (uint32_t)env->regs[R_ECX] -
-                                       MSR_MTRRfix16K_80000 + 1);
-        break;
-    case MSR_MTRRfix4K_C0000:
-    case MSR_MTRRfix4K_C8000:
-    case MSR_MTRRfix4K_D0000:
-    case MSR_MTRRfix4K_D8000:
-    case MSR_MTRRfix4K_E0000:
-    case MSR_MTRRfix4K_E8000:
-    case MSR_MTRRfix4K_F0000:
-    case MSR_MTRRfix4K_F8000:
-        val = amd_mtrr_fixed_read(env, (uint32_t)env->regs[R_ECX] -
-                                       MSR_MTRRfix4K_C0000 + 3);
-        break;
+    case MSR_MTRRfix4K_C0000 ... MSR_MTRRfix4K_F8000:
     case MSR_MTRRdefType:
-        val = env->mtrr_deftype;
-        break;
     case MSR_AMD_SYSCFG:
-        val = env->amd_syscfg;
-        break;
     case MSR_AMD_SMM_MASK:
-        val = env->amd_smm_mask;
+        val = x86_amd_mtrr_rdmsr(env, (uint32_t)env->regs[R_ECX]);
         break;
     case MSR_MTRRcap:
         if (env->features[FEAT_1_EDX] & CPUID_MTRR) {

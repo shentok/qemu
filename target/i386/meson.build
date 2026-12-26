@@ -16,6 +16,7 @@ i386_ss.add(when: 'CONFIG_MSHV', if_true: files('xsave_helper.c', 'host-cpu.c'))
 
 i386_system_ss = ss.source_set()
 i386_system_ss.add(files(
+  'amd-mtrr.c',
   'arch_dump.c',
   'arch_memory_mapping.c',
   'machine.c',

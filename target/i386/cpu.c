@@ -23,6 +23,9 @@
 #include "qemu/qemu-print.h"
 #include "qemu/hw-version.h"
 #include "cpu.h"
+#ifndef CONFIG_USER_ONLY
+#include "amd-mtrr.h"
+#endif
 #include "tcg/helper-tcg.h"
 #include "exec/translation-block.h"
 #include "system/hvf.h"
@@ -10037,10 +10040,8 @@ static void x86_cpu_reset_hold(Object *obj, ResetType type)
     memset(env->mtrr_fixed, 0, sizeof(env->mtrr_fixed));
     env->amd_syscfg = 0;
     env->amd_smm_mask = 0;
-#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
-    if (tcg_enabled()) {
-        x86_amd_mtrr_update(env);
-    }
+#ifndef CONFIG_USER_ONLY
+    x86_amd_mtrr_update(env);
 #endif
 
     env->interrupt_injected = -1;
