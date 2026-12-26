@@ -83,6 +83,7 @@ struct PFlashCFI01 {
     uint32_t writeblock_size;
     uint32_t page_length;
     uint32_t erase_length;
+    bool jedec_only;
     uint64_t page_offset;
     uint32_t page_bytes;
     MemoryRegion mem;
@@ -516,6 +517,13 @@ static void pflash_write(PFlashCFI01 *pfl, hwaddr offset,
     cmd = value;
 
     trace_pflash_io_write(pfl->name, offset, width, value, pfl->wcycle);
+
+    if (pfl->jedec_only && !pfl->wcycle && cmd != 0xf0 &&
+        (cmd != 0xaa || (offset & 0xffff) != 0x5555)) {
+        /* Neither a reset nor the start of an unlock sequence */
+        return;
+    }
+
     if (!pfl->wcycle) {
         /* Set the device in I/O access mode */
         memory_region_rom_device_set_romd(&pfl->mem, false);
@@ -1056,6 +1064,8 @@ static const Property pflash_cfi01_properties[] = {
     DEFINE_PROP_UINT64("sector-length", PFlashCFI01, sector_len, 0),
     /* Page size for the A0 page program command; 0 means single byte */
     DEFINE_PROP_UINT32("page-length", PFlashCFI01, page_length, 0),
+    /* Ignore Intel commands, which have no unlock sequence */
+    DEFINE_PROP_BOOL("jedec-only", PFlashCFI01, jedec_only, false),
     /* Block size for the JEDEC block erase command */
     DEFINE_PROP_UINT32("erase-length", PFlashCFI01, erase_length, 64 * KiB),
     /* width here is the overall width of this QEMU device in bytes.
