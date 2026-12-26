@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include CONFIG_DEVICES
 
 #include "qemu/units.h"
@@ -39,6 +40,8 @@
 #include "hw/southbridge/piix.h"
 #include "hw/display/ramfb.h"
 #include "hw/pci/pci.h"
+#include "hw/pci/pci_bridge.h"
+#include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_ids.h"
 #include "hw/usb/usb.h"
 #include "net/net.h"
@@ -110,6 +113,98 @@ static int pc_pci_slot_get_pirq(PCIDevice *pci_dev, int pci_intx)
     }
 
     return (pci_intx + slot_addend) & 3;
+}
+
+/* Wiring of the slots on one PCI bus, as given by x-pci-irq-wiring */
+typedef struct PCPCIIRQWiring {
+    PCIBus *bus;
+    pci_map_irq_fn default_map_irq;
+    /* Line number plus one, or zero for the default */
+    uint8_t lines[PCI_SLOT_MAX][PCI_NUM_PINS];
+    QSLIST_ENTRY(PCPCIIRQWiring) next;
+} PCPCIIRQWiring;
+
+static QSLIST_HEAD(, PCPCIIRQWiring) pc_pci_irq_wirings =
+    QSLIST_HEAD_INITIALIZER(pc_pci_irq_wirings);
+
+static PCPCIIRQWiring *pc_pci_irq_wiring_find(PCIBus *bus)
+{
+    PCPCIIRQWiring *w;
+
+    QSLIST_FOREACH(w, &pc_pci_irq_wirings, next) {
+        if (w->bus == bus) {
+            return w;
+        }
+    }
+
+    return NULL;
+}
+
+static int pc_pci_irq_wiring_map_irq(PCIDevice *d, int pin)
+{
+    PCPCIIRQWiring *w = pc_pci_irq_wiring_find(pci_get_bus(d));
+    uint8_t line = w->lines[PCI_SLOT(d->devfn)][pin];
+
+    return line ? line - 1 : w->default_map_irq(d, pin);
+}
+
+/* Parse [<bridge>/]<slot>=<lines>, e.g. 08/06=CDAB */
+static bool pc_pci_irq_wiring_add(PCIBus *bus, const char *entry)
+{
+    int num_lines = MIN(bus->nirq, 26);
+    PCPCIIRQWiring *w;
+    const char *p = entry;
+    unsigned int slot;
+    int pin;
+
+    if (qemu_strtoui(p, &p, 16, &slot) < 0 || slot >= PCI_SLOT_MAX) {
+        return false;
+    }
+    if (*p == '/') {
+        PCIDevice *bridge = bus->devices[PCI_DEVFN(slot, 0)];
+
+        if (!bridge || !IS_PCI_BRIDGE(bridge) ||
+            qemu_strtoui(p + 1, &p, 16, &slot) < 0 || slot >= PCI_SLOT_MAX) {
+            return false;
+        }
+        bus = pci_bridge_get_sec_bus(PCI_BRIDGE(bridge));
+    }
+    if (*p++ != '=' || strlen(p) != PCI_NUM_PINS) {
+        return false;
+    }
+    for (pin = 0; pin < PCI_NUM_PINS; pin++) {
+        if (p[pin] != '-' && (p[pin] < 'A' || p[pin] >= 'A' + num_lines)) {
+            return false;
+        }
+    }
+
+    w = pc_pci_irq_wiring_find(bus);
+    if (!w) {
+        w = g_new0(PCPCIIRQWiring, 1);
+        w->bus = bus;
+        w->default_map_irq = bus->map_irq;
+        QSLIST_INSERT_HEAD(&pc_pci_irq_wirings, w, next);
+        pci_bus_map_irqs(bus, pc_pci_irq_wiring_map_irq);
+    }
+    for (pin = 0; pin < PCI_NUM_PINS; pin++) {
+        w->lines[slot][pin] = p[pin] == '-' ? 0 : p[pin] - 'A' + 1;
+    }
+
+    return true;
+}
+
+static void pc_pci_irq_wiring_init(PCMachineState *pcms)
+{
+    g_auto(GStrv) entries = g_strsplit(pcms->pci_irq_wiring ?: "", ":", -1);
+
+    for (int i = 0; entries[i]; i++) {
+        if (!pc_pci_irq_wiring_add(pcms->pcibus, entries[i])) {
+            error_report("Invalid entry '%s' in x-pci-irq-wiring", entries[i]);
+            error_printf("Expected [<bridge>/]<slot>=<lines>, with a letter "
+                         "or - for each of the four pins\n");
+            exit(1);
+        }
+    }
 }
 
 static void piix_intx_routing_notifier_xen(PCIDevice *dev)
@@ -287,6 +382,7 @@ static void pc_init1(MachineState *machine, const char *pci_type)
         qdev_connect_gpio_out_named(dev, "isa-irqs", i, x86ms->gsi[i]);
     }
     pci_realize_and_unref(pci_dev, pcms->pcibus, &error_fatal);
+    pc_pci_irq_wiring_init(pcms);
 
     if (xen_enabled()) {
         pci_device_set_intx_routing_notifier(
@@ -420,6 +516,21 @@ static void pc_set_super_io(Object *obj, int value, Error **errp)
     pcms->super_io = value;
 }
 
+static char *pc_get_pci_irq_wiring(Object *obj, Error **errp)
+{
+    PCMachineState *pcms = PC_MACHINE(obj);
+
+    return g_strdup(pcms->pci_irq_wiring);
+}
+
+static void pc_set_pci_irq_wiring(Object *obj, const char *value, Error **errp)
+{
+    PCMachineState *pcms = PC_MACHINE(obj);
+
+    g_free(pcms->pci_irq_wiring);
+    pcms->pci_irq_wiring = g_strdup(value);
+}
+
 static int pc_get_north_bridge(Object *obj, Error **errp)
 {
     PCMachineState *pcms = PC_MACHINE(obj);
@@ -489,6 +600,12 @@ static void pc_i440fx_machine_options(MachineClass *m)
                               NULL, pc_set_south_bridge_slot, NULL, NULL);
     object_class_property_set_description(oc, "x-south-bridge-slot",
                                           "IDSel of south bridge");
+    object_class_property_add_str(oc, "x-pci-irq-wiring",
+                                  pc_get_pci_irq_wiring,
+                                  pc_set_pci_irq_wiring);
+    object_class_property_set_description(oc, "x-pci-irq-wiring",
+                                          "Interrupt lines of the PCI slots, "
+                                          "see scripts/pci-irq-wiring.py");
     object_class_property_add_enum(oc, "x-south-bridge",
                                    "PCSouthBridgeOption",
                                    &PCSouthBridgeOption_type_info,

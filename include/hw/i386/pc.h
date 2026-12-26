@@ -50,6 +50,7 @@ typedef struct PCMachineState {
     PCSouthBridgeOption south_bridge;
     PCNorthBridgeOption north_bridge;
     PCSuperIOOption super_io;
+    char *pci_irq_wiring;
     int8_t south_bridge_devfn;
 
     bool acpi_build_enabled;
