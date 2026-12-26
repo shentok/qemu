@@ -13,6 +13,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/log.h"
 #include "qapi/qapi-events-run-state.h"
 #include "qapi/qapi-type-infos-common.h"
 #include "qapi/qapi-type-infos-run-state.h"
@@ -30,6 +31,7 @@
 #include "hw/xen/interface/arch-x86/cpuid.h"
 
 #include "cpu.h"
+#include "amd-mtrr.h"
 #include "host-cpu.h"
 #include "vmsr_energy.h"
 #include "system/system.h"
@@ -206,6 +208,7 @@ static KVMMSRHandlers msr_handlers[KVM_MSR_FILTER_MAX_RANGES];
 
 #define BUS_LOCK_SLICE_TIME 1000000000ULL /* ns */
 static RateLimit bus_lock_ratelimit_ctrl;
+static int kvm_put_one_msr(X86CPU *cpu, int index, uint64_t value);
 static int kvm_get_one_msr(X86CPU *cpu, int index, uint64_t *value);
 
 static const char *vm_type_name[] = {
@@ -2893,6 +2896,88 @@ static bool kvm_rdmsr_pkg_energy_status(X86CPU *cpu,
 }
 
 static Notifier smram_machine_done;
+static bool kvm_rdmsr_amd_mtrr(X86CPU *cpu, uint32_t msr, uint64_t *val)
+{
+    *val = x86_amd_mtrr_rdmsr(&cpu->env, msr);
+
+    return true;
+}
+
+static bool kvm_wrmsr_amd_mtrr(X86CPU *cpu, uint32_t msr, uint64_t val)
+{
+    x86_amd_mtrr_wrmsr(&cpu->env, msr, val);
+
+    return true;
+}
+
+/* KVM only lets the host set the SMM base, and by its Intel MSR number */
+static bool kvm_rdmsr_amd_smm_base(X86CPU *cpu, uint32_t msr, uint64_t *val)
+{
+    return kvm_get_one_msr(cpu, MSR_IA32_SMBASE, val) == 1;
+}
+
+static bool kvm_wrmsr_amd_smm_base(X86CPU *cpu, uint32_t msr, uint64_t val)
+{
+    return kvm_put_one_msr(cpu, MSR_IA32_SMBASE, val & ~0x7fff) == 1;
+}
+
+/*
+ * KVM neither knows SYSCFG nor the DRAM bits of the fixed-range MTRRs. If the
+ * chipset relies on them, handle these MSRs in QEMU.
+ */
+static void kvm_init_amd_mtrr(MemoryRegion *smm_root)
+{
+    static const struct {
+        uint32_t base;
+        uint32_t count;
+    } msrs[] = {
+        { MSR_MTRRfix64K_00000, 1 },
+        { MSR_MTRRfix16K_80000, 2 },
+        { MSR_MTRRfix4K_C0000, 8 },
+        { MSR_MTRRdefType, 1 },
+        { MSR_AMD_SYSCFG, 1 },
+        { MSR_AMD_SMM_MASK, 1 },
+    };
+    X86CPU *cpu = X86_CPU(first_cpu);
+    int i, ret;
+
+    if (!object_resolve_path("/machine/x86-dram", NULL)) {
+        return;
+    }
+
+    if (!IS_AMD_CPU(&cpu->env)) {
+        error_report("The chipset requires an AMD CPU");
+        error_printf("KVM uses the vendor of the host CPU by default, try "
+                     "-cpu athlon,vendor=AuthenticAMD\n");
+        exit(1);
+    }
+
+    if (CPU_NEXT(first_cpu)) {
+        error_report("The chipset supports only one CPU with KVM");
+        exit(1);
+    }
+
+    ret = kvm_vm_enable_cap(kvm_state, KVM_CAP_X86_USER_SPACE_MSR, 0,
+                            KVM_MSR_EXIT_REASON_FILTER |
+                            KVM_MSR_EXIT_REASON_UNKNOWN |
+                            KVM_MSR_EXIT_REASON_INVAL);
+    for (i = 0; !ret && i < ARRAY_SIZE(msrs); i++) {
+        ret = kvm_filter_msrs(kvm_state, msrs[i].base, msrs[i].count,
+                              kvm_rdmsr_amd_mtrr, kvm_wrmsr_amd_mtrr);
+    }
+    if (!ret) {
+        ret = kvm_filter_msr(kvm_state, MSR_AMD_SMM_BASE,
+                             kvm_rdmsr_amd_smm_base, kvm_wrmsr_amd_smm_base);
+    }
+    if (ret < 0) {
+        error_report("Could not install AMD MTRR handlers: %s",
+                     strerror(-ret));
+        exit(1);
+    }
+
+    x86_amd_mtrr_init(cpu, get_system_memory(), smm_root);
+}
+
 static KVMMemoryListener smram_listener;
 static AddressSpace smram_address_space;
 static MemoryRegion smram_as_root;
@@ -2929,6 +3014,8 @@ static void register_smram_listener(Notifier *n, void *unused)
     CPU_FOREACH(cpu) {
         cpu_address_space_init(cpu, X86ASIdx_SMM, "cpu-smm", &smram_as_root);
     }
+
+    kvm_init_amd_mtrr(&smram_as_root);
 }
 
 static int unregister_smram_listener(NotifierWithReturn *notifier,
@@ -4489,19 +4576,23 @@ static int kvm_put_msrs(X86CPU *cpu, KvmPutState level)
         }
         if (env->features[FEAT_1_EDX] & CPUID_MTRR) {
             uint64_t phys_mask = MAKE_64BIT_MASK(0, cpu->phys_bits);
+            const uint64_t *fixed = env->mtrr_fixed;
+            /* KVM rejects the bits which are handled by QEMU */
+            uint64_t fixed_mask = cpu->amd_mtrr ? ~AMD_MTRR_FIX_DRAM_BITS
+                                                : UINT64_MAX;
 
             kvm_msr_entry_add(cpu, MSR_MTRRdefType, env->mtrr_deftype);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix64K_00000, env->mtrr_fixed[0]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix16K_80000, env->mtrr_fixed[1]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix16K_A0000, env->mtrr_fixed[2]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C0000, env->mtrr_fixed[3]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C8000, env->mtrr_fixed[4]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D0000, env->mtrr_fixed[5]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D8000, env->mtrr_fixed[6]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E0000, env->mtrr_fixed[7]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E8000, env->mtrr_fixed[8]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F0000, env->mtrr_fixed[9]);
-            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F8000, env->mtrr_fixed[10]);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix64K_00000, fixed[0] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix16K_80000, fixed[1] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix16K_A0000, fixed[2] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C0000, fixed[3] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C8000, fixed[4] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D0000, fixed[5] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D8000, fixed[6] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E0000, fixed[7] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E8000, fixed[8] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F0000, fixed[9] & fixed_mask);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F8000, fixed[10] & fixed_mask);
             for (i = 0; i < MSR_MTRRcap_VCNT; i++) {
                 /* The CPU GPs if we write to a bit above the physical limit of
                  * the host CPU (and KVM emulates that)
@@ -5022,18 +5113,20 @@ static int kvm_get_msrs(X86CPU *cpu)
         }
     }
     if (env->features[FEAT_1_EDX] & CPUID_MTRR) {
-        kvm_msr_entry_add(cpu, MSR_MTRRdefType, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix64K_00000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix16K_80000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix16K_A0000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C0000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C8000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D0000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D8000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E0000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E8000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F0000, 0);
-        kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F8000, 0);
+        if (!cpu->amd_mtrr) {
+            kvm_msr_entry_add(cpu, MSR_MTRRdefType, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix64K_00000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix16K_80000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix16K_A0000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C0000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_C8000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D0000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_D8000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E0000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_E8000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F0000, 0);
+            kvm_msr_entry_add(cpu, MSR_MTRRfix4K_F8000, 0);
+        }
         for (i = 0; i < MSR_MTRRcap_VCNT; i++) {
             kvm_msr_entry_add(cpu, MSR_MTRRphysBase(i), 0);
             kvm_msr_entry_add(cpu, MSR_MTRRphysMask(i), 0);
@@ -6501,6 +6594,26 @@ static int kvm_handle_wrmsr(X86CPU *cpu, struct kvm_run *run)
     g_assert_not_reached();
 }
 
+/* With AMD MTRRs, treat MSRs unknown to KVM like TCG does */
+static bool kvm_handle_unknown_msr(X86CPU *cpu, struct kvm_run *run)
+{
+    bool write = run->exit_reason == KVM_EXIT_X86_WRMSR;
+
+    if (!cpu->amd_mtrr || run->msr.reason == KVM_MSR_EXIT_REASON_FILTER) {
+        return false;
+    }
+
+    if (!write) {
+        run->msr.data = 0;
+    }
+    qemu_log_mask(LOG_UNIMP, "KVM: ignored %s of MSR 0x%x, value 0x%" PRIx64
+                  "\n", write ? "write" : "read", run->msr.index,
+                  (uint64_t)run->msr.data);
+    run->msr.error = 0;
+
+    return true;
+}
+
 static bool has_sgx_provisioning;
 
 static bool __kvm_enable_sgx_provisioning(KVMState *s)
@@ -6684,11 +6797,19 @@ int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)
         }
         break;
     case KVM_EXIT_X86_RDMSR:
+        if (kvm_handle_unknown_msr(cpu, run)) {
+            ret = 0;
+            break;
+        }
         /* We only enable MSR filtering, any other exit is bogus */
         assert(run->msr.reason == KVM_MSR_EXIT_REASON_FILTER);
         ret = kvm_handle_rdmsr(cpu, run);
         break;
     case KVM_EXIT_X86_WRMSR:
+        if (kvm_handle_unknown_msr(cpu, run)) {
+            ret = 0;
+            break;
+        }
         /* We only enable MSR filtering, any other exit is bogus */
         assert(run->msr.reason == KVM_MSR_EXIT_REASON_FILTER);
         ret = kvm_handle_wrmsr(cpu, run);
