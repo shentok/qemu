@@ -236,6 +236,7 @@ static void pc_init1(MachineState *machine, const char *pci_type)
     MemoryRegion *pci_memory = NULL;
     ram_addr_t lowmem;
     uint64_t hole64_size = 0;
+    PCIBus *slots_bus;
     PCIDevice *pci_dev;
     DeviceState *dev;
     size_t i;
@@ -384,6 +385,14 @@ static void pc_init1(MachineState *machine, const char *pci_type)
     pci_realize_and_unref(pci_dev, pcms->pcibus, &error_fatal);
     pc_pci_irq_wiring_init(pcms);
 
+    slots_bus = pcms->pcibus;
+    dev = DEVICE(object_resolve_path_component(OBJECT(pci_dev), "pci-bridge"));
+    if (dev) {
+        /* The slots are behind a bridge, bus 0 is internal to the chipset */
+        slots_bus = pci_bridge_get_sec_bus(PCI_BRIDGE(dev));
+        qbus_mark_full(BUS(pcms->pcibus));
+    }
+
     if (xen_enabled()) {
         pci_device_set_intx_routing_notifier(
                     pci_dev, piix_intx_routing_notifier_xen);
@@ -420,7 +429,7 @@ static void pc_init1(MachineState *machine, const char *pci_type)
         x86_register_ferr_irq(x86ms->gsi[13]);
     }
 
-    pc_vga_init(isa_bus, pcms->pcibus);
+    pc_vga_init(isa_bus, slots_bus);
 
     /* its devices take the place of those created below */
     if (pcms->super_io == PC_SUPER_IO_OPTION_W83627HF) {
@@ -431,7 +440,7 @@ static void pc_init1(MachineState *machine, const char *pci_type)
     pc_basic_device_init(pcms, isa_bus, x86ms->gsi, x86ms->rtc,
                          !MACHINE_CLASS(pcmc)->no_floppy, 0x4);
 
-    pc_nic_init(pcmc, isa_bus, pcms->pcibus);
+    pc_nic_init(pcmc, isa_bus, slots_bus);
 
     if (piix4_pm) {
         smi_irq = qemu_allocate_irq(pc_acpi_smi_interrupt, first_cpu, 0);
