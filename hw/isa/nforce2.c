@@ -20,6 +20,7 @@
 #include "hw/ide/nforce2.h"
 #include "hw/ide/pci.h"
 #include "hw/isa/isa.h"
+#include "hw/pci/pci_bridge.h"
 #include "hw/pci/pci_device.h"
 #include "hw/rtc/mc146818rtc.h"
 #include "hw/southbridge/nforce2.h"
@@ -29,6 +30,8 @@
 #define NFORCE2_IO_BLOCK_SIZE 0x100
 
 #define NFORCE2_NUM_OHCI 2
+
+#define TYPE_NFORCE2_PCI_BRIDGE "nforce2-pci-bridge"
 
 enum {
     NFORCE2_IO_PM,      /* config 0x60: power management */
@@ -112,6 +115,7 @@ struct NForce2LPCState {
     NForce2RTCWindow rtc_std;   /* ports 0x70/0x71 */
     NForce2RTCWindow rtc_ext;   /* ports 0x72/0x73 */
     PCIDevice *smbus;
+    PCIDevice *pci_bridge;
     PCIIDEState ide;
     NForce2IOBlock io[NFORCE2_IO_BLOCKS];
     MemoryRegion rcr_mem;
@@ -533,6 +537,8 @@ static int nforce2_lpc_map_irq(PCIDevice *d, int pin)
         return NFORCE2_IRQ_FIREWIRE;
     case 0x1e:
         return NFORCE2_IRQ_AGP;
+    case 0x08: /* the pins of the slots are the external lines */
+        return NFORCE2_IRQ_A + pin;
     default:
         return NFORCE2_IRQ_A + (slot + pin) % 4;
     }
@@ -648,6 +654,14 @@ static void nforce2_lpc_realize(PCIDevice *d, Error **errp)
         }
     }
 
+    /* Device +7: bridge to the PCI slots */
+    s->pci_bridge = pci_new(PCI_DEVFN(PCI_SLOT(d->devfn) + 7, 0),
+                            TYPE_NFORCE2_PCI_BRIDGE);
+    object_property_add_child(OBJECT(s), "pci-bridge", OBJECT(s->pci_bridge));
+    if (!pci_realize_and_unref(s->pci_bridge, pci_get_bus(d), errp)) {
+        return;
+    }
+
     /* Device +8: IDE */
     qdev_prop_set_int32(DEVICE(&s->ide), "addr",
                         PCI_DEVFN(PCI_SLOT(d->devfn) + 8, 0));
@@ -719,6 +733,31 @@ static const Property nforce2_lpc_props[] = {
     DEFINE_PROP_BOOL("smm-enabled", NForce2LPCState, smm_enabled, false),
 };
 
+static void nforce2_pci_bridge_realize(PCIDevice *d, Error **errp)
+{
+    pci_bridge_map_irq(PCI_BRIDGE(d), "pci-ext", pci_swizzle_map_irq_fn);
+    pci_bridge_initfn(d, TYPE_PCI_BUS);
+}
+
+static void nforce2_pci_bridge_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+
+    k->realize = nforce2_pci_bridge_realize;
+    k->exit = pci_bridge_exitfn;
+    k->config_write = pci_bridge_write_config;
+    k->vendor_id = PCI_VENDOR_ID_NVIDIA;
+    k->device_id = 0x006c;
+    k->revision = 0xa3;
+    device_class_set_legacy_reset(dc, pci_bridge_reset);
+    dc->vmsd = &vmstate_pci_device;
+    dc->desc = "nForce2 external PCI bridge";
+    /* Reason: built into the southbridge */
+    dc->user_creatable = false;
+    dc->hotpluggable = false;
+}
+
 static void nforce2_lpc_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -741,6 +780,15 @@ static void nforce2_lpc_class_init(ObjectClass *klass, const void *data)
 }
 
 static const TypeInfo nforce2_lpc_types[] = {
+    {
+        .name          = TYPE_NFORCE2_PCI_BRIDGE,
+        .parent        = TYPE_PCI_BRIDGE,
+        .class_init    = nforce2_pci_bridge_class_init,
+        .interfaces    = (const InterfaceInfo[]) {
+            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+            { },
+        },
+    },
     {
         .name          = TYPE_NFORCE2_LPC,
         .parent        = TYPE_PCI_DEVICE,
