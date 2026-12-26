@@ -167,13 +167,17 @@ NVIDIA nForce2 Chipset
 ~~~~~~~~~~~~~~~~~~~~~~
 
 The NVIDIA nForce2 chipset is a combination of an nForce2 north bridge and an
-MCP2 south bridge. It requires TCG and an AMD CPU and can be emulated as follows:
+MCP2 south bridge. It requires an AMD CPU and can be emulated as follows:
 
 .. parsed-literal::
 
    |qemu_system_x86| \
    -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2 \
    -cpu athlon
+
+With KVM, only one CPU is supported and the vendor has to be given on hosts with
+an Intel CPU: ``-accel kvm -cpu athlon,vendor=AuthenticAMD``. The BIOS is slower
+than with TCG in this case since it mostly accesses devices.
 
 BIOS Support
 ''''''''''''
