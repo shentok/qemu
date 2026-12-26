@@ -78,10 +78,12 @@ Machine-specific options
 
 It supports the following machine-specific options:
 
-- ``x-south-bridge=PIIX3|piix4-isa|vt82c686b|vt8231`` (Experimental
+- ``x-south-bridge=PIIX3|piix4-isa|vt82c686b|vt8231|mcp2`` (Experimental
   option to select a particular south bridge. Default: ``PIIX3``)
-- ``x-north-bridge=i440fx|vt82c694t`` (Experimental option to select a
+- ``x-north-bridge=i440fx|vt82c694t|nforce2`` (Experimental option to select a
   particular north bridge. Default: ``i440fx``)
+- ``x-super-io=none|w83627hf|it8708f`` (Experimental option to add a particular
+  Super I/O chip. Default: ``none``)
 - ``x-pci-irq-wiring=[<bridge>/]<slot>=<lines>[:...]`` (Experimental option to
   describe how a board wires its PCI slots to the interrupt lines of the south
   bridge, see below)
@@ -155,4 +157,129 @@ under Linux. Look for a .bin file and pass it as the ``-bios`` option to QEMU:
 
 .. [1] Requires ``-device w83781d -device ics94xxx,address=105`` to be added
        to the command line. Also requires the ``x-south-bridge-slot`` option to
-       be set to ``4`` rather than ``7``.
+       be set to ``4`` rather than ``7``. The BIOS reports ``Can't Write ESCD``
+       unless the flash chip is described by
+       ``-global driver=cfi.pflash01,property=id0,value=0xda``,
+       ``-global driver=cfi.pflash01,property=id1,value=0x45`` and
+       ``-global driver=cfi.pflash01,property=page-length,value=128``.
+
+NVIDIA nForce2 Chipset
+~~~~~~~~~~~~~~~~~~~~~~
+
+The NVIDIA nForce2 chipset is a combination of an nForce2 north bridge and an
+MCP2 south bridge. It requires TCG and an AMD CPU and can be emulated as follows:
+
+.. parsed-literal::
+
+   |qemu_system_x86| \
+   -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2 \
+   -cpu athlon
+
+BIOS Support
+''''''''''''
+
+The boards differ in their Super I/O chip, flash chip and PCI interrupt wiring.
+Each of the following command lines was tested with the given BIOS version. Visit
+the link, go to the "Downloads" tab, download the BIOS image and extract it if
+it is an archive.
+
+The ``cfi.pflash01`` properties describe the flash chip. ``jedec-only=on`` is
+needed since the BIOSes write to the flash area while copying themselves to RAM.
+Otherwise these writes can be taken for flash commands and damage the image.
+Remove ``snapshot=on`` to keep changes to the flash, such as saved settings, and
+use a copy of the image in this case.
+
+All these BIOSes wait for F1 on the first start since the CMOS is blank.
+
+**ABIT NF7**
+
+https://theretroweb.com/motherboards/s/abit-ab-nf7-v1.x (BIOS version 28)
+
+.. parsed-literal::
+
+   |qemu_system_x86| \
+   -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2,x-super-io=w83627hf,x-pci-irq-wiring=08/06=CDAB:08/07=DABC:08/08=ABCD:08/09=BCDA:08/0a=CDAB:08/0b=CCCC:1e=EEEE \
+   -cpu athlon -m 512M \
+   -drive if=pflash,format=raw,snapshot=on,file=nf7_28.bin \
+   -global driver=cfi.pflash01,property=id0,value=0xda \
+   -global driver=cfi.pflash01,property=id1,value=0x3d \
+   -global driver=cfi.pflash01,property=jedec-only,value=on \
+   -device atxp1,address=0x4e
+
+The BIOS reports ``CPU is unworkable or has been changed`` and waits for F1 on
+every start.
+
+**ASUS A7N8X**
+
+https://theretroweb.com/motherboards/s/asus-a7n8x-1.x (BIOS version 1009)
+
+.. parsed-literal::
+
+   |qemu_system_x86| \
+   -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2,x-super-io=it8708f,x-pci-irq-wiring=08/06=ABCD:08/07=DABC:08/08=CDAB:08/09=BCDA:08/0a=ABCD:08/0b=CCCC:1e=DABC \
+   -cpu athlon -m 512M \
+   -drive if=pflash,format=raw,snapshot=on,file=AN8B1009.BIN \
+   -global driver=cfi.pflash01,property=id0,value=0xda \
+   -global driver=cfi.pflash01,property=id1,value=0x45 \
+   -global driver=cfi.pflash01,property=page-length,value=128 \
+   -global driver=cfi.pflash01,property=jedec-only,value=on \
+   -device w83781d,bus=i2c-aux,address=0x2d
+
+Without the ``w83781d`` hardware monitor, the BIOS setup hangs and the BIOS
+claims after a reboot that the system was not correctly shut down.
+
+**Biostar M7NCD Ultra**
+
+https://theretroweb.com/motherboards/s/biostar-m7ncd-ultra (BIOS version NCD1221)
+
+.. parsed-literal::
+
+   |qemu_system_x86| \
+   -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2,x-super-io=w83627hf,x-pci-irq-wiring=08/06=ABCD:08/07=BCDA:08/08=CDAB:08/09=DABC:08/0a=ABCD:08/0b=BCDA:08/0c=CDAB:1e=DBBB \
+   -cpu athlon -m 512M \
+   -drive if=pflash,format=raw,snapshot=on,file=Ncd1221.bfu \
+   -global driver=cfi.pflash01,property=id0,value=0xda \
+   -global driver=cfi.pflash01,property=id1,value=0x45 \
+   -global driver=cfi.pflash01,property=page-length,value=128 \
+   -global driver=cfi.pflash01,property=jedec-only,value=on
+
+The BIOS restarts forever if the flash chip has no ID or if an ``atxp1`` device
+is present.
+
+**EPoX EP-8RDA**
+
+https://theretroweb.com/motherboards/s/epox-pronix-ep-8rda (BIOS version 4729)
+
+.. parsed-literal::
+
+   |qemu_system_x86| \
+   -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2,x-super-io=w83627hf,x-pci-irq-wiring=08/06=CDAB:08/07=DABC:08/08=ABCD:08/09=BCDA:08/0a=CDAB:08/0b=DABC:1e=DBBB \
+   -cpu athlon -m 512M \
+   -drive if=pflash,format=raw,snapshot=on,file=8rd14729.bin \
+   -global driver=cfi.pflash01,property=id0,value=0xda \
+   -global driver=cfi.pflash01,property=id1,value=0x45 \
+   -global driver=cfi.pflash01,property=page-length,value=128 \
+   -global driver=cfi.pflash01,property=jedec-only,value=on \
+   -drive if=ide,format=raw,file=<disk>.img
+
+The BIOS does not get past the F1 prompt if there is no IDE disk. It restarts
+forever if the flash chip has no ID. Rebooting does not work: the BIOS restarts
+forever, so QEMU has to be started again.
+
+**MSI K7N2**
+
+https://theretroweb.com/motherboards/s/msi-k7n2 (BIOS version 4.1)
+
+.. parsed-literal::
+
+   |qemu_system_x86| \
+   -M pc,x-south-bridge=mcp2,x-south-bridge-slot=1,x-north-bridge=nforce2,x-super-io=w83627hf,x-pci-irq-wiring=08/06=DABC:08/07=ABCD:08/08=BCDA:08/09=DABC:08/0a=ABCD:1e=EEEE \
+   -cpu athlon -m 512M \
+   -drive if=pflash,format=raw,snapshot=on,file=W6570NMS.410 \
+   -global driver=cfi.pflash01,property=id0,value=0xda \
+   -global driver=cfi.pflash01,property=id1,value=0x45 \
+   -global driver=cfi.pflash01,property=page-length,value=128 \
+   -global driver=cfi.pflash01,property=jedec-only,value=on \
+   -global w83627hf.config-port=0x4e
+
+The Super I/O chip of this board is configured through port 0x4e.
