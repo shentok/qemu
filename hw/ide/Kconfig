@@ -25,6 +25,10 @@ config IDE_PIIX
     bool
     select IDE_PCI
 
+config IDE_NFORCE2
+    bool
+    select IDE_PIIX
+
 config IDE_CMD646
     bool
     select IDE_PCI

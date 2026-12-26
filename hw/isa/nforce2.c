@@ -17,6 +17,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/dma/i8257.h"
 #include "hw/i2c/smbus_nforce2.h"
+#include "hw/ide/nforce2.h"
+#include "hw/ide/pci.h"
 #include "hw/isa/isa.h"
 #include "hw/pci/pci_device.h"
 #include "hw/rtc/mc146818rtc.h"
@@ -110,6 +112,7 @@ struct NForce2LPCState {
     NForce2RTCWindow rtc_std;   /* ports 0x70/0x71 */
     NForce2RTCWindow rtc_ext;   /* ports 0x72/0x73 */
     PCIDevice *smbus;
+    PCIIDEState ide;
     NForce2IOBlock io[NFORCE2_IO_BLOCKS];
     MemoryRegion rcr_mem;
     uint8_t rcr;
@@ -645,6 +648,13 @@ static void nforce2_lpc_realize(PCIDevice *d, Error **errp)
         }
     }
 
+    /* Device +8: IDE */
+    qdev_prop_set_int32(DEVICE(&s->ide), "addr",
+                        PCI_DEVFN(PCI_SLOT(d->devfn) + 8, 0));
+    if (!qdev_realize(DEVICE(&s->ide), BUS(pci_get_bus(d)), errp)) {
+        return;
+    }
+
     pci_bus_irqs(pci_get_bus(d), nforce2_lpc_set_irq, s, NFORCE2_NUM_IRQS);
     pci_bus_map_irqs(pci_get_bus(d), nforce2_lpc_map_irq);
 }
@@ -654,6 +664,7 @@ static void nforce2_lpc_init(Object *obj)
     NForce2LPCState *s = NFORCE2_LPC(obj);
 
     object_initialize_child(obj, "rtc", &s->rtc, TYPE_MC146818_RTC);
+    object_initialize_child(obj, "ide", &s->ide, TYPE_NFORCE2_IDE);
     qdev_init_gpio_out_named(DEVICE(obj), s->isa_irqs_in, "isa-irqs",
                              ISA_NUM_IRQS);
     qdev_init_gpio_out_named(DEVICE(obj), s->apic_irqs, "apic-irqs",

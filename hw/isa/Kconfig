@@ -42,6 +42,7 @@ config NFORCE2
     select ISA_BUS
     select I8257
     select MC146818RTC
+    select IDE_NFORCE2
     select SMBUS_NFORCE2
     select USB_OHCI_PCI
 
