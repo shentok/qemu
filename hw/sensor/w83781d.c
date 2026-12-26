@@ -43,6 +43,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(W83781DLM75State, W83781D_LM75)
 
 #define W83781D_SIZE 256
 #define W83781D_AS99127F_SIZE 0x80
+#define W83781D_NUM_BANKS 8
 
 struct W83781DState {
     SMBusDevice parent_obj;
@@ -50,6 +51,12 @@ struct W83781DState {
     DeviceState *lm75[2];
     uint8_t regs[0x20];
     uint8_t data[W83781D_SIZE];
+    /*
+     * Registers of banks 1 and up, storage without function. They keep their
+     * values when the machine is reset: the ASUS A7N8X BIOS changes a register
+     * in bank 7, resets the machine and expects to find the new value.
+     */
+    uint8_t banked[W83781D_NUM_BANKS - 1][W83781D_SIZE];
     /*
      * AS99127F-specific registers. They live behind the LM75 at 0x48 and are
      * selected by setting bit 7 of the register index.
@@ -77,14 +84,30 @@ static uint8_t w83781d_get_bank(W83781DState *s)
     return s->data[0x4e];
 }
 
+/* Returns NULL if the register is in bank 0 or the same in all banks */
+static uint8_t *w83781d_get_banked_reg(W83781DState *s, uint8_t offset)
+{
+    unsigned int bank = w83781d_get_bank(s) % W83781D_NUM_BANKS;
+
+    if (bank == 0 || (0x40 <= offset && offset < 0x50)) {
+        return NULL;
+    }
+
+    return &s->banked[bank - 1][offset];
+}
+
 static uint8_t w83781d_receive_byte(SMBusDevice *dev)
 {
     W83781DState *s = W83781D(dev);
     I2CSlave *i2c = I2C_SLAVE(s);
+    uint8_t *banked = w83781d_get_banked_reg(s, s->offset);
     uint8_t offset;
     uint8_t val;
 
-    if (0x40 <= s->offset && s->offset < 0x60) {
+    if (banked) {
+        offset = s->offset++;
+        val = *banked;
+    } else if (0x40 <= s->offset && s->offset < 0x60) {
         offset = s->offset;
         switch (offset) {
         case 0x4f:
@@ -97,7 +120,8 @@ static uint8_t w83781d_receive_byte(SMBusDevice *dev)
         }
     } else {
         offset = s->offset++;
-        val = s->data[offset];
+        /* 0x60..0x7f is a second window to the readings at 0x20..0x3f */
+        val = s->data[0x60 <= offset && offset < 0x80 ? offset - 0x40 : offset];
     }
 
     trace_w83781d_receive_byte(i2c->address, offset, val);
@@ -114,6 +138,15 @@ static int w83781d_write_data(SMBusDevice *dev, uint8_t *buf, uint8_t len)
     s->offset = buf[0];
 
     for (int i = 1; i < len; i++) {
+        uint8_t *banked = w83781d_get_banked_reg(s, s->offset);
+
+        if (banked) {
+            *banked = buf[i];
+            trace_w83781d_write_byte(i2c->address, s->offset, buf[i]);
+            s->offset = (s->offset + 1) % W83781D_SIZE;
+            continue;
+        }
+
         s->data[s->offset] = buf[i];
         /*
          * The configuration registers 0x40..0x5f are read back from regs[],
@@ -243,11 +276,13 @@ static void w83781d_lm75_reset_hold(Object *obj, ResetType type)
 
 static const VMStateDescription vmstate_w83781d = {
     .name = "w83781d",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_SMBUS_DEVICE(parent_obj, W83781DState),
         VMSTATE_UINT8_ARRAY(data, W83781DState, W83781D_SIZE),
+        VMSTATE_UINT8_2DARRAY(banked, W83781DState, W83781D_NUM_BANKS - 1,
+                              W83781D_SIZE),
         VMSTATE_UINT8_ARRAY(as99127f, W83781DState, W83781D_AS99127F_SIZE),
         VMSTATE_UINT8(offset, W83781DState),
         VMSTATE_END_OF_LIST()
