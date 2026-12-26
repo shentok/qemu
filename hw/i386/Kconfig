@@ -63,6 +63,7 @@ config PC_PCI
 
 config PC_ACPI
     bool
+    imply ATXP1
     imply ICS94XXX
     imply W83781D
     select ACPI_X86
