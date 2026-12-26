@@ -106,6 +106,9 @@ INTD# are connected to. For example, ``0b=BCDA`` connects INTA# of slot 0x0b to
 line B. ``-`` selects the default of the machine. Slots behind a bridge are
 prefixed with the slot of the bridge, such as ``08/06=CDAB``.
 
+Devices can only be added to slots which are listed, and go to the first free
+one if no address is given.
+
 VIA Apollo Pro 133T Chipset
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

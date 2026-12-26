@@ -119,6 +119,7 @@ static int pc_pci_slot_get_pirq(PCIDevice *pci_dev, int pci_intx)
 typedef struct PCPCIIRQWiring {
     PCIBus *bus;
     pci_map_irq_fn default_map_irq;
+    uint32_t slots;
     /* Line number plus one, or zero for the default */
     uint8_t lines[PCI_SLOT_MAX][PCI_NUM_PINS];
     QSLIST_ENTRY(PCPCIIRQWiring) next;
@@ -186,6 +187,7 @@ static bool pc_pci_irq_wiring_add(PCIBus *bus, const char *entry)
         QSLIST_INSERT_HEAD(&pc_pci_irq_wirings, w, next);
         pci_bus_map_irqs(bus, pc_pci_irq_wiring_map_irq);
     }
+    w->slots |= BIT(slot);
     for (pin = 0; pin < PCI_NUM_PINS; pin++) {
         w->lines[slot][pin] = p[pin] == '-' ? 0 : p[pin] - 'A' + 1;
     }
@@ -196,6 +198,7 @@ static bool pc_pci_irq_wiring_add(PCIBus *bus, const char *entry)
 static void pc_pci_irq_wiring_init(PCMachineState *pcms)
 {
     g_auto(GStrv) entries = g_strsplit(pcms->pci_irq_wiring ?: "", ":", -1);
+    PCPCIIRQWiring *w;
 
     for (int i = 0; entries[i]; i++) {
         if (!pc_pci_irq_wiring_add(pcms->pcibus, entries[i])) {
@@ -204,6 +207,11 @@ static void pc_pci_irq_wiring_init(PCMachineState *pcms)
                          "or - for each of the four pins\n");
             exit(1);
         }
+    }
+
+    /* The board has no other slots. Existing devices are not affected. */
+    QSLIST_FOREACH(w, &pc_pci_irq_wirings, next) {
+        pci_bus_set_slot_reserved_mask(w->bus, ~w->slots);
     }
 }
 
