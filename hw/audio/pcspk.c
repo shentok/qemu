@@ -36,6 +36,8 @@
 #include "qom/object.h"
 #include "trace.h"
 
+/* 18 cycles of the 1.193182 MHz PIT clock */
+#define REFRESH_PERIOD_NS 15085
 #define PCSPK_BUF_LEN 1792
 #define PCSPK_SAMPLE_RATE 32000
 #define PCSPK_MAX_FREQ (PCSPK_SAMPLE_RATE >> 1)
@@ -56,7 +58,6 @@ struct PCSpkState {
     unsigned int samples;
     unsigned int play_pos;
     uint8_t data_on;
-    uint8_t dummy_refresh_clock;
 
     /*
      * The speaker gate can be toggled for much less than one audio timer
@@ -235,13 +236,15 @@ static uint64_t pcspk_io_read(void *opaque, hwaddr addr,
 {
     PCSpkState *s = opaque;
     PITChannelInfo ch;
+    uint8_t refresh;
     uint8_t val;
 
     pit_get_channel_info(s->pit, 2, &ch);
 
-    s->dummy_refresh_clock ^= (1 << 4);
+    /* toggles with each DRAM refresh; firmware counts this for its delays */
+    refresh = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / REFRESH_PERIOD_NS) & 1;
 
-    val = ch.gate | (s->data_on << 1) | s->dummy_refresh_clock |
+    val = ch.gate | (s->data_on << 1) | (refresh << 4) |
        (ch.out << 5);
 
     trace_pcspk_io_read(s->iobase, val);
@@ -328,7 +331,7 @@ static const VMStateDescription vmstate_spk = {
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(data_on, PCSpkState),
-        VMSTATE_UINT8(dummy_refresh_clock, PCSpkState),
+        VMSTATE_UNUSED(1), /* was dummy_refresh_clock */
         VMSTATE_END_OF_LIST()
     }
 };
