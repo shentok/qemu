@@ -432,6 +432,25 @@ static void pegasos2_pci_config_write(PegasosMachineState *pm, int bus,
     pegasos2_mv_reg_write(pm, pcicfg + 4, len, val);
 }
 
+/*
+ * The firmware gives every PCI device that can raise interrupts an interrupt
+ * line number, the ISA IRQ its PIRQ pin is routed to.  The south bridge
+ * functions are set up individually below.
+ */
+#define PEGASOS2_PCI_IRQ 9
+
+static void pegasos2_set_irq_line(PCIBus *bus, PCIDevice *d, void *opaque)
+{
+    PegasosMachineState *pm = opaque;
+
+    if (!pci_get_byte(&d->config[PCI_INTERRUPT_PIN]) ||
+        PCI_SLOT(d->devfn) == 12) {
+        return;
+    }
+    pegasos2_pci_config_write(pm, 1, (d->devfn << 8) | PCI_INTERRUPT_LINE, 1,
+                              PEGASOS2_PCI_IRQ);
+}
+
 static void pegasos2_chipset_reset(PegasosMachineState *pm)
 {
     pegasos2_mv_reg_write(pm, 0, 4, 0x28020ff);
@@ -496,6 +515,9 @@ static void pegasos2_chipset_reset(PegasosMachineState *pm)
 
     pegasos2_pci_config_write(pm, 1, (PCI_DEVFN(12, 6) << 8) |
                               PCI_INTERRUPT_LINE, 2, 0x309);
+
+    pci_for_each_device_under_bus(mv64361_get_pci_bus(pm->nb, 1),
+                                  pegasos2_set_irq_line, pm);
 }
 
 static void pegasos_machine_reset(MachineState *machine, ResetType type)
