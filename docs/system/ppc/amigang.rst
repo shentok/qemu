@@ -85,6 +85,10 @@ Emulated devices
  * PCI VGA compatible card (guests may need other card instead)
  * PS/2 keyboard and mouse
 
+For ``pegasos2``, the PCI cards given on the command line (including the VGA
+card) are attached to the three PCI slots of the board, which are at device
+numbers 5 to 7. An explicit ``addr=`` for any other device number is rejected.
+
 Firmware
 --------
 

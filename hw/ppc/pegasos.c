@@ -263,6 +263,17 @@ static void pegasos_init(MachineState *machine)
     spd_data = spd_data_generate(DDR, machine->ram_size);
     smbus_eeprom_init_one(i2c_bus, 0x57, spd_data);
 
+    if (pm->type == PEGASOS2) {
+        /*
+         * The only slots on the south bridge's bus that are not taken by
+         * onboard devices are the three PCI slots at device numbers 5 to 7
+         * (IDSEL AD21 to AD23), so cards given on the command line can only
+         * go there.  The AGP slot is on a different bus that is not modelled.
+         */
+        pci_bus_set_slot_reserved_mask(pci_bus,
+            ~((1U << 0) | (1U << 5) | (1U << 6) | (1U << 7) | (1U << 12)));
+    }
+
     /* other PC hardware */
     pci_vga_init(pci_bus);
 
