@@ -55,6 +55,7 @@ config PCI_NFORCE2
 config PCI_VT82C694T
     bool
     select PCI
+    select AGP_BRIDGE
     select PAM
 
 config PCI_EXPRESS_ASPEED

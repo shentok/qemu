@@ -27,6 +27,7 @@
 #include "qemu/units.h"
 #include "qemu/range.h"
 #include "hw/i386/pc.h"
+#include "hw/pci-bridge/agp_bridge.h"
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_host.h"
@@ -46,31 +47,53 @@
  * VT82C694T chipset data sheet.
  */
 
-#define TYPE_VT82C694T_PCI_BRIDGE "vt82c694t-pcibridge"
+#define TYPE_VT82C694T_AGP_BRIDGE "vt82c694t-agp-bridge"
+typedef struct VT82C694TAGPBridgeClass VT82C694TAGPBridgeClass;
+DECLARE_CLASS_CHECKERS(VT82C694TAGPBridgeClass, VT82C694T_AGP_BRIDGE,
+                       TYPE_VT82C694T_AGP_BRIDGE)
 
-static void vt82c694t_pcibridge_reset_hold(Object *obj, ResetType type)
+struct VT82C694TAGPBridgeClass {
+    PCIDeviceClass parent_class;
+
+    ResettablePhases parent_phases;
+};
+
+#define VT82C694T_AGP_FAST_WRITE    0x45
+#define VT82C694T_AGP_CAP           0x80
+
+static void vt82c694t_agp_reset_hold(Object *obj, ResetType type)
 {
+    VT82C694TAGPBridgeClass *vc = VT82C694T_AGP_BRIDGE_GET_CLASS(obj);
     PCIDevice *d = PCI_DEVICE(obj);
+
+    if (vc->parent_phases.hold) {
+        vc->parent_phases.hold(obj, type);
+    }
 
     memset(d->config + PCI_CONFIG_HEADER_SIZE, 0,
            PCI_CONFIG_SPACE_SIZE - PCI_CONFIG_HEADER_SIZE);
+    pci_set_word(d->config + PCI_STATUS,
+                 PCI_STATUS_DEVSEL_MEDIUM | PCI_STATUS_66MHZ);
+    pci_set_byte(d->config + VT82C694T_AGP_FAST_WRITE, 0x72);
+    pci_set_byte(d->config + VT82C694T_AGP_CAP, PCI_CAP_ID_PM);
+    pci_set_byte(d->config + VT82C694T_AGP_CAP + PCI_PM_PMC, 2);
+
+    pci_bridge_disable_base_limit(d);
+    pci_bridge_update_mappings(PCI_BRIDGE(d));
 }
 
-static void vt82c694t_pcibridge_class_init(ObjectClass *klass, const void *data)
+static void vt82c694t_agp_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);
+    VT82C694TAGPBridgeClass *vc = VT82C694T_AGP_BRIDGE_CLASS(klass);
 
     k->vendor_id = PCI_VENDOR_ID_VIA;
     k->device_id = PCI_DEVICE_ID_VIA_82C694T_AGP;
-    k->class_id = PCI_CLASS_BRIDGE_HOST;
-    rc->phases.hold = vt82c694t_pcibridge_reset_hold;
-    /*
-     * PCI-facing part of the host bridge,
-     * not usable without the host-facing part
-     */
-    dc->user_creatable = false;
+    dc->desc = "VT82C694T AGP bridge";
+    resettable_class_set_parent_phases(rc, NULL, vt82c694t_agp_reset_hold, NULL,
+                                       &vc->parent_phases);
 }
 
 OBJECT_DECLARE_SIMPLE_TYPE(VT82C694TState, VT82C694T_PCI_HOST_BRIDGE)
@@ -480,7 +503,7 @@ static void vt82c694t_realize(DeviceState *dev, Error **errp)
     d->config[VT82C694T_COREBOOT_RAM_SIZE] = ram_size;
 
     pci_create_simple(phb->bus, PCI_DEVFN(PCI_SLOT(d->devfn) + 1, 0),
-                      TYPE_VT82C694T_PCI_BRIDGE);
+                      TYPE_VT82C694T_AGP_BRIDGE);
 }
 
 static const char *vt82c694t_root_bus_path(PCIHostState *host_bridge,
@@ -534,14 +557,10 @@ static void vt82c694t_class_init(ObjectClass *klass, const void *data)
 
 static const TypeInfo types[] = {
     {
-        .name          = TYPE_VT82C694T_PCI_BRIDGE,
-        .parent        = TYPE_PCI_DEVICE,
-        .instance_size = sizeof(PCIDevice),
-        .class_init    = vt82c694t_pcibridge_class_init,
-        .interfaces    = (InterfaceInfo[]) {
-            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
-            { },
-        },
+        .name          = TYPE_VT82C694T_AGP_BRIDGE,
+        .parent        = TYPE_AGP_BRIDGE,
+        .class_size    = sizeof(VT82C694TAGPBridgeClass),
+        .class_init    = vt82c694t_agp_class_init,
     },
     {
         .name          = TYPE_VT82C694T_PCI_DEVICE,
