@@ -1,4 +1,5 @@
 pci_ss = ss.source_set()
+pci_ss.add(when: 'CONFIG_AGP_BRIDGE', if_true: files('agp_bridge.c'))
 pci_ss.add(when: 'CONFIG_PCI_BRIDGE', if_true: files('pci_bridge_dev.c'))
 pci_ss.add(when: 'CONFIG_I82801B11', if_true: files('i82801b11.c'))
 pci_ss.add(when: 'CONFIG_IOH3420', if_true: files('ioh3420.c'))

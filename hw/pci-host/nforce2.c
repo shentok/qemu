@@ -14,7 +14,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/i386/apic.h"
 #include "hw/i386/pc.h"
-#include "hw/pci/pci_bridge.h"
+#include "hw/pci-bridge/agp_bridge.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_host.h"
 #include "hw/pci-host/nforce2.h"
@@ -150,28 +150,15 @@ static void nforce2_memctl1_class_init(ObjectClass *klass, const void *data)
     k->config_write = nforce2_memctl1_config_write;
 }
 
-static void nforce2_agp_realize(PCIDevice *d, Error **errp)
-{
-    pci_bridge_map_irq(PCI_BRIDGE(d), "agp", pci_swizzle_map_irq_fn);
-    pci_bridge_initfn(d, TYPE_PCI_BUS);
-}
-
 static void nforce2_agp_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
 
-    k->realize = nforce2_agp_realize;
-    k->exit = pci_bridge_exitfn;
-    k->config_write = pci_bridge_write_config;
     k->vendor_id = PCI_VENDOR_ID_NVIDIA;
     k->device_id = 0x01e8;
     k->revision = NFORCE2_REVISION;
-    device_class_set_legacy_reset(dc, pci_bridge_reset);
-    dc->vmsd = &vmstate_pci_device;
     dc->desc = "nForce2 AGP bridge";
-    dc->user_creatable = false;
-    dc->hotpluggable = false;
 }
 
 static void nforce2_pcihost_realize(DeviceState *dev, Error **errp)
@@ -337,12 +324,8 @@ static const TypeInfo nforce2_pci_host_types[] = {
     NFORCE2_MEMCTL("nforce2-memctl5", 0x01ef),
     {
         .name          = TYPE_NFORCE2_AGP_BRIDGE,
-        .parent        = TYPE_PCI_BRIDGE,
+        .parent        = TYPE_AGP_BRIDGE,
         .class_init    = nforce2_agp_class_init,
-        .interfaces    = (const InterfaceInfo[]) {
-            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
-            { },
-        },
     },
 };
 

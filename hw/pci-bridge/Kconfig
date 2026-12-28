@@ -1,3 +1,7 @@
+config AGP_BRIDGE
+    bool
+    depends on PCI
+
 config PCI_BRIDGE
     bool
     default y if PCI_DEVICES
