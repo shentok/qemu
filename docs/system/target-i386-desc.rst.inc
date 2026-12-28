@@ -122,6 +122,9 @@ and a VIA VT82C686B south bridge. It can be emulated as follows:
    |qemu_system_x86| \
    -M pc,x-south-bridge=vt82c686b,x-north-bridge=vt82c694t
 
+A graphics card can be attached to the AGP bus by adding ``bus=agp`` to its
+``-device`` option.
+
 BIOS Support
 ''''''''''''
 
@@ -178,6 +181,10 @@ MCP2 south bridge. It requires an AMD CPU and can be emulated as follows:
 With KVM, only one CPU is supported and the vendor has to be given on hosts with
 an Intel CPU: ``-accel kvm -cpu athlon,vendor=AuthenticAMD``. The BIOS is slower
 than with TCG in this case since it mostly accesses devices.
+
+Graphics cards should be attached to the AGP bus, for example with
+``-vga none -device VGA,bus=agp``. The VESA modes of most cards don't work on the
+PCI bus, which makes graphical boot menus slow.
 
 BIOS Support
 ''''''''''''
