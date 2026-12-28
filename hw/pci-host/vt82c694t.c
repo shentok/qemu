@@ -121,6 +121,9 @@ struct VT82C694TState {
 
 #define VT82C694T_PMU_CONTROL_1 0x78
 
+#define VT82C694T_ARB_PORT      0x22
+#define VT82C694T_ARB_PORT_MASK 0x03
+
 /* Keep it 2G to comply with older win32 guests */
 #define VT82C694T_PCI_HOST_HOLE64_SIZE_DEFAULT (1ULL << 31)
 
@@ -165,6 +168,13 @@ static void vt82c694t_pci_update_memory_mappings(VT82C694TPCIState *d)
     memory_region_transaction_commit();
 }
 
+static void vt82c694t_pci_update_port22(VT82C694TPCIState *d)
+{
+    bool enabled = PCI_DEVICE(d)->config[VT82C694T_PMU_CONTROL_1] & BIT(7);
+
+    memory_region_set_enabled(&d->port22, enabled);
+}
+
 static void vt82c694t_pci_write_config(PCIDevice *dev, uint32_t address,
                                      uint32_t val, int len)
 {
@@ -178,8 +188,7 @@ static void vt82c694t_pci_write_config(PCIDevice *dev, uint32_t address,
     }
 
     if (ranges_overlap(address, len, VT82C694T_PMU_CONTROL_1, 1)) {
-        bool enabled = PCI_DEVICE(d)->config[VT82C694T_PMU_CONTROL_1] & BIT(7);
-        memory_region_set_enabled(&d->port22, enabled);
+        vt82c694t_pci_update_port22(d);
     }
 }
 
@@ -192,7 +201,7 @@ static void vt82c694t_pci_port22_write(void *opaque, hwaddr addr, uint64_t data,
 
     trace_vt82c694t_pci_port22_write(data);
 
-    d->port22_value = data;
+    d->port22_value = data & VT82C694T_ARB_PORT_MASK;
 }
 
 static uint64_t vt82c694t_pci_port22_read(void *opaque, hwaddr addr,
@@ -234,7 +243,8 @@ static void vt82c694t_pci_realize(PCIDevice *dev, Error **errp)
         warn_report("VT82C694T doesn't support emulated iommu");
     }
 
-    memory_region_add_subregion(pci_address_space_io(dev), 22, &d->port22);
+    memory_region_add_subregion(pci_address_space_io(dev), VT82C694T_ARB_PORT,
+                                &d->port22);
 }
 
 static void vt82c694t_pci_reset_hold(Object *obj, ResetType type)
@@ -269,7 +279,7 @@ static void vt82c694t_pci_reset_hold(Object *obj, ResetType type)
 
     vt82c694t_pci_update_memory_mappings(d);
 
-    memory_region_set_enabled(&d->port22, false);
+    vt82c694t_pci_update_port22(d);
     d->port22_value = 0;
 }
 
@@ -278,12 +288,13 @@ static int vt82c694t_pci_post_load(void *opaque, int version_id)
     VT82C694TPCIState *d = opaque;
 
     vt82c694t_pci_update_memory_mappings(d);
+    vt82c694t_pci_update_port22(d);
     return 0;
 }
 
 static const VMStateDescription vmstate_pci_vt82c694t = {
     .name = "VT82C694T-PCI",
-    .version_id = 3,
+    .version_id = 4,
     .minimum_version_id = 3,
     .post_load = vt82c694t_pci_post_load,
     .fields = (VMStateField[]) {
@@ -293,6 +304,7 @@ static const VMStateDescription vmstate_pci_vt82c694t = {
          * SeaBIOS hardly uses SMM.  SMRAM is now handled by CPU code.
          */
         VMSTATE_UNUSED(1),
+        VMSTATE_UINT8_V(port22_value, VT82C694TPCIState, 4),
         VMSTATE_END_OF_LIST()
     }
 };
